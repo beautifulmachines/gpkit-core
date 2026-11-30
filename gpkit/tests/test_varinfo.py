@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from gpkit import Model, Var, Variable, VectorVariable
+from gpkit.constraints.set import fixed_values
 from gpkit.varinfo import VarInfo, VarKind, classify_variables
 from gpkit.varkey import VarKey
 from gpkit.varmap import VarMap, VarSet
@@ -248,9 +249,9 @@ class ClassifyMe(Model):
 
 class TestAgreement:
     def test_free_element_count_matches_n_free(self):
-        "n_free is len(vks) - len(substitutions) in costed.py -- one authority."
+        "n_free and classify_variables both read fixed_values -- one authority."
         m = ClassifyMe()
-        infos = classify_variables(m.vks, m.substitutions)
+        infos = classify_variables(m.vks, fixed_values(m))
         assert not any(i.kind is VarKind.MIXED for i in infos)
         free = sum(len(i.vks) for i in infos if i.kind is VarKind.FREE)
         assert free == m.n_free

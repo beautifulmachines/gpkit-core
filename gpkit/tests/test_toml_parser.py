@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from gpkit import Model, Variable
+from gpkit.constraints.set import fixed_values
 from gpkit.toml._parser import (
     TomlParseError,
     _parse_var_spec,
@@ -130,7 +131,7 @@ q = "{-1: 2} m"
 objective = "min: sum(q)"
 constraints = ["q >= 1*units('m')"]
 """)
-        assert np.isnan(m.substitutions["q"]).tolist() == [1, 1, 1, 0]
+        assert np.isnan(fixed_values(m)["q"]).tolist() == [1, 1, 1, 0]
         assert m.solve(verbosity=0)["q"].magnitude.tolist() == pytest.approx(
             [1, 1, 1, 2], rel=1e-3
         )

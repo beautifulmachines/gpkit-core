@@ -6,8 +6,8 @@ from ..nomials import NomialArray, Variable, VectorVariable
 from ..nomials.substitution import parse_linked, parse_subs
 from ..util.globals import NamedVariables, SignomialsEnabled
 from ..util.small_scripts import appendsolwarning, mag
-from ..varmap import VarMap
-from .set import ConstraintSet
+from ..varmap import Substitutions, VarMap
+from .set import ConstraintSet, fixed_values
 
 
 class ConstraintsRelaxedEqually(ConstraintSet):
@@ -197,9 +197,12 @@ class ConstantsRelaxed(ConstraintSet):
 
         if not isinstance(constraints, ConstraintSet):
             constraints = ConstraintSet(constraints)
-        substitutions = VarMap(constraints.substitutions)
-        constants = parse_subs(constraints.vks, substitutions)
-        linked = parse_linked(constraints.vks, substitutions)
+        substitutions = Substitutions()
+        substitutions.register_keys(constraints.vks)
+        substitutions.merge(constraints.substitutions)
+        fixed = fixed_values(constraints)
+        constants = parse_subs(constraints.vks, fixed)
+        linked = parse_linked(constraints.vks, fixed)
         if linked:
             kdc = VarMap(constants)
             problem_varkeys = constraints.problem_varkeys()
@@ -225,8 +228,8 @@ class ConstantsRelaxed(ConstraintSet):
             )
             relaxvars.append(relaxvar)
             # the newly freed const can acquire a new value
-            del substitutions[const]
-            freed = Variable(replace(const, value=None))
+            substitutions.free(const)
+            freed = Variable(const)
             self.freedvars.append(freed)
             # because the newconst will take its old value
             newconst = Variable(
@@ -237,6 +240,7 @@ class ConstantsRelaxed(ConstraintSet):
                     lineage=new_lineage + (("OriginalValues", 0),),
                 )
             )
+            substitutions.register_keys([newconst.key])
             substitutions[newconst] = val
             self._derelax_map[newconst.key] = const
             # add constraints so the newly freed's wiggle room

@@ -69,7 +69,7 @@ Evaluated Fixed Variables
 Some fixed variables may be derived from the values of other fixed variables.
 For example, air density, viscosity, and temperature are functions of altitude.
 These can be represented by a substitution or value that is a one-argument function
-accepting ``model.substitutions`` (for details, see `Substitutions`_ below).
+accepting the problem's fixed values (for details, see :ref:`fixed_and_free` below).
 
 .. literalinclude:: examples/evaluated_fixed_variables.py
 
@@ -163,25 +163,28 @@ You can also substitute in sweep variables (see Sweeps_), strings, and monomials
 
 Note that units are preserved, and that the value can be either a string (in which case it just renames the variable), a varkey (in which case it changes its description, including the name) or a Monomial (in which case it substitutes for the variable with a new monomial).
 
-Updating ConstraintSet substitutions
-------------------------------------
-ConstraintSets have a ``.substitutions`` KeyDict attribute which will be substituted before solving.
-This KeyDict accepts variable names, VarKeys, and Variable objects as keys, and can be updated (or deleted from)
-like a regular Python dictionary to change the substitutions that will be used at solve-time. If a ConstraintSet itself
-contains ConstraintSets, it and all its elements share pointers to the same substitutions dictionary object,
-so that updating any one of them will update all of them.
+.. _fixed_and_free:
 
+Fixed and Free Variables
+------------------------
 
-Fixed Variables
----------------
+Whether a variable is fixed, and to what, comes from three layers:
 
-A variable declared with a value, such as ``L = Var("m", "length", value=2)`` in a Model class, is fixed: building the Model puts that value in ``model.substitutions``. The ``substitutions`` argument is applied afterwards, so it overrides the declared value.
+- **What it was declared with.** ``L = Var("m", "length", value=2)``, or ``Variable("L", "m", value=2)``, declares ``L`` fixed at 2 m. This is part of how the model is written and never changes; ``L.key.value`` reads it.
+- **What you changed.** ``model.substitutions`` holds the values set on top of the declarations: ``model.substitutions[L] = 3`` fixes ``L`` at 3 m instead, and ``model.free(L)`` frees it, whatever it was declared with. Setting a substitution on a freed variable fixes it again, and deleting a substitution goes back to the declared value. A model nobody has changed has empty ``substitutions``.
+- **What the problem fixes.** ``fixed_values(model)`` (from ``gpkit.constraints.set``) is the declarations with your changes applied on top. It is exactly what the solver treats as constants, and what reports, the IR and ``model.n_free`` read.
+
+So write to ``model.substitutions``, or call ``model.free``, to change a model, and read ``fixed_values(model)`` to ask what it fixes. ``x in model.substitutions`` only says whether you changed ``x``, not whether it is fixed.
+
+Declared values are collected once, when the problem is assembled for a solve, so a declared value never overrides a substitution, wherever the variable is used and in whatever order constraints are listed. Two declarations of the same variable with different values are refused. A substitution set on a submodel reaches the solve of any model containing it; where a parent and a child both set the same variable, the parent's wins.
+
+A program built directly, as in ``GeometricProgram(cost, constraints, constants)`` or ``model.gp(constants=...)``, takes the constants it is given as the whole story: declared values are not added.
 
 ``solution[p]`` substitutes the solution's values into the scalar expression ``p`` and returns the result as a quantity in ``p``'s units; if ``p`` has a variable the solution doesn't hold, it raises ``KeyError``. For a single variable, scalar or vector, this is just its value, whether it was free or fixed. For a vector expression, compute with the values instead, e.g. ``2*solution[v]``.
 
 Freeing Fixed Variables
 -----------------------
 
-After creating a Model, it may be useful to "free" a fixed variable and resolve.  This can be done using the command ``del m.substitutions["x"]``, where ``m`` is a Model.  An example of how to do this is shown below.
+After creating a Model, it may be useful to free a fixed variable and solve again. ``m.free("y")`` does this, whether ``y`` was declared with a value or given one by a substitution:
 
 .. literalinclude:: examples/freeing_fixed_variables.py

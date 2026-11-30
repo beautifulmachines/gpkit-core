@@ -8,6 +8,7 @@ from ..exceptions import InvalidGPConstraint
 from ..solutions import Sweep
 from ..util.small_classes import Count
 from ..util.small_scripts import mag
+from ..varmap import Substitutions
 
 
 class BinarySweepTree:
@@ -239,7 +240,10 @@ class SolutionOracle:
 
 def autosweep_1d(model, logtol, sweepvar, bounds, **solvekwargs):
     "Autosweep a model over one sweepvar"
-    original_val = model.substitutions.get(sweepvar, None)
+    original_subs = model.substitutions
+    model.substitutions = Substitutions()
+    model.substitutions.register_keys(model.varkeys)
+    model.substitutions.merge(original_subs)
     start_time = time()
     solvekwargs.setdefault("verbosity", 1)
     solvekwargs["verbosity"] -= 1
@@ -259,10 +263,7 @@ def autosweep_1d(model, logtol, sweepvar, bounds, **solvekwargs):
     if solvekwargs["verbosity"] > -1:
         print(f"Solved in {bst.nsols} passes, cost logtol +/-{tol:.3g}")
         print(f"Autosweeping took {(time() - start_time):.3g} seconds.")
-    if original_val:
-        model.substitutions[sweepvar] = original_val
-    else:
-        del model.substitutions[sweepvar]
+    model.substitutions = original_subs
     return bst
 
 

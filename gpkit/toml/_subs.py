@@ -4,6 +4,7 @@ import tomllib
 import warnings
 from pathlib import Path
 
+from ..constraints.set import fixed_values
 from ..units import qty
 from ._parser import TomlParseError, _parse_var_spec
 from ._printer import _emit_lines
@@ -32,16 +33,19 @@ def _lineage_path(model):
 
 
 def save_subs(model, path=None):
-    """Serialize model substitutions to a TOML file grouped by model lineage.
+    """Serialize what a model fixes to a TOML file grouped by model lineage.
 
     Walks the model tree (root first, then depth-first children) and emits one
-    TOML section per model that has substituted variables.  Each section header
-    is the model's lineage class-name path, e.g. ``[Mission.Aircraft]``.
+    TOML section per model that has fixed or freed variables.  Each section
+    header is the model's lineage class-name path, e.g. ``[Mission.Aircraft]``.
+    Values are the root's: each variable's declared value with the root's
+    substitutions on top.  A variable freed from its declared value is written
+    with units only, as a free variable is in a model file.
 
     Parameters
     ----------
     model : Model
-        The root model whose ``substitutions`` to serialize.
+        The root model whose fixed values to serialize.
     path : str or Path, optional
         If given, the TOML string is also written to this file.
 
@@ -57,6 +61,7 @@ def save_subs(model, path=None):
         "",
     ]
 
+    fixed, freed = fixed_values(model), model.substitutions.freed
     for m in model.walk():
         if not m.lineage:
             continue
@@ -64,13 +69,16 @@ def save_subs(model, path=None):
 
         var_lines = []
         for vk in sorted(m.own_varkeys, key=lambda k: k.name):
-            if vk not in m.substitutions:
+            unit_str = vk.unitrepr if vk.unitrepr and vk.unitrepr != "-" else None
+            if vk in freed:
+                var_lines.append(f'{vk.name} = "{unit_str or "-"}"')
                 continue
-            val = m.substitutions[vk]
+            if vk not in fixed:
+                continue
+            val = fixed[vk]
             if callable(val):
                 continue
             fval = float(val)
-            unit_str = vk.unitrepr if vk.unitrepr and vk.unitrepr != "-" else None
             if unit_str:
                 spec = f"{_format_subs_number(fval)} {unit_str}"
                 var_lines.append(f'{vk.name} = "{spec}"')
@@ -97,8 +105,9 @@ def load_subs(path):
     Returns
     -------
     dict
-        Nested ``{lineage_path: {var_name: pint.Quantity | float}}``.
-        Top-level keys are dotted model paths (e.g. ``"Mission.Aircraft"``).
+        Nested ``{lineage_path: {var_name: pint.Quantity | float | None}}``,
+        None for a variable written free.  Top-level keys are dotted model
+        paths (e.g. ``"Mission.Aircraft"``).
     """
     if hasattr(path, "read"):
         doc = tomllib.load(path)
@@ -136,8 +145,11 @@ def _flatten_subs(node, prefix, result):
                 )
                 continue
             if float_val is None:
-                continue  # free variable (no value)
-            var_items[key] = qty(units_str) * float_val if units_str else float_val
+                var_items[key] = None  # free
+            elif units_str:
+                var_items[key] = qty(units_str) * float_val
+            else:
+                var_items[key] = float_val
 
     if var_items and prefix:
         result[prefix] = var_items
@@ -180,7 +192,9 @@ def apply_subs(model, path_or_dict):
 
         for var_name, value in var_dict.items():
             matches = [vk for vk in m.own_varkeys if vk.name == var_name]
-            if len(matches) == 1:
+            if len(matches) == 1 and value is None:
+                model.free(matches[0])
+            elif len(matches) == 1:
                 model.substitutions[matches[0]] = value
             elif len(matches) == 0:
                 warnings.warn(

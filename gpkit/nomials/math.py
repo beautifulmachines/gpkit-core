@@ -1,7 +1,6 @@
 """Signomial, Posynomial, and Monomial classes"""
 
 from collections import defaultdict
-from typing import ClassVar
 
 import numpy as np
 
@@ -334,8 +333,6 @@ class ScalarSingleEquationConstraint(SingleEquationConstraint):
     "A SingleEquationConstraint with scalar left and right sides."
 
     generated_by = v_ss = parent = child = generated = None
-    bounded: ClassVar = {}
-    meq_bounded: ClassVar = {}
 
     def __init__(self, left, oper, right):
         lr = [left, right]
@@ -391,11 +388,6 @@ class PosynomialInequality(ScalarSingleEquationConstraint):
             raise ValueError(f"operator {self.oper} is not supported.")
 
         self.unsubbed = self._gen_unsubbed(p_lt, m_gt)
-        self.bounded = set()
-        for p in self.unsubbed:
-            for exp in p.hmap:
-                for vk, x in exp.items():
-                    self.bounded.add((vk, "upper" if x > 0 else "lower"))
 
     def _simplify_posy_ineq(self, hmap, pmap=None, fixed=None):
         "Simplify a posy <= 1 by moving constants to the right side."
@@ -512,24 +504,6 @@ class MonomialEquality(PosynomialInequality):
     def __init__(self, left, right):
         ScalarSingleEquationConstraint.__init__(self, left, self.oper, right)
         self.unsubbed = self._gen_unsubbed(self.left, self.right)
-        self.bounded = set()
-        self.meq_bounded = {}
-        if self.unsubbed and len(self.vks) > 1:
-            (exp,) = self.unsubbed[0].hmap
-            for key, e in exp.items():
-                s_e = np.sign(e)
-                ubs = frozenset(
-                    (k, "upper" if np.sign(e) != s_e else "lower")
-                    for k, e in exp.items()
-                    if k != key
-                )
-                lbs = frozenset(
-                    (k, "lower" if np.sign(e) != s_e else "upper")
-                    for k, e in exp.items()
-                    if k != key
-                )
-                self.meq_bounded[(key, "upper")] = frozenset([ubs])
-                self.meq_bounded[(key, "lower")] = frozenset([lbs])
 
     def _gen_unsubbed(self, left, right):
         "Returns the unsubstituted posys <= 1."
@@ -593,7 +567,6 @@ class SignomialInequality(ScalarSingleEquationConstraint):
             )
         with SignomialsEnabled():
             self.unsubbed = [plt - pgt]
-        self.bounded = self.as_gpconstr({}).bounded
 
     def to_ir(self):
         "Serialize this constraint; a guessed side's terms each carry their share"
@@ -703,7 +676,6 @@ class SingleSignomialEquality(SignomialInequality):
             raise TypeError("a guess is the greater-than side of an inequality")
         SignomialInequality.__init__(self, left, "<=", right)
         self.oper = "="
-        self.meq_bounded = self.as_gpconstr({}).meq_bounded
 
     def as_hmapslt1(self, substitutions):  # noqa: ARG002
         "SignomialEquality is never considered GP-compatible"

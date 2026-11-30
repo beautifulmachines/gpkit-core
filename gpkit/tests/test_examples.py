@@ -120,7 +120,7 @@ class TestExamples:
         assert abs(sol.cost - 4) <= 1e-4
         assert y in sol.constants
 
-        del m.substitutions["y"]
+        m.free("y")
         sol = m.solve(verbosity=0)
         assert abs(sol.cost - 2) <= 1e-4
         assert y in sol.primal

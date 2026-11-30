@@ -1,7 +1,5 @@
 "Implements ConstraintSet"
 
-from collections import defaultdict
-
 import numpy as np
 
 from ..constraintkey import ConstraintKey
@@ -11,24 +9,7 @@ from ..display.spelling import ReprMixin
 from ..nomials import NomialArray, Variable
 from ..nomials.constraints import ArrayConstraint
 from ..util.lineage import lineagestr
-from ..varmap import EMPTY_VARSET, Substitutions, VarSet
-
-
-def add_meq_bounds(bounded, meq_bounded):  # TODO: collapse with GP version?
-    "Iterates through meq_bounds until convergence"
-    still_alive = True
-    while still_alive:
-        still_alive = False  # if no changes are made, the loop exits
-        for bound in list(meq_bounded):
-            if bound in bounded:  # bound already exists
-                del meq_bounded[bound]
-                continue
-            for condition in meq_bounded[bound]:
-                if condition.issubset(bounded):  # bound's condition is met
-                    del meq_bounded[bound]
-                    bounded.add(bound)
-                    still_alive = True
-                    break
+from ..varmap import EMPTY_VARSET, Substitutions, VarSet, is_veckey
 
 
 def flatiter(iterable, yield_if_hasattr=None):
@@ -225,13 +206,43 @@ def constraint_varkeys(constraints) -> set:
     return vkeys
 
 
+def fixed_values(cset) -> Substitutions:
+    """What cset's problem fixes: each variable's declared value, unless freed,
+    with cset's substitutions on top.
+
+    The one place declared values are collected, so a declared value never
+    replaces a substitution, whatever order the constraints came in. A value is
+    not part of a key's identity, and a set keeps whichever equal copy it saw
+    first, so every copy is read: one declaring a value beats one declaring
+    none, and two declaring different values are refused.
+    """
+    subs = cset.substitutions
+    copies = [*cset.vks, *getattr(getattr(cset, "cost", None), "vks", ())]
+    for _, c in walk_owned(cset):
+        for _, scalar in solver_constraints(c):
+            copies.extend(getattr(scalar, "vks", ()))
+    out = Substitutions()
+    out.register_keys(cset.vks)
+    for vk in copies:
+        if vk.value is None or is_veckey(vk) or vk in subs.freed:
+            continue
+        if vk in out and out[vk] is not vk.value and out[vk] != vk.value:
+            raise ValueError(
+                f"{vk} is declared with two values, {out[vk]} and {vk.value}"
+            )
+        out.register_keys([vk])
+        out[vk] = vk.value
+    out.update(subs)
+    return out
+
+
 class ConstraintSet(list, ReprMixin):
     "Recursive container for ConstraintSets and Inequalities"
 
     own_varkeys, idxlookup = EMPTY_VARSET, {}
     _varkeys = None
 
-    def __init__(self, constraints, substitutions=None, *, bonusvks=None):  # noqa: PLR0912
+    def __init__(self, constraints, substitutions=None, *, bonusvks=None):
         if isinstance(constraints, dict):
             keys, constraints = constraints.keys(), constraints.values()
             self.idxlookup = {k: i for i, k in enumerate(keys)}
@@ -239,11 +250,8 @@ class ConstraintSet(list, ReprMixin):
             constraints = [constraints]  # put it one level down
         list.__init__(self, constraints)
         self.vks = VarSet(self.own_varkeys)
-        self.substitutions = Substitutions(
-            {k: k.value for k in self.own_varkeys if k.value is not None}
-        )
+        self.substitutions = Substitutions()
         self.substitutions.register_keys(self.vks)
-        self.bounded, self.meq_bounded = set(), defaultdict(set)
         for i, constraint in enumerate(self):
             if hasattr(constraint, "vks"):
                 self._update(constraint)
@@ -265,32 +273,21 @@ class ConstraintSet(list, ReprMixin):
         if bonusvks:
             self.vks.update(bonusvks)
         if substitutions:
-            self.substitutions.update(substitutions)
+            self.substitutions.merge(substitutions)
         # A substituted variable is a parameter of the problem whether or not a
         # constraint mentions it; setup() already keeps its own unused ones.
         self.vks.update(self.substitutions)
-        for key in self.vks:
-            if key not in self.substitutions:
-                continue
-            if key.lineage and key not in self.own_varkeys:
-                continue  # substitution inherited from another model
-            self.bounded.add((key, "upper"))
-            self.bounded.add((key, "lower"))
-        add_meq_bounds(self.bounded, self.meq_bounded)
 
     def _update(self, constraint):
         "Update parameters with a given constraint"
         self.vks.update(constraint.vks)
         self.substitutions.register_keys(constraint.vks)
         if hasattr(constraint, "substitutions"):
-            self.substitutions.update(constraint.substitutions)
-        else:
-            self.substitutions.update(
-                {k: k.value for k in constraint.vks if k.value is not None}
-            )
-        self.bounded.update(constraint.bounded)
-        for bound, solutionset in constraint.meq_bounded.items():
-            self.meq_bounded[bound].update(solutionset)
+            self.substitutions.merge(constraint.substitutions)
+
+    def free(self, key):
+        "Free a variable (or a vector's elements), whatever it was declared with"
+        self.substitutions.free(key)
 
     def __getitem__(self, key):
         # Named constraint sets (created with a dict argument) use string keys

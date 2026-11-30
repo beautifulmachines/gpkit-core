@@ -6,7 +6,7 @@ import numpy as np
 
 from ..nomials import Variable
 from ..util.small_scripts import appendsolwarning
-from .set import ConstraintSet
+from .set import ConstraintSet, fixed_values
 
 
 def varkey_bounds(varkeys, lower, upper):
@@ -64,9 +64,8 @@ class Bounded(ConstraintSet):
         self.lowerbound = lower or eps
         self.upperbound = upper or 1 / eps
         problem_varkeys = constraints.problem_varkeys()
-        self.bound_varkeys = frozenset(
-            vk for vk in problem_varkeys if vk not in constraints.substitutions
-        )
+        fixed = fixed_values(constraints)
+        self.bound_varkeys = frozenset(vk for vk in problem_varkeys if vk not in fixed)
         bounding_constraints = varkey_bounds(
             self.bound_varkeys, self.lowerbound, self.upperbound
         )

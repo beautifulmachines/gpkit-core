@@ -8,7 +8,7 @@ from ..display.render import LATEX, TEXT, render
 from ..display.spelling import unitstr
 from ..nomials import Variable
 from ..util.lineage import lineagestr
-from .set import ConstraintSet
+from .set import ConstraintSet, fixed_values
 
 Objective = namedtuple("Objective", ["sense", "expr", "variable", "units", "value"])
 
@@ -55,10 +55,7 @@ class CostedConstraintSet(ConstraintSet):
                 raise TypeError(f"Cost must be scalar, not the vector {cost}.")
             cost = cost.item()  # 0-d: the nomial it holds
         self.cost = cost
-        subs = {k: k.value for k in self.cost.vks if k.value is not None}
-        if substitutions:
-            subs.update(substitutions)
-        ConstraintSet.__init__(self, constraints, subs, bonusvks=self.cost.vks)
+        ConstraintSet.__init__(self, constraints, substitutions, bonusvks=self.cost.vks)
 
     def problem_varkeys(self):
         "Return all varkeys in the cost and non-ConstraintSet constraints"
@@ -128,8 +125,8 @@ class CostedConstraintSet(ConstraintSet):
 
     @property
     def n_free(self):
-        """Number of variables not fixed by substitutions."""
-        return len(self.vks) - len(self.substitutions)
+        """Number of variables not fixed."""
+        return len(self.vks) - len(fixed_values(self))
 
     @property
     def n_constraints(self):

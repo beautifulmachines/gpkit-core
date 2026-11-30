@@ -14,6 +14,7 @@ import numpy as np
 
 from .constraints.set import (
     constraint_varkeys,
+    fixed_values,
     own_keyed_constraints,
     shown_as,
     solver_constraints,
@@ -210,7 +211,7 @@ def _make_var_entry(info, scope, source="") -> VarEntry:
 
 
 def _build_split_var_entries(
-    model, solution, scope, extra_vks=None
+    model, fixed, solution, scope, extra_vks=None
 ) -> tuple[list[VarEntry], list[VarEntry]]:
     """Build (free_entries, fixed_entries) from model.own_varkeys.
 
@@ -229,7 +230,7 @@ def _build_split_var_entries(
     fixed_entries: list[VarEntry] = []
 
     def collect(vks):
-        for info in classify_variables(vks, model.substitutions, solution):
+        for info in classify_variables(vks, fixed, solution):
             # Annotate exactly what the scope could not locate by name -- the
             # same keys legend() covers. A variable at or below this model shows
             # its path already, so a source column would only repeat it.
@@ -314,6 +315,7 @@ def model_view(
     model,
     solution=None,
     _parent_path: str = "",
+    _fixed=None,
 ) -> ModelView:
     """The ModelView tree of *model*.
 
@@ -324,6 +326,8 @@ def model_view(
     solution : Solution, optional
         If provided, variable entries include solved values and sensitivities.
     """
+    if _fixed is None:  # the root's: what its problem fixes decides every section
+        _fixed = fixed_values(model)
     is_anon = model.is_anonymous
     own_name = "" if is_anon else type(model).__name__
     lineage_path = model.lineagestr() if own_name else _parent_path
@@ -343,7 +347,7 @@ def model_view(
         abbreviate=True,
     )
     free_vars, fixed_vars = _build_split_var_entries(
-        model, solution, scope, extra_vks=extra_vks
+        model, _fixed, solution, scope, extra_vks=extra_vks
     )
     if is_anon:
         desc = {"summary": "", "assumptions": [], "references": []}
@@ -365,7 +369,9 @@ def model_view(
         preamble=preamble,
         **_build_objective(model, solution, scope),
         children=[
-            model_view(child, solution=solution, _parent_path=lineage_path)
+            model_view(
+                child, solution=solution, _parent_path=lineage_path, _fixed=_fixed
+            )
             for child in model.submodels
         ],
     )
