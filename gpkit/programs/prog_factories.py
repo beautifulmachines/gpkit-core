@@ -4,7 +4,6 @@ import numpy as np
 from adce import adnumber
 
 from ..constraints.set import audit_solution, fixed_values
-from ..nomials.substitution import parse_linked, parse_subs
 from ..solutions import SolveStatus
 from ..util.globals import SignomialsEnabled
 from ..varmap import VarMap, scalar_value
@@ -60,9 +59,7 @@ def progify(program, return_attr=None):
     def programfn(self, constants=None, **initargs):
         "Return program version of self"
         if not constants:
-            fixed = fixed_values(self)
-            constants = parse_subs(self.varkeys, fixed)
-            linked = parse_linked(self.varkeys, fixed)
+            constants, linked = fixed_values(self).split()
             if linked:
                 linked_derivs = evaluate_linked(constants, linked)
                 if linked_derivs:

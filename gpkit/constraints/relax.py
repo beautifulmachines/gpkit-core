@@ -3,7 +3,6 @@
 from dataclasses import replace
 
 from ..nomials import NomialArray, Variable, VectorVariable
-from ..nomials.substitution import parse_linked, parse_subs
 from ..util.globals import NamedVariables, SignomialsEnabled
 from ..util.small_scripts import appendsolwarning, mag
 from ..varmap import Substitutions, VarMap
@@ -200,9 +199,7 @@ class ConstantsRelaxed(ConstraintSet):
         substitutions = Substitutions()
         substitutions.register_keys(constraints.vks)
         substitutions.merge(constraints.substitutions)
-        fixed = fixed_values(constraints)
-        constants = parse_subs(constraints.vks, fixed)
-        linked = parse_linked(constraints.vks, fixed)
+        constants, linked = fixed_values(constraints).split()
         if linked:
             kdc = VarMap(constants)
             problem_varkeys = constraints.problem_varkeys()

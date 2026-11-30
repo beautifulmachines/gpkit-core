@@ -1,6 +1,6 @@
 """The variables of a posed problem: what role each plays, and its values.
 
-A model plus its substitutions poses a problem, and that partitions the model's
+A model plus what it fixes poses a problem, and that partitions the model's
 variables into the ones the solver chooses and the ones prescribed for it. This
 module computes that partition and pairs it with values, once, so no consumer
 has to re-derive it.
@@ -9,7 +9,6 @@ has to re-derive it.
 from dataclasses import dataclass
 from enum import Enum
 
-from .nomials.substitution import parse_linked, parse_subs
 from .varkey import VarKey
 
 
@@ -75,7 +74,7 @@ def _lookup(mapping, key):
         return None
 
 
-def classify_variables(vks, substitutions, solution=None) -> list:
+def classify_variables(vks, fixed, solution=None) -> list:
     """The VarInfo for every variable in `vks`, ordered by name.
 
     Not by ref, which sorts on its separators: `#shape` puts "CD" before "CDA"
@@ -84,17 +83,16 @@ def classify_variables(vks, substitutions, solution=None) -> list:
     "m_LM_wet" as a reader expects, with ref breaking ties to keep the order
     total.
 
-    `substitutions` determines each variable's kind, through the same
-    `parse_subs`/`parse_linked` the solver uses -- so a kind here cannot disagree
-    with what was solved, and passing `solution` never changes one.
+    `fixed`, the Substitutions `fixed_values` gives, determines each variable's
+    kind, split as the solver splits it -- so a kind here cannot disagree with
+    what was solved, and passing `solution` never changes one.
 
     `solution` only supplies data. Without it, a fixed variable's values come
-    from `substitutions` and there are no sensitivities. With it, values come
-    from `solution.variables` and sensitivities from `solution.sens.variables`;
+    from `fixed` and there are no sensitivities. With it, values come from
+    `solution.variables` and sensitivities from `solution.sens.variables`;
     nothing else on it is read.
     """
-    fixed = parse_subs(vks, substitutions)
-    linked = parse_linked(vks, substitutions)
+    fixed, linked = fixed.split()
     values = solution.variables if solution is not None else fixed
     sens = solution.sens.variables if solution is not None else None
 

@@ -376,6 +376,16 @@ class Substitutions(VarMap):
             self._data.pop(vk, None)
             self.freed.add(vk)
 
+    def split(self):
+        "(constants, linked): the numbers as a VarMap, and the linked functions"
+        constants, linked = VarMap(), {}
+        for vk, val in self.items():
+            if callable(val):
+                linked[vk] = val
+            else:
+                constants[vk] = val
+        return constants, linked
+
     def merge(self, other):
         "Take on other's values and any freed keys, as a parent takes on a child's"
         freed = getattr(other, "freed", ())
