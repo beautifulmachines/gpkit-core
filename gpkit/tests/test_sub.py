@@ -1,5 +1,6 @@
 """Test substitution capability across gpkit"""
 
+import io
 import pickle
 
 import numpy as np
@@ -16,7 +17,11 @@ from gpkit import (
     Variable,
     VectorVariable,
 )
+from gpkit.constraints.set import fixed_values
+from gpkit.examples.growth_allowance import Spar
 from gpkit.exceptions import InvalidGPConstraint, InvalidPosynomial
+from gpkit.nomials.growth import theta
+from gpkit.toml import apply_subs, load_subs, save_subs
 from gpkit.units import DimensionalityError
 from gpkit.util.small_scripts import mag
 
@@ -41,7 +46,8 @@ class TestNomialSubs:
                 return [], {x: vectorlink}
 
         m = VectorLinked()
-        assert m.substitutions[m.x[0].key](m.substitutions) == 2
+        fixed = fixed_values(m)
+        assert fixed[m.x[0].key](fixed) == 2
         assert m.gp().substitutions[m.x[0].key] == 2
         assert m.gp().substitutions[m.x[1].key] == 3
         assert m.gp().substitutions[m.x[2].key] == 4
@@ -440,7 +446,7 @@ class TestModelSubs:
 
         m = Model(z, cnstr)
         m.localsolve(verbosity=0)
-        assert m.substitutions["y"], "__call__"
+        assert callable(fixed_values(m)["y"])
 
     def test_true_limit_with_vanishing_terms(self):
         "A true limit on a constant drops out, even if substitution leaves 0 <= 1"
@@ -569,3 +575,87 @@ class TestMergeDuringSubstitution:
             assert exp == {vk: e for vk, e in o_exp.items() if vk not in fixed}
             assert exp in hmap
         assert sum(hmap.csmap.values()) == pytest.approx(sum(hmap.values()))
+
+
+class _Owner(Model):
+    "Declares V = 50 and uses it."
+
+    V = gpkit.Var("m/s", value=50)
+    x = gpkit.Var("m/s")
+
+    def setup(self):
+        return [self.x >= self.V]
+
+
+class _User(Model):
+    "Uses another model's V without declaring it."
+
+    y = gpkit.Var("m/s")
+
+    def setup(self, owner):
+        return [self.y >= owner.V]
+
+
+class TestDeclaredValues:
+    """A declared value fixes a variable unless a substitution or free() says
+    otherwise, whatever order the constraints come in (#321)."""
+
+    @pytest.mark.parametrize("owner_first", [True, False])
+    def test_a_user_listed_anywhere_keeps_the_owners_substitution(self, owner_first):
+        s = _Owner()
+        s.substitutions[s.V] = 30
+        u = _User(s)
+        m = Model(s.x * u.y, [s, u] if owner_first else [u, s])
+        assert mag(m.solve(verbosity=0).cost) == pytest.approx(900)
+
+    def test_a_cost_using_the_key_keeps_the_substitution(self):
+        s = _Owner()
+        s.substitutions[s.V] = 30
+        assert mag(Model(s.x * s.V, [s]).solve(verbosity=0).cost) == pytest.approx(900)
+
+    @pytest.mark.parametrize("valued_first", [True, False])
+    def test_a_copy_without_the_value_does_not_free_it(self, valued_first):
+        x, a = Variable("x"), Variable("a", value=3)
+        a0 = Variable(gpkit.VarKey(name="a"))  # the same key, declared without one
+        pair = [x >= a, x >= a0] if valued_first else [x >= a0, x >= a]
+        assert Model(x, pair).solve(verbosity=0).cost == pytest.approx(3)
+
+    def test_two_different_declared_values_are_refused(self):
+        x = Variable("x")
+        m = Model(x, [x >= Variable("a", value=3), x >= Variable("a", value=4)])
+        with pytest.raises(ValueError, match="declared with two values"):
+            m.solve(verbosity=0)
+
+    def test_free_then_substitute(self):
+        x, y = Variable("x"), Variable("y", value=3)
+        m = Model(x, [x >= 1 + y, y >= 1])
+        m.free(y)
+        assert m.solve(verbosity=0).cost == pytest.approx(2)
+        m.substitutions[y] = 4
+        assert m.solve(verbosity=0).cost == pytest.approx(5)
+
+    def test_deleting_a_declared_value_says_to_free_it(self):
+        x, y = Variable("x"), Variable("y", value=3)
+        m = Model(x, [x >= y])
+        with pytest.raises(KeyError, match=r"free\('y'\)"):
+            del m.substitutions[y]
+
+    def test_deleting_a_substitution_restores_the_declared_value(self):
+        x, y = Variable("x"), Variable("y", value=3)
+        m = Model(x, [x >= y])
+        m.substitutions[y] = 5
+        del m.substitutions[y]
+        assert m.solve(verbosity=0).cost == pytest.approx(3)
+
+    def test_a_growth_substitution_on_a_submodel_reaches_the_solve(self):
+        spar = Spar()
+        spar.substitutions[theta()] = 0.5
+        sol = Model(spar.m, [spar]).solve(verbosity=0)
+        assert mag(sol.cost) == pytest.approx(13.5 * (1 + 0.2 * 0.5))
+
+    def test_a_freed_variable_round_trips_through_a_subs_file(self):
+        s = _Owner()
+        s.free(s.V)
+        t = _Owner()
+        apply_subs(t, load_subs(io.BytesIO(save_subs(s).encode())))
+        assert t.V.key in t.substitutions.freed

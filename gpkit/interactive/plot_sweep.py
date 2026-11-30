@@ -2,6 +2,7 @@
 
 import matplotlib.pyplot as plt
 
+from ..constraints.set import fixed_values
 from ..display.spelling import unitstr
 from ..exceptions import InvalidGPConstraint
 
@@ -58,11 +59,8 @@ def plot_1dsweepgrid(model, sweeps, posys, origsol=None, tol=0.01, **solveargs):
     f, _ = plot_sweep_1d(m, {'x': np.linspace(1, 2, 5)}, 'y')
     f.savefig('mysweep.png')
     """
-    origsubs = {
-        swept: model.substitutions[swept]
-        for swept in sweeps
-        if swept in model.substitutions
-    }
+    fixed = fixed_values(model)
+    origsubs = {swept: fixed[swept] for swept in sweeps if swept in fixed}
     if origsubs and not origsol:
         try:
             origsol = model.solve(**solveargs)
@@ -98,6 +96,5 @@ def plot_1dsweepgrid(model, sweeps, posys, origsol=None, tol=0.01, **solveargs):
             for posy, ax in zip(posys, subaxes):
                 ax.plot(origsubs[swept], origsol(posy), "ko", markersize=4)
         format_and_label_axes(swept, posys, subaxes, ylabel=i == 0)
-        model.substitutions.update(origsubs)
 
     return f, axes

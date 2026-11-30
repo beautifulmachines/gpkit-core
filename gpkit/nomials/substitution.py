@@ -33,13 +33,3 @@ def parse_subs(varkeys, substitutions):
                 )
             out[key] = val
     return out
-
-
-def parse_linked(varkeys, substitutions):
-    "Extract linked (callable-computed) substitutions as {VarKey: function}."
-    out = {}
-    for var, val in substitutions.items():
-        for key in varkeys.keys(var):
-            if is_linked(val):
-                out[key] = val
-    return out

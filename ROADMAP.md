@@ -39,7 +39,8 @@ unit test will.
 
 Structure stays visible. A signomial constraint gives up the guarantee of a global optimum. Some
 problems need one, but reaching for it should be a conscious choice, and the tools should show the
-user what forced it.
+user what forced it. Writing one also means guessing how its terms split, which states the design
+regime it assumes and makes the first solve a conservative GP.
 
 GPkit is pre-1.0, so we break APIs when the design calls for it and update the example libraries in
 the same pass, with no deprecation shims.

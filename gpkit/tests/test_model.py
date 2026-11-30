@@ -28,7 +28,7 @@ from gpkit.constraints.relax import (
     ConstraintsRelaxed,
     ConstraintsRelaxedEqually,
 )
-from gpkit.constraints.set import keyed_constraints
+from gpkit.constraints.set import fixed_values, keyed_constraints
 from gpkit.exceptions import (
     DualInfeasible,
     InvalidGPConstraint,
@@ -185,9 +185,9 @@ class TestGP:
         m = Model(x, [x >= x_min])
         with pytest.raises(PrimalInfeasible):
             m.solve(solver=solver, verbosity=0)
-        del m.substitutions[x]
+        m.free(x)
         assert m.solve(solver=solver, verbosity=0).cost == pytest.approx(2)
-        del m.substitutions[x_min]
+        m.free(x_min)
         with pytest.raises(UnboundedGP):
             m.solve(solver=solver, verbosity=0)
         gp = m.gp(checkbounds=False)
@@ -338,10 +338,10 @@ class TestGP:
         A = Variable("A", "ft^2")
         d = Variable("d", "in", value=6)
         m = Model(A, [A >= np.pi / 4 * d**2])
-        assert m.substitutions == {d.key: 6}
+        assert fixed_values(m) == {d.key: 6}
         sol = m.sweep({d: [3, 12, 36]}, solver=solver, verbosity=0)
         assert sol[1][A] / A.units == pytest.approx(0.785398165)
-        assert m.substitutions == {d.key: 6}
+        assert fixed_values(m) == {d.key: 6}
 
     @pytest.mark.parametrize(
         "solver", [s for s in settings["installed_solvers"] if s == "cvxopt"]
@@ -748,7 +748,6 @@ class TestSP:
         spsol = m.solve(solver, verbosity=0)
         # now solve as GP
         m[-1] = Obj >= a_val * (2 * L + 2 * W) + (1 - a_val) * (12 * W**-1 * L**-3)
-        del m.substitutions[a]
         gpsol = m.solve(solver, verbosity=0)
         assert spsol.cost == pytest.approx(gpsol.cost)
 
@@ -845,7 +844,7 @@ class TestSP:
         with SignomialsEnabled():
             m = Model(y, [y + 0.5 >= x, x >= x_min, 6 >= y])
         m.localsolve(verbosity=0, solver=solver)
-        del m.substitutions[x_min]
+        m.free(x_min)
         m.cost = 1 / x_min
         assert x_min not in m.sp().gp().substitutions
 
@@ -1052,15 +1051,16 @@ class TestVar:
         assert c.x.key.lineage == (("_Component", 0),)
 
     def test_default(self):
-        "Var with default produces a substitution"
+        "A Var's declared value fixes it, without being a substitution"
 
         class _Aero(Model):
             e = Var("-", "Oswald efficiency", value=0.9)
             x = Var("-", "ratio")
 
         m = _Aero()
-        assert m.e.key in m.substitutions
-        assert m.substitutions[m.e.key] == pytest.approx(0.9)
+        assert m.e.key not in m.substitutions
+        assert fixed_values(m)[m.e.key] == pytest.approx(0.9)
+        assert m.x.key not in fixed_values(m)
 
     def test_default_with_units_is_converted(self):
         "A value made with units() is kept and converted, not dropped"
@@ -1069,7 +1069,7 @@ class TestVar:
             d = Var("m", "distance", value=2 * units("km"))
 
         m = _Leg()
-        assert m.substitutions[m.d.key] == pytest.approx(2000)
+        assert fixed_values(m)[m.d.key] == pytest.approx(2000)
 
     def test_default_in_wrong_units_raises(self):
         class _Leg(Model):

@@ -4,6 +4,7 @@ import numpy as np
 import pytest
 
 from gpkit import MarginObjective, Model, Variable
+from gpkit.constraints.set import fixed_values
 from gpkit.examples.growth_allowance import GrowthAllowance
 from gpkit.varmap import VarMap
 
@@ -94,10 +95,11 @@ def _fd_margin_sens(model_cls, const_name, eps=0.005):
     def margin_at(factor):
         nonlocal c0
         m = model_cls()
-        for vk in m.substitutions:
+        fixed = fixed_values(m)
+        for vk in fixed:
             if vk.name == const_name:
-                c0 = float(m.substitutions[vk])
-                m.substitutions[vk] = m.substitutions[vk] * factor
+                c0 = float(fixed[vk])
+                m.substitutions[vk] = fixed[vk] * factor
                 break
         return m.solve(verbosity=0).derived.value
 
@@ -208,18 +210,19 @@ def test_growth_allowance_margin_fd():
     def margin_at_factor(src_vk, factor):
         key = stable_key(src_vk)
         m = GrowthAllowance()
-        for vk in m.substitutions:
+        fixed = fixed_values(m)
+        for vk in fixed:
             if stable_key(vk) == key:
-                m.substitutions[vk] = m.substitutions[vk] * factor
+                m.substitutions[vk] = fixed[vk] * factor
                 break
         return m.solve(verbosity=0).derived.value
 
     def c0_for(src_vk):
         key = stable_key(src_vk)
-        m = GrowthAllowance()
-        for vk in m.substitutions:
+        fixed = fixed_values(GrowthAllowance())
+        for vk in fixed:
             if stable_key(vk) == key:
-                return float(m.substitutions[vk])
+                return float(fixed[vk])
         return 1.0
 
     sol = GrowthAllowance().solve(verbosity=0)

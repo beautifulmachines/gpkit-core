@@ -337,8 +337,14 @@ def _elementwise_linked(veckey, fn):
 
 
 class Substitutions(VarMap):
-    """The values prescribed for a problem's parameters: each a finite number in
-    its key's units, or a linked function, over a vector one per element."""
+    """The values set on top of what a problem's variables were declared with:
+    each a finite number in its key's units, or a linked function, over a vector
+    one per element. `freed` holds the keys freed whatever they were declared
+    with; setting a value on one fixes it again."""
+
+    def __init__(self, *args, **kwargs):
+        self.freed = set()
+        super().__init__(*args, **kwargs)
 
     def __setitem__(self, key, value):
         key = self._varset.resolve(key)
@@ -349,4 +355,41 @@ class Substitutions(VarMap):
             value = scalar_value(key, value)
             if not isinstance(value, (int, float, np.number)) or not np.isfinite(value):
                 raise refusal(key, value)
+        self.freed.discard(key)
         super().__setitem__(key, value)
+
+    def __delitem__(self, key):
+        vk = self._varset.resolve(key)
+        if vk not in self._data and vk.value is not None:
+            raise KeyError(
+                f"{vk} has no substitution to delete: it keeps the value it was"
+                f" declared with. To free it, use free({vk.name!r})."
+            )
+        super().__delitem__(key)
+
+    def free(self, key):
+        "Free a variable (or each element of a vector), whatever it was declared with"
+        keys = self._varset.keys(key)
+        if not keys:
+            raise KeyError(f"unrecognized key {key}")
+        for vk in keys:
+            self._data.pop(vk, None)
+            self.freed.add(vk)
+
+    def split_linked(self):
+        "(constants, linked): the numbers as a VarMap, and the linked functions"
+        constants, linked = VarMap(), {}
+        for vk, val in self.items():
+            if callable(val):
+                linked[vk] = val
+            else:
+                constants[vk] = val
+        return constants, linked
+
+    def merge(self, other):
+        "Take on other's values and any freed keys, as a parent takes on a child's"
+        freed = getattr(other, "freed", ())
+        for vk in freed:
+            self._data.pop(vk, None)
+        self.freed.update(freed)
+        self.update(other)

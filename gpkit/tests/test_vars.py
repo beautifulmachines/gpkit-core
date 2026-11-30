@@ -17,6 +17,7 @@ from gpkit import (
     Vectorize,
     VectorVariable,
 )
+from gpkit.constraints.set import fixed_values
 from gpkit.display.naming import DisplayScope
 from gpkit.display.spelling import latex_unitstr
 from gpkit.nomials import Variable as PlainVariable
@@ -448,7 +449,7 @@ class TestVectorVariable:
         v = VectorVariable(3, "v", "N", value={-1: 1 * gpkit.ureg.kN})
         c = Variable("c", "N", value=0.5)
         m = gpkit.Model(v.sum(), [v >= c])
-        assert [e.key in m.substitutions for e in v] == [0, 0, 1]
+        assert [e.key in fixed_values(m) for e in v] == [0, 0, 1]
         assert m.solve(verbosity=0)["v"].magnitude.tolist() == pytest.approx(
             [0.5, 0.5, 1000], rel=1e-3
         )
@@ -477,7 +478,7 @@ class TestVectorVariable:
         with Vectorize(2):
             d = Variable("d", "m", value=value)
         m = gpkit.Model(d.sum(), [d >= Variable("c", "m", value=1)])
-        assert list(m.substitutions["d"]) == [2000, 2000]
+        assert list(fixed_values(m)["d"]) == [2000, 2000]
 
     def test_list_value_under_vectorize_spreads_over_elements(self):
         with Vectorize(2):

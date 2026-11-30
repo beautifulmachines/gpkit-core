@@ -10,6 +10,7 @@ from .constraints.costed import CostedConstraintSet
 from .constraints.set import (
     build_model_tree,
     constraint_keys,
+    fixed_values,
     solver_constraints,
     written_keyed_constraints,
 )
@@ -329,8 +330,9 @@ class Model(CostedConstraintSet):
         from `substitutions`, because a vector's substitutions sit on its elements
         and never on its veckey, so a wholly fixed vector has no entry of its own.
         """
+        fixed = fixed_values(self)
         variables = self.vks.to_ir()
-        for info in classify_variables(self.vks, self.substitutions):
+        for info in classify_variables(self.vks, fixed):
             variables[info.key.ref]["kind"] = info.kind.value
 
         # Serialize cost
@@ -352,9 +354,9 @@ class Model(CostedConstraintSet):
                     **element_key.to_ir(),
                 }
 
-        # Serialize substitutions; linked (callable-computed) vars get null
+        # Serialize what's fixed; linked (callable-computed) vars get null
         subs_ir = {}
-        for vk, val in self.substitutions.items():
+        for vk, val in fixed.items():
             if is_linked(val):
                 subs_ir[vk.ref] = None
                 continue
@@ -488,8 +490,9 @@ class Model(CostedConstraintSet):
         try:
             for i in range(lengths.pop()):
                 sweepsubs = {var: vals[i] for var, vals in sweepvals.items()}
-                self.substitutions = Substitutions(oldsubs)
+                self.substitutions = Substitutions()
                 self.substitutions.register_keys(self.varkeys)
+                self.substitutions.merge(oldsubs)
                 self.substitutions.update(sweepsubs)
                 try:
                     sols.append(solvefn(**solveargs))
