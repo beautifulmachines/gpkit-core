@@ -199,7 +199,7 @@ class ConstantsRelaxed(ConstraintSet):
         substitutions = Substitutions()
         substitutions.register_keys(constraints.vks)
         substitutions.merge(constraints.substitutions)
-        constants, linked = fixed_values(constraints).split()
+        constants, linked = fixed_values(constraints).split_linked()
         if linked:
             kdc = VarMap(constants)
             problem_varkeys = constraints.problem_varkeys()

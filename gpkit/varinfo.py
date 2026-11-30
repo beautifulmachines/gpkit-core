@@ -92,7 +92,7 @@ def classify_variables(vks, fixed, solution=None) -> list:
     `solution.variables` and sensitivities from `solution.sens.variables`;
     nothing else on it is read.
     """
-    fixed, linked = fixed.split()
+    fixed, linked = fixed.split_linked()
     values = solution.variables if solution is not None else fixed
     sens = solution.sens.variables if solution is not None else None
 

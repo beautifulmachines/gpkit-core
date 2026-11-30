@@ -59,7 +59,7 @@ def progify(program, return_attr=None):
     def programfn(self, constants=None, **initargs):
         "Return program version of self"
         if not constants:
-            constants, linked = fixed_values(self).split()
+            constants, linked = fixed_values(self).split_linked()
             if linked:
                 linked_derivs = evaluate_linked(constants, linked)
                 if linked_derivs:

@@ -376,7 +376,7 @@ class Substitutions(VarMap):
             self._data.pop(vk, None)
             self.freed.add(vk)
 
-    def split(self):
+    def split_linked(self):
         "(constants, linked): the numbers as a VarMap, and the linked functions"
         constants, linked = VarMap(), {}
         for vk, val in self.items():
