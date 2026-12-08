@@ -1,0 +1,267 @@
+# GPM: the gpkit model language
+
+GPM ("gpkit model") is a text language for writing gpkit models. A GPM program compiles to an
+ordinary gpkit `Model`, so solvers, solutions, sensitivities and sweeps work as they do for any
+other model.
+
+This page specifies the language. It is being implemented; until then, models are written with
+`Model.setup()`.
+
+A GPM model declares variables with units, the constraints between them, and the submodels it is
+built from. Every variable has a path through the submodels that contain it, such as
+`plant.pump.motor.m`, so any constraint may use any variable in the model. Constraints are gpkit
+expressions, and gpkit decides whether each is GP or SP. A model can be reused from a library,
+swapped for another model that has the same paths, and solved on its own.
+
+GPM has no `if`, `for` or `def`. Repeated submodels and choices between models have their own
+declarations, described below. Fitting data, and anything else that needs general computation,
+stays in Python, which writes its result as GPM text.
+
+## A first look
+
+```text
+import "materials.gpm" as mat
+
+model SphericalTank "A thin-walled spherical pressure vessel."
+  uses V [m^3] "volume to hold"
+  uses p [Pa] "internal pressure"
+  r [m] "radius"
+  t [m] "wall thickness"
+  m [kg] "mass"
+  SF = 1.5 "safety factor on yield"
+  wall = mat.Aluminum()
+
+  volume: V <= 4/3*pi*r^3
+  stress: p*r/(2*t) <= wall.sigma/SF
+  mass: m >= 4*pi*r^2*t*wall.rho
+
+model Propellant "Propellant and the tank that holds it."
+  param Tank = SphericalTank
+  uses mp [kg] "propellant mass"
+  rho = 800 [kg/m^3] "propellant density"
+  p = 2 [MPa] "storage pressure"
+  V = mp/rho
+  tank = Tank(V = V, p = p)
+  m [kg] "total mass"
+
+  mass: m >= mp + tank.m
+
+problem Propellant
+  mp = 500 [kg]
+  minimize m
+```
+
+## Files
+
+A file holds `import`, `const`, `model` and `problem` blocks. Comments start with `#`.
+Indentation marks a block's body and a constraint group's members. A line continues while a
+bracket is open. Declarations inside a block are order-independent.
+
+- `import "path.gpm" as name` makes another file's definitions available as `name.Def`. Paths are
+  relative to the importing file, and a plain `import "path.gpm"` brings its names in
+  unqualified. A file reached twice is loaded once.
+- `const g = 9.81 [m/s^2]` is a universal constant, owned by no model. `pi` is built in, as
+  gpkit's `pi`.
+
+## Declarations
+
+Every declaration may end with a description in quotes. A variable's description is its gpkit
+`label`, as in `Variable("r", "m", "radius")`. Units are always in brackets (`5 [m/s]`, `x [m]`),
+so they never collide with names such as `N`, `W` or `m`. No brackets means dimensionless, except
+on a `uses` line, where no brackets means a given submodel.
+
+| form | what it is |
+|---|---|
+| `r [m] "radius"` | a variable this model owns, free |
+| `rho = 800 [kg/m^3]` | a variable this model owns, with a default value |
+| `x(N) [m]` | a vector variable; its length is param arithmetic |
+| `V = mp/rho` | a named expression, or a computed value if every input is fixed (see below) |
+| `uses p [Pa]` | a variable this model uses and another model owns |
+| `uses q(N) [Pa]` | a vector use, given whole |
+| `uses pipe "the pipe this flow runs through"` | a given submodel |
+| `param N = 5` | an integer param, fixed before building |
+| `param Tank = SphericalTank` | a model param: a choice of model, with a default |
+| `tank = Tank(V = V, p = p)` | a submodel: a scope built from a model |
+| `points[3] = Point(Q = [2, 5, 8] [L/s])` | an array of submodels, with a value for each |
+| `mass: m >= ...` | a labeled constraint |
+| `power: P >= Q*dp/eta, tight` | a constraint that should be active at the solution |
+| `range Re 1e4 to 1e6` | where the model is valid, checked after the solve |
+| `geometry:` and indented labeled constraints | a group of constraints |
+| `tank.SF = 2` | a value set on a variable inside a submodel |
+
+### Names and paths
+
+- **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
+  constraint labels share it, and no name appears twice.
+- **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
+  `points[2].pump.P`, `tank.stress`.
+- **A ref is a path from the problem's root.** Units and vector length are attributes, not part of
+  the ref, so a ref survives a change to either.
+- **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
+  array's elements.
+- **Setting a value on a path that doesn't exist is an error.** Setting never creates anything.
+
+### Arguments to a submodel
+
+`Model(k = v, ...)` has one syntax for three things, and the model's declaration of `k` decides
+which. In `tank = Tank(V = mp/rho, SF = 2, N = 4)`:
+
+- `V` is a **use**, bound to the expression `mp/rho`. No new variable is made.
+- `SF` is an **owned variable**, set to 2 in this submodel.
+- `N` is a **param**, fixed at 4 in this submodel.
+
+Every use must be bound; a model with unbound uses runs only as the root of a problem.
+
+### Arrays and vectors
+
+`name[N] = Model(...)` places an array of N submodels. An argument is either the same for every
+element or a list of N values, one per element.
+
+Vectors are variables along a dimension, such as stations along a beam or steps in time, sliced
+and summed in constraints. Arrays are submodels repeated with different data, such as operating
+points or stages. Both become the same scalar constraints.
+
+Neighboring elements couple through a vector owned above, bound per element:
+`segments[N] = Segment(T_in = T[:-1], T_out = T[1:])`. A parent can size a vector from its
+submodels' params, `E(charge.N + discharge.N + 1) [J]`, and an array's length may be another
+submodel's param, `cells[pack.Ns]`. Params are fixed when the model is built, before any solve,
+so a free variable can't size a vector or an array.
+
+### Owned and given submodels
+
+A model gets a submodel in one of two ways:
+
+- **It owns the submodel.** It places it, `pump = Pump()`, and may name anything inside,
+  `pump.motor.m`.
+- **It is given the submodel.** It declares `uses pipe`, and the model that places it binds a
+  submodel to it, `Flow(pipe = plant.pipe)`. A model param is the same case: the owner places a
+  submodel whose model is chosen elsewhere.
+
+A given submodel has no declared type. The paths a model reads through it (every path that starts
+`pipe.` in its constraints, expressions, arguments and values) are its **inferred interface**, and
+the build checks that the bound submodel has each of them. gpkit checks units on the built
+constraints. A model that needs a variable's units pinned takes it as a variable use,
+`uses D [m]`, which also lets it read from more kinds of submodel.
+
+A model given a submodel should read few paths, and shallow ones. Reading a dozen paths into
+another submodel is a sign that the knowledge belongs there: let it name its own performance
+model as a model param (`param Perf`), place `pump.Perf(...)`, and read only its outputs.
+
+A variable lives in the lowest scope that contains every constraint that must see the same value,
+and everything below takes it as a use.
+
+## Constraints
+
+- **Constraints are gpkit expressions,** parsed by gpkit's expression parser. gpkit decides after
+  substitution whether each is GP or SP.
+- **A constraint that can be GP is written in GP form:** `x + a*y <= b*z`, not
+  `x <= b*z - a*y`.
+- **A signomial constraint is written with a term-share guess,**
+  `guess({term: share, ...}) >= posynomial`. The shares state the expected design regime, so the
+  first GP solved is a conservative design.
+- **Signomial equalities aren't supported.** Write the inequality the objective makes tight, and
+  mark it `tight`.
+- **Functions don't appear in constraints.** Constraints may use `sum`, slicing, `^` with a
+  constant exponent, and `guess`.
+
+Every constraint has a name: its label, or `group.label` for a member of a group. An unlabeled
+constraint is an error. A constraint's ref is its scope's path plus its name, and sensitivities
+and checks are reported by that ref.
+
+## Computed values
+
+`name = expression` declares one of three things, decided by its inputs:
+
+- **data**, if it is a literal: `SF = 1.5`;
+- a **computed value**, if every input is fixed (data, constants, params, other computed values,
+  or fixed variables reached by path). It is evaluated to a number before each solve.
+- a **named expression**, if any input is free. It names a monomial or posynomial, such as
+  `V = mp/rho`, and adds no variable: each use of the name is replaced by the expression.
+
+A computed value is never a constraint, and never involves a free variable. Computed values are
+the only place `sqrt`, `exp`, `log`, `cos`, `sin`, `linspace`, `diff` and subtraction are
+allowed:
+
+```text
+x = linspace(0, L, N)
+dT = T_hot - T_cold
+```
+
+- A computed value is re-evaluated at every solve and every sweep point, so sweeping `T_hot`
+  changes `dT`.
+- **Sensitivities chain through it exactly.** An input's sensitivity is its own plus, for each
+  computed value `f` it feeds, the sensitivity of `f` times `∂log f/∂log x`. That log-derivative
+  is computed by the complex step, `Im f(x(1 + ih)) / (h·Re f)` with `h = 1e-30`, which is exact
+  to machine precision. This requires each function to be analytic, so `abs`, `min` and `max` are
+  not allowed.
+- **A change of kind never changes the math.** If an input becomes free, a line that is valid in
+  a constraint becomes a named expression with the same value and sensitivities. A line that
+  subtracts or calls a function fails, and the error names the input that must be fixed.
+- **A computed value or a named expression can't be set from above.** Set its inputs instead.
+
+## Model params and inheritance
+
+`param Tank = SphericalTank` declares a model param with a default. Like any param, it is set as
+an argument or by path from anywhere above: `prop.Tank = CylindricalTank`. The chosen model must
+accept the arguments the owner passes and have every path the owner reads through the submodel.
+Name a model param by its role: two pumps chosen separately are two params, `param FeedPump` and
+`param ReturnPump`.
+
+`model CompositeTank extends SphericalTank` inherits every declaration and constraint, merged by
+name before names are resolved, so the parent's constraints see the child's declarations.
+
+- A child changes a parent's declaration or constraint only with `override`:
+  `override mass: m >= 4*pi*r^2*(t*wall.rho + liner.m_A)`.
+- `override` with no matching parent name is an error, and so is reusing a parent's name without
+  `override`.
+- A replacement keeps the kind, units and shape.
+- One member of a group is overridden by its label: `override geometry.volume: ...`.
+- Every override is listed in the report.
+
+## Problems and values
+
+```text
+problem Propellant
+  minimize m
+  mp = 500 [kg]
+  tank.SF = 2
+  Tank = CylindricalTank
+  sweep p = [1, 2, 4] [MPa]
+```
+
+A problem is a root model plus an objective, values, param choices and sweeps.
+
+- **The objective** is a posynomial to minimize or a monomial to maximize. It belongs to the
+  problem, not to a model.
+- **The root model's uses become the problem's variables,** so any model runs alone as the root of
+  a problem. A problem with no root model is anonymous.
+- **Values work like gpkit substitutions.** A value in a definition is a default, and a value set
+  by an enclosing model or the problem replaces it. Only data can be set. The report lists every
+  replaced value, with both values and where each was set.
+
+## Checks
+
+Checks report on the solution and never change what the solver gets. Their results appear in the
+solution by constraint ref.
+
+- **`tight`** warns if the constraint isn't active at the solution. A `tight` equality checks
+  nothing and is an error.
+- **`range`** warns, by path, if a variable is outside its stated range at the solution, such as
+  a fitted model used beyond the data it was fitted to.
+
+## Errors
+
+Building a model is an error, with a message that names the file, line and path, when:
+
+- a name is claimed twice in one scope;
+- units are missing their brackets, or don't balance;
+- a signomial constraint has no guess, or is an equality;
+- a constraint has no label;
+- a child reuses a parent's name without `override`, or `override` matches nothing;
+- a use is left unbound;
+- a value is set on a path that doesn't exist, on a computed value or named expression, or on a
+  variable no constraint uses;
+- a computed value subtracts or calls a function on an input that isn't fixed;
+- a given submodel or a chosen model lacks a path its reader names;
+- a constraint marked `tight` is an equality;
+- a declared variable appears in no constraint and not in the objective.
