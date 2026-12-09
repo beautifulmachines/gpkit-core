@@ -4,8 +4,8 @@ GPM ("gpkit model") is a text language for writing gpkit models. A GPM program c
 ordinary gpkit `Model`, so solvers, solutions, sensitivities and sweeps work as they do for any
 other model.
 
-This page specifies the language. It is being implemented; until then, models are written with
-`Model.setup()`.
+This page specifies the language. GPM is not yet in a gpkit release; models are written with
+`Model.setup()` today.
 
 A GPM model declares variables with units, the constraints between them, and the submodels it is
 built from. Every variable has a path through the submodels that contain it, such as
@@ -35,19 +35,19 @@ model SphericalTank "A thin-walled spherical pressure vessel."
   stress: p*r/(2*t) <= wall.sigma/SF
   mass: m >= 4*pi*r^2*t*wall.rho
 
-model Propellant "Propellant and the tank that holds it."
+model AirStore "Compressed air and the tank that holds it."
   param Tank = SphericalTank
-  uses mp [kg] "propellant mass"
-  rho = 800 [kg/m^3] "propellant density"
+  uses m_air [kg] "mass of air to store"
+  rho = 25 [kg/m^3] "air density at storage pressure"
   p = 2 [MPa] "storage pressure"
-  V = mp/rho
+  V = m_air/rho
   tank = Tank(V = V, p = p)
   m [kg] "total mass"
 
-  mass: m >= mp + tank.m
+  mass: m >= m_air + tank.m
 
-problem Propellant
-  mp = 500 [kg]
+problem AirStore
+  m_air = 10 [kg]
   minimize m
 ```
 
@@ -67,15 +67,16 @@ bracket is open. Declarations inside a block are order-independent.
 
 Every declaration may end with a description in quotes. A variable's description is its gpkit
 `label`, as in `Variable("r", "m", "radius")`. Units are always in brackets (`5 [m/s]`, `x [m]`),
-so they never collide with names such as `N`, `W` or `m`. No brackets means dimensionless, except
-on a `uses` line, where no brackets means a given submodel.
+so they never collide with names such as `N`, `W` or `m`. `[-]` means dimensionless, and so do
+no brackets, except on a `uses` line: there no brackets means a given submodel, so a
+dimensionless use is written `uses eta [-]`.
 
 | form | what it is |
 |---|---|
 | `r [m] "radius"` | a variable this model owns, free |
 | `rho = 800 [kg/m^3]` | a variable this model owns, with a default value |
 | `x(N) [m]` | a vector variable; its length is param arithmetic |
-| `V = mp/rho` | a named expression, or a computed value if every input is fixed (see below) |
+| `V = m_air/rho` | a named expression, or a computed value if every input is fixed (see below) |
 | `uses p [Pa]` | a variable this model uses and another model owns |
 | `uses q(N) [Pa]` | a vector use, given whole |
 | `uses pipe "the pipe this flow runs through"` | a given submodel |
@@ -104,11 +105,12 @@ on a `uses` line, where no brackets means a given submodel.
 ### Arguments to a submodel
 
 `Model(k = v, ...)` has one syntax for three things, and the model's declaration of `k` decides
-which. In `tank = Tank(V = mp/rho, SF = 2, N = 4)`:
+which. In `pipe = Pipe(Q = 2*Q_in, eps = 0.05 [mm], N = 10)`, where `Pipe` declares
+`uses Q`, a roughness `eps` and `param N`:
 
-- `V` is a **use**, bound to the expression `mp/rho`. No new variable is made.
-- `SF` is an **owned variable**, set to 2 in this submodel.
-- `N` is a **param**, fixed at 4 in this submodel.
+- `Q` is a **use**, bound to the expression `2*Q_in`. No new variable is made.
+- `eps` is an **owned variable**, set to 0.05 mm in this submodel.
+- `N` is a **param**, fixed at 10 in this submodel.
 
 Every use must be bound; a model with unbound uses runs only as the root of a problem.
 
@@ -176,7 +178,7 @@ and checks are reported by that ref.
 - a **computed value**, if every input is fixed (data, constants, params, other computed values,
   or fixed variables reached by path). It is evaluated to a number before each solve.
 - a **named expression**, if any input is free. It names a monomial or posynomial, such as
-  `V = mp/rho`, and adds no variable: each use of the name is replaced by the expression.
+  `V = m_air/rho`, and adds no variable: each use of the name is replaced by the expression.
 
 A computed value is never a constraint, and never involves a free variable. Computed values are
 the only place `sqrt`, `exp`, `log`, `cos`, `sin`, `linspace`, `diff` and subtraction are
@@ -188,7 +190,8 @@ dT = T_hot - T_cold
 ```
 
 - A computed value is re-evaluated at every solve and every sweep point, so sweeping `T_hot`
-  changes `dT`.
+  changes `dT`. It must be positive: one that isn't, at any point, is an error that names its line
+  and the values of its inputs.
 - **Sensitivities chain through it exactly.** An input's sensitivity is its own plus, for each
   computed value `f` it feeds, the sensitivity of `f` times `∂log f/∂log x`. That log-derivative
   is computed by the complex step, `Im f(x(1 + ih)) / (h·Re f)` with `h = 1e-30`, which is exact
@@ -202,16 +205,16 @@ dT = T_hot - T_cold
 ## Model params and inheritance
 
 `param Tank = SphericalTank` declares a model param with a default. Like any param, it is set as
-an argument or by path from anywhere above: `prop.Tank = CylindricalTank`. The chosen model must
+an argument or by path from anywhere above: `store.Tank = CylindricalTank`. The chosen model must
 accept the arguments the owner passes and have every path the owner reads through the submodel.
 Name a model param by its role: two pumps chosen separately are two params, `param FeedPump` and
 `param ReturnPump`.
 
-`model CompositeTank extends SphericalTank` inherits every declaration and constraint, merged by
+`model WeldedTank extends SphericalTank` inherits every declaration and constraint, merged by
 name before names are resolved, so the parent's constraints see the child's declarations.
 
 - A child changes a parent's declaration or constraint only with `override`:
-  `override mass: m >= 4*pi*r^2*(t*wall.rho + liner.m_A)`.
+  `override stress: p*r/(2*t*e_weld) <= wall.sigma/SF`.
 - `override` with no matching parent name is an error, and so is reusing a parent's name without
   `override`.
 - A replacement keeps the kind, units and shape.
@@ -221,9 +224,9 @@ name before names are resolved, so the parent's constraints see the child's decl
 ## Problems and values
 
 ```text
-problem Propellant
+problem AirStore
   minimize m
-  mp = 500 [kg]
+  m_air = 10 [kg]
   tank.SF = 2
   Tank = CylindricalTank
   sweep p = [1, 2, 4] [MPa]
@@ -235,9 +238,10 @@ A problem is a root model plus an objective, values, param choices and sweeps.
   problem, not to a model.
 - **The root model's uses become the problem's variables,** so any model runs alone as the root of
   a problem. A problem with no root model is anonymous.
-- **Values work like gpkit substitutions.** A value in a definition is a default, and a value set
-  by an enclosing model or the problem replaces it. Only data can be set. The report lists every
-  replaced value, with both values and where each was set.
+- **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
+  an enclosing model or the problem. That fixes a free variable, or replaces a default. Computed
+  values and named expressions can't be set. The report lists every value set from above, and any
+  default it replaced, with where each was set.
 
 ## Checks
 
@@ -259,9 +263,9 @@ Building a model is an error, with a message that names the file, line and path,
 - a constraint has no label;
 - a child reuses a parent's name without `override`, or `override` matches nothing;
 - a use is left unbound;
-- a value is set on a path that doesn't exist, on a computed value or named expression, or on a
-  variable no constraint uses;
+- a value is set on a path that doesn't exist, or on a computed value or named expression;
 - a computed value subtracts or calls a function on an input that isn't fixed;
 - a given submodel or a chosen model lacks a path its reader names;
 - a constraint marked `tight` is an equality;
-- a declared variable appears in no constraint and not in the objective.
+- a declared variable reaches no constraint and not the objective. A variable reaches a
+  constraint by appearing in it, or in a named expression, computed value or argument that does.
