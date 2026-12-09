@@ -38,8 +38,10 @@ model SphericalTank "A thin-walled spherical pressure vessel."
 model AirStore "Compressed air and the tank that holds it."
   param Tank = SphericalTank
   uses m_air [kg] "mass of air to store"
-  rho = 25 [kg/m^3] "air density at storage pressure"
   p = 2 [MPa] "storage pressure"
+  T = 290 [K] "storage temperature"
+  R_air = 287 [J/(kg*K)] "gas constant of air"
+  rho = p/(R_air*T)
   V = m_air/rho
   tank = Tank(V = V, p = p)
   m [kg] "total mass"
@@ -210,11 +212,17 @@ accept the arguments the owner passes and have every path the owner reads throug
 Name a model param by its role: two pumps chosen separately are two params, `param FeedPump` and
 `param ReturnPump`.
 
-`model WeldedTank extends SphericalTank` inherits every declaration and constraint, merged by
-name before names are resolved, so the parent's constraints see the child's declarations.
+```text
+model WeldedTank extends SphericalTank "A spherical tank whose welds are weaker than its wall."
+  e_weld = 0.8 "weld efficiency"
 
-- A child changes a parent's declaration or constraint only with `override`:
-  `override stress: p*r/(2*t*e_weld) <= wall.sigma/SF`.
+  override stress: p*r/(2*t*e_weld) <= wall.sigma/SF
+```
+
+A model that `extends` another inherits every declaration and constraint, merged by name before
+names are resolved, so the parent's constraints see the child's declarations.
+
+- A child changes a parent's declaration or constraint only with `override`.
 - `override` with no matching parent name is an error, and so is reusing a parent's name without
   `override`.
 - A replacement keeps the kind, units and shape.
@@ -269,3 +277,6 @@ Building a model is an error, with a message that names the file, line and path,
 - a constraint marked `tight` is an equality;
 - a declared variable reaches no constraint and not the objective. A variable reaches a
   constraint by appearing in it, or in a named expression, computed value or argument that does.
+
+A computed value that isn't positive can only be found when it is evaluated, so that error comes
+at solve time, at the solve or sweep point where it happens.
