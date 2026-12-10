@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 KEYWORDS = frozenset(
     ["import", "const", "model", "problem", "extends", "uses", "param", "override"]
-    + ["tight", "range", "minimize", "maximize", "sweep"]
+    + ["tight", "range", "minimize", "maximize"]
 )
 _UNITS = "_gpm_units_"  # stands in for a units bracket while ast reads the line
 _OPENS, _CLOSES = {"(", "[", "{"}, {")", "]", "}"}
@@ -129,14 +129,6 @@ class Objective(Statement):
     "minimize expr, or maximize expr."
 
     sense: str
-    expr: ast.expr
-
-
-@dataclass(frozen=True)
-class Sweep(Statement):
-    "sweep path = values."
-
-    target: ast.expr
     expr: ast.expr
 
 
@@ -350,7 +342,7 @@ class _Parser:
             raise self.error("a constraint needs a label: write name: ...", ln.line)
         head = toks[0].string
         if head in ("uses", "param", "range") or (
-            problem and head in ("minimize", "maximize", "sweep")
+            problem and head in ("minimize", "maximize")
         ):
             return getattr(self, f"{head}_statement")(toks, common)
         eq = _find(toks, "=")
@@ -404,13 +396,6 @@ class _Parser:
         return Objective(toks[0].string, self.expr(toks[1:], line), line=line)
 
     maximize_statement = minimize_statement
-
-    def sweep_statement(self, toks, common):
-        line, eq = common["line"], _find(toks, "=")
-        if eq is None:
-            raise self.error("write sweep path = values", line)
-        target = self.target(toks[1:eq], line)
-        return Sweep(target, self.expr(toks[eq + 1 :], line), line=line)
 
     def assignment(self, lhs, rhs, common):
         "name = expr, name[count] = Model(...), or path = expr."

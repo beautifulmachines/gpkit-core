@@ -101,8 +101,8 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
 - **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
-  `problem`, `extends`, `uses`, `param`, `override`, `tight`, `range`, `minimize`, `maximize`
-  and `sweep`.
+  `problem`, `extends`, `uses`, `param`, `override`, `tight`, `range`, `minimize` and
+  `maximize`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
 - **A ref is a path from the problem's root.** Units are an attribute, not part of the ref, so a
@@ -201,9 +201,9 @@ x = linspace(0, L, N)
 dT = T_hot - T_cold
 ```
 
-- A computed value is re-evaluated at every solve and every sweep point, so sweeping `T_hot`
-  changes `dT`. It must be positive: one that isn't, at any point, is an error that names its line
-  and the values of its inputs.
+- A computed value is re-evaluated at every solve, so changing `T_hot` changes `dT`, including
+  at each point of a sweep. It must be positive: one that isn't, at any point, is an error that
+  names its line and the values of its inputs.
 - **Sensitivities chain through it exactly.** An input's sensitivity is its own plus, for each
   computed value `f` it feeds, the sensitivity of `f` times `∂log f/∂log x`. That log-derivative
   is computed by the complex step, `Im f(x(1 + ih)) / (h·Re f)` with `h = 1e-30`, which is exact
@@ -247,10 +247,10 @@ problem AirStore
   m_air = 10 [kg]
   tank.SF = 2
   Tank = CylindricalTank
-  sweep p = [1, 2, 4] [MPa]
 ```
 
-A problem is a root model plus an objective, values, param choices and sweeps.
+A problem is a root model plus an objective, values and param choices. It states what to solve,
+not how: sweeping a value is done on the compiled model, as for any gpkit model.
 
 - **The objective** is a posynomial to minimize or a monomial to maximize. It belongs to the
   problem, not to a model.
