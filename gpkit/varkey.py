@@ -7,7 +7,7 @@ import numpy as np
 
 from .exceptions import DuplicatePath
 from .units import qty, to_magnitude
-from .util.lineage import lineagestr, segments
+from .util.lineage import lineage_ir, lineagestr, segments
 from .util.small_classes import Count
 
 
@@ -173,7 +173,7 @@ class VarKey:
         "Serialize this VarKey to an IR dict."
         ir = {"name": self.name}
         if self.lineage:
-            ir["lineage"] = [list(pair) for pair in self.lineage]
+            ir["lineage"] = lineage_ir(self.lineage)
         # As declared, not canonicalized: this is what to_toml() writes back out,
         # and a spelling pint accepted on the way in it can read on the way back.
         if self.unitrepr and self.unitrepr != "-":

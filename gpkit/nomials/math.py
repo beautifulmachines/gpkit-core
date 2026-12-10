@@ -9,6 +9,7 @@ from ..ast_nodes import expr, to_ast, written_ast
 from ..exceptions import InvalidGPConstraint, InvalidPosynomial, PrimalInfeasible
 from ..units import DimensionalityError
 from ..util.globals import NamedVariables, SignomialsEnabled
+from ..util.lineage import lineage_ir
 from ..util.small_classes import EMPTY_HV, HashVector, Numbers
 from ..util.small_scripts import mag
 from ..varkey import VarKey
@@ -365,7 +366,7 @@ class ScalarSingleEquationConstraint(SingleEquationConstraint):
         ir = super().to_ir()
         ir["type"] = self.__class__.__name__
         if self.lineage:
-            ir["lineage"] = [[name, num] for name, num in self.lineage]
+            ir["lineage"] = lineage_ir(self.lineage)
         return ir
 
 

@@ -9,7 +9,7 @@ import numpy as np
 
 from ..ir import diff_solutions, shown_whole
 from ..units import Quantity
-from ..util.lineage import lineagestr
+from ..util.lineage import lineage_from_ir, lineagestr
 from ..varkey import decorated
 from .render import TEXT, render_ir
 from .spelling import unitstr
@@ -79,7 +79,7 @@ class Display:
     def heading(self, ref) -> str:
         "The model a row is shown under; none for what no model owns."
         entry = self.entries.get(ref) or self._constraints.get(ref, {})
-        return lineagestr(tuple(map(tuple, entry.get("lineage", ()))))
+        return lineagestr(lineage_from_ir(entry.get("lineage", ())))
 
     def has_constraint(self, ref) -> bool:
         return ref in self._constraints

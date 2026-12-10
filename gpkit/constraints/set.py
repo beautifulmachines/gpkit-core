@@ -8,7 +8,7 @@ from ..display.render import LATEX, TEXT, render
 from ..display.spelling import ReprMixin
 from ..nomials import NomialArray, Variable
 from ..nomials.constraints import ArrayConstraint
-from ..util.lineage import lineagestr
+from ..util.lineage import lineagestr, segment, segments
 from ..varmap import EMPTY_VARSET, Substitutions, VarSet, is_veckey
 
 
@@ -90,22 +90,28 @@ def keyed_constraints(cset):
 def own_keyed_constraints(model):
     """Yield (group label, [(ConstraintKey, constraint), ...]) per group of model's own.
 
-    One group labelled "" when the model declared no named ones.  The only place
-    a constraint's key is formed, so the IR and the report cannot name one
-    differently; a model names its own, with nothing threaded down the tree.
-    The constraints are as written: a vector constraint is one, keyed with its
-    shape.
+    One group labelled "" when the model declared no named ones.  A group given
+    as a dict names each constraint by its key; otherwise each is named by its
+    position.  The only place a constraint's key is formed, so the IR and the
+    report cannot name one differently; a model names its own, with nothing
+    threaded down the tree.  The constraints are as written: a vector
+    constraint is one, keyed with its shape.
     """
-    path = tuple(lineagestr(model.lineage).split(".")) if model.lineage else ()
+    path = tuple(segments(model.lineage))
     groups = getattr(model, "cgroups", None)
     for label, items in (groups if groups is not None else {"": None}).items():
         prefix = (*path, label) if label else path
+        if isinstance(items, dict):
+            named = [
+                (name, c)
+                for name, item in items.items()
+                for c in own_constraints(model, [item])
+            ]
+        else:
+            named = list(enumerate(own_constraints(model, items)))
         yield (
             label,
-            [
-                (ConstraintKey(prefix, i, shape=_vector_shape(c)), c)
-                for i, c in enumerate(own_constraints(model, items))
-            ],
+            [(ConstraintKey(prefix, n, shape=_vector_shape(c)), c) for n, c in named],
         )
 
 
@@ -464,14 +470,8 @@ def build_model_tree(model):
 
     def _walk(cset):
         "Build tree node for a model/sub-model ConstraintSet."
-        lineage = getattr(cset, "lineage", None) or ()
-        if lineage:
-            class_name, _ = lineage[-1]
-            instance_id = lineagestr(lineage)
-            # e.g. "Aircraft.Wing" — same format as sol.sens.models keys
-        else:
-            class_name = type(cset).__name__
-            instance_id = ""
+        # e.g. "Aircraft.Wing" — same format as sol.sens.models keys
+        instance_id = lineagestr(getattr(cset, "lineage", None) or ())
 
         # own_varkeys holds only the keys setup() made, so a vectorized model's
         # elements are there but their parent is not; declaring the elements
@@ -481,7 +481,7 @@ def build_model_tree(model):
         all_claimed_vars.update(owned_vars)
 
         return {
-            "class": class_name,
+            "class": type(cset).__name__,
             "instance_id": instance_id,
             "variables": owned_vars,
             "constraints": written.get(id(cset), []),
@@ -525,12 +525,11 @@ def recursively_line(iterable, excluded):
         if getattr(constraint, "lineage", None) and isinstance(
             constraint, ConstraintSet
         ):
-            name, num = constraint.lineage[-1]
             if not any(clines):
                 clines = [" " + "(no constraints)"]  # named model indent
             if lines:
                 lines.append("")
-            lines.append(name if not num else name + str(num))
+            lines.append(segment(constraint.lineage[-1]))
         elif "constraint names" not in excluded and i in named_constraints:
             lines.append(f'"{named_constraints[i]}":')
             clines = ["  " + line for line in clines]  # named constraint indent
