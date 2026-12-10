@@ -1,0 +1,353 @@
+"""GPM definitions to a gpkit Model.
+
+Building runs in two phases.  First each placed submodel gets a scope: its path
+and a namespace that resolves each name the first time something reads it, so
+declarations are order-independent.  Then each scope becomes a Model node,
+leaves first, named by its path; the scopes are discarded.
+"""
+
+import ast
+import operator
+from pathlib import Path
+
+import numpy as np
+
+from .. import pi
+from ..constraints.tight import Tight
+from ..model import Model
+from ..nomials import ArrayVariable, Variable, guess
+from ..units import DimensionalityError, units
+from .parse import (
+    Assign,
+    Constraint,
+    GPMError,
+    Group,
+    Objective,
+    Param,
+    Quantity,
+    Range,
+    Set,
+    Use,
+    Var,
+    parse,
+)
+
+_OPS = {
+    ast.Add: operator.add, ast.Mult: operator.mul, ast.Div: operator.truediv,
+    ast.Pow: operator.pow, ast.LtE: operator.le, ast.GtE: operator.ge,
+    ast.Eq: operator.eq,
+}  # fmt: skip
+_BUILTINS = {"pi": pi}
+_LATER = "isn't supported yet"
+
+
+def load(path, problem=None) -> Model:
+    """The Model a GPM file's problem describes, ready to solve.
+
+    problem names the problem's root model, when the file has more than one.
+    """
+    module = _Module(Path(path), {})
+    found = [p for p in module.file.problems if problem in (None, p.model)]
+    if len(found) != 1:
+        which = "problem" if problem is None else f"problem {problem}"
+        raise GPMError(f"expected one {which}, found {len(found)}", str(path))
+    return _problem(module, found[0])
+
+
+class _Def:
+    "A model definition, with the file whose names its body reads."
+
+    def __init__(self, model, module):
+        self.model, self.module = model, module
+        self.kind = type(model.name, (Model,), {"__doc__": model.description})
+
+
+class _Module:
+    "One file's names: its models, consts and imports."
+
+    def __init__(self, path, loaded):
+        loaded[path.resolve()] = self
+        self.path, self.file = path, parse(path.read_text(), str(path))
+        self.names, self.consts = {}, {}
+        for imp in self.file.imports:
+            target = path.parent / imp.path
+            module = loaded.get(target.resolve()) or _Module(target, loaded)
+            self.claim({imp.alias: module} if imp.alias else module.names, imp.line)
+        self.claim({m.name: _Def(m, self) for m in self.file.models})
+        self.claim({c.name: c for c in self.file.consts})
+
+    def claim(self, names, line=None):
+        for name, value in names.items():
+            if self.names.get(name, value) is not value:
+                raise GPMError(f"{name} is defined twice", str(self.path), line)
+            self.names[name] = value
+
+    def __getitem__(self, name):
+        "A name this file defines or imports, then a built-in."
+        value = self.names.get(name, _BUILTINS.get(name))
+        if value is None:
+            raise ValueError(f"{name} isn't defined")
+        if isinstance(value, Assign):  # a const: a variable owned by no model
+            if name not in self.consts:
+                if not isinstance(value.expr, ast.Constant | Quantity):
+                    raise ValueError(f"const {name} is a number, with its units")
+                magnitude, units = _literal(value.expr)
+                self.consts[name] = Variable(
+                    name, units, value.description, value=magnitude
+                )
+            return self.consts[name]
+        return value
+
+
+def _literal(node):
+    "(magnitude, units) of a number or a quantity, as written."
+    if isinstance(node, Quantity):
+        return _Eval(None).visit(node.value), node.units
+    return node.value, None
+
+
+class _Scope:
+    "A placed submodel while it is built: its path and lazily resolved names."
+
+    def __init__(self, definition, path, args, values, line):
+        self.definition, self.path, self.args = definition, path, args
+        self.module, self.values = definition.module, values
+        self.statements, self.children, self.resolved, self.own = {}, {}, {}, []
+        self.resolving = []
+        if definition.model.extends:
+            raise self.error(f"extends {_LATER}", definition.model.line)
+        for s in definition.model.body:
+            if isinstance(s, Range):
+                raise self.error(f"range {_LATER}", s.line)
+            if isinstance(s, Set):
+                continue
+            if s.name in self.statements:
+                raise self.error(f"{s.name} is declared twice", s.line)
+            self.statements[s.name] = s
+        for name in args:
+            if not isinstance(self.statements.get(name), Var | Use | Param | Assign):
+                raise self.error(f"{definition.model.name} has no {name} to set", line)
+
+    def error(self, message, line):
+        where = f" (in {'.'.join(self.path)})" if self.path else ""
+        return GPMError(message + where, str(self.module.path), line)
+
+    def __getitem__(self, name):
+        "What name means here, resolving it the first time it is read."
+        if name in self.resolved:
+            return self.resolved[name]
+        statement = self.statements.get(name)
+        if statement is None:
+            return self.module[name]
+        if name in self.resolving:
+            chain = " -> ".join([*self.resolving[self.resolving.index(name) :], name])
+            raise self.error(f"{name} depends on itself: {chain}", statement.line)
+        self.resolving.append(name)
+        try:
+            self.resolved[name] = self.resolve(statement)
+        finally:
+            self.resolving.pop()
+        return self.resolved[name]
+
+    def resolve(self, s):
+        "The value a declaration gives its name."
+        if isinstance(s, Constraint | Group):
+            raise self.error(f"{s.name} is a constraint, not a value", s.line)
+        if isinstance(s, Param):
+            if s.name in self.args:
+                return self.args[s.name]
+            return self.eval(s.default, s.line)
+        if isinstance(s, Var) or (isinstance(s, Use) and not self.path):
+            if s.units is None:
+                raise self.error("a given submodel can't be a problem's root", s.line)
+            return self.variable(s, s.units, s.shape, None)
+        if isinstance(s, Use):
+            if s.name not in self.args:
+                raise self.error(f"uses {s.name} is never bound", s.line)
+            return self.args[s.name]
+        return self.assigned(s)
+
+    def assigned(self, s):
+        "name = expr: a submodel, a literal's variable, or a named expression."
+        if s.count is not None:
+            raise self.error(f"an array of submodels {_LATER}", s.line)
+        if isinstance(s.expr, ast.Call):
+            func = self.eval(s.expr.func, s.line)
+            if isinstance(func, _Def):
+                return self.place(s, func)
+        if isinstance(s.expr, ast.Constant | Quantity):
+            magnitude, units = _literal(s.expr)
+            return self.variable(s, units, None, magnitude)
+        if s.name in self.args:
+            raise self.error(f"{s.name} is an expression: set its inputs", s.line)
+        return self.eval(s.expr, s.line)
+
+    def variable(self, s, units, shape, value):
+        "A variable this scope owns; an argument sets its value."
+        units = None if units in ("", "-") else units
+        kw = {"lineage": self.path, "value": value}
+        if shape is None:
+            v = Variable(s.name, units, s.description, **kw)
+            self.own.append(v.key)
+        else:
+            shape = self.eval(shape, s.line)
+            v = ArrayVariable(shape, s.name, units, s.description, **kw)
+            self.own.extend(e.key for e in np.ravel(v))
+        if s.name in self.args:
+            self.set(v, self.args[s.name], s.line)
+        return v
+
+    def set(self, target, value, line):
+        "A value set from above on one of the problem's variables."
+        if not hasattr(target, "key"):
+            raise self.error("a value is set only on a variable", line)
+        if getattr(value, "vks", None) or isinstance(value, _Scope | _Def | _Module):
+            raise self.error(
+                f"{target.key.name} takes a fixed value, not {value}", line
+            )
+        self.values[target.key] = getattr(value, "value", value)
+
+    def place(self, s, definition):
+        "A submodel this scope places, its arguments read here."
+        if s.expr.args:
+            raise self.error(
+                "arguments to a submodel are named: Model(x = ...)", s.line
+            )
+        args = {kw.arg: self.eval(kw.value, s.line) for kw in s.expr.keywords}
+        child = _Scope(definition, (*self.path, s.name), args, self.values, s.line)
+        self.children[s.name] = child
+        return child
+
+    def eval(self, node, line):
+        "node's value, read in this scope."
+        try:
+            return _Eval(self).visit(node)
+        except (DimensionalityError, TypeError, ValueError) as e:
+            raise self.error(str(e), line) from None
+
+    def finish(self):
+        "Resolve every name here and below, then read the constraints and values."
+        for name, s in self.statements.items():
+            if not isinstance(s, Constraint | Group):
+                _ = self[name]
+        self.groups = {"": {}}
+        for s in self.statements.values():
+            if isinstance(s, Constraint):
+                self.groups[""][s.name] = self.constraint(s)
+            elif isinstance(s, Group):
+                self.groups[s.name] = {m.name: self.constraint(m) for m in s.members}
+        for s in self.definition.model.body:
+            if isinstance(s, Set):
+                self.set(self.eval(s.target, s.line), self.eval(s.expr, s.line), s.line)
+        for child in self.children.values():
+            child.finish()
+
+    def constraint(self, s):
+        if s.override:
+            raise self.error(f"override {_LATER}", s.line)
+        c = self.eval(s.expr, s.line)
+        return Tight([c]) if s.tight else c
+
+    def node(self, cost=None):
+        "This scope as a Model node, its children first."
+        children = {name: child.node() for name, child in self.children.items()}
+        groups = {label: g for label, g in self.groups.items() if g or label}
+        kind = self.definition.kind
+        return kind._node(self.path, groups, children, self.own, cost=cost)
+
+
+def _problem(module, pdef):
+    "The root model, the problem's objective, and every value set from above."
+    root_def = module[pdef.model] if pdef.model else None
+    if not isinstance(root_def, _Def):
+        message = (
+            f"{pdef.model} isn't a model"
+            if pdef.model
+            else f"a problem with no root model {_LATER}"
+        )
+        raise GPMError(message, str(module.path), pdef.line)
+    try:
+        args = {
+            s.name: _Eval(module).visit(s.expr)
+            for s in pdef.body
+            if isinstance(s, Assign)
+        }
+    except (DimensionalityError, TypeError, ValueError) as e:
+        raise GPMError(str(e), str(module.path), pdef.line) from None
+    root = _Scope(root_def, (), args, {}, pdef.line)
+    objectives = [s for s in pdef.body if isinstance(s, Objective)]
+    for s in pdef.body:
+        if not isinstance(s, Assign | Objective | Set):
+            raise root.error(f"{type(s).__name__.lower()} {_LATER}", s.line)
+    if len(objectives) != 1:
+        raise root.error("a problem has one minimize or maximize", pdef.line)
+    root.finish()
+    for s in pdef.body:
+        if isinstance(s, Set):
+            root.set(root.eval(s.target, s.line), root.eval(s.expr, s.line), s.line)
+    (objective,) = objectives
+    cost = root.eval(objective.expr, objective.line)
+    model = root.node(cost=cost if objective.sense == "minimize" else 1 / cost)
+    model.substitutions.update(root.values)
+    return model
+
+
+class _Eval(ast.NodeVisitor):
+    "An expression's value: a number, quantity, gpkit expression, scope or model."
+
+    def __init__(self, names):
+        self.names = names
+
+    def generic_visit(self, node):
+        raise ValueError(f"{type(node).__name__} {_LATER} here")
+
+    def visit_Constant(self, node):
+        return node.value
+
+    def visit_Quantity(self, node):
+        "A gpkit constant, so gpkit does the arithmetic, units and all."
+        value = self.visit(node.value)
+        return value if node.units == "-" else value * units(node.units)
+
+    def visit_Name(self, node):
+        return self.names[node.id]
+
+    def visit_Attribute(self, node):
+        base = self.visit(node.value)
+        if not isinstance(base, _Scope | _Module):
+            raise TypeError(f"{ast.unparse(node.value)} has no parts")
+        return base[node.attr]
+
+    def visit_Subscript(self, node):
+        return self.visit(node.value)[self.visit(node.slice)]
+
+    def visit_Slice(self, node):
+        parts = (node.lower, node.upper, node.step)
+        return slice(*(None if p is None else self.visit(p) for p in parts))
+
+    def visit_BinOp(self, node):
+        op = _OPS.get(type(node.op))
+        if op is None:  # subtraction, which only a computed value may do
+            raise ValueError(f"subtraction in a computed value {_LATER}")
+        return op(self.visit(node.left), self.visit(node.right))
+
+    def visit_UnaryOp(self, node):
+        value = self.visit(node.operand)
+        return -value if isinstance(node.op, ast.USub) else value
+
+    def visit_List(self, node):
+        return np.array([self.visit(e) for e in node.elts])
+
+    def visit_Dict(self, node):
+        return {self.visit(k): self.visit(v) for k, v in zip(node.keys, node.values)}
+
+    def visit_Call(self, node):
+        name = getattr(node.func, "id", None)
+        if name in ("sum", "guess") and len(node.args) == 1 and not node.keywords:
+            arg = self.visit(node.args[0])
+            return arg.sum() if name == "sum" else guess(arg)
+        raise ValueError(f"calling {ast.unparse(node.func)} {_LATER} here")
+
+    def visit_Compare(self, node):
+        (op,), (right,) = node.ops, node.comparators
+        return _OPS[type(op)](self.visit(node.left), self.visit(right))

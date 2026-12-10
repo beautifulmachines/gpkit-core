@@ -105,8 +105,9 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
   and `sweep`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
-- **A ref is a path from the problem's root.** Units and vector length are attributes, not part of
-  the ref, so a ref survives a change to either.
+- **A ref is a path from the problem's root.** Units are an attribute, not part of the ref, so a
+  ref survives a change of units. A vector's length is part of its elements' refs: element 2 of 3
+  and element 2 of 4 are different points.
 - **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
   array's elements.
 - **Setting a value on a path that doesn't exist is an error.** Setting never creates anything.
