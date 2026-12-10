@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 
+from .exceptions import DuplicatePath
 from .units import qty, to_magnitude
 from .util.lineage import lineagestr, segments
 from .util.small_classes import Count
@@ -157,14 +158,12 @@ class VarKey:
         return lineagestr(self.lineage, modelnums)
 
     def _compute_ref(self):
-        "Canonical identity string: [lineage.]name[idx][#shape][|units]"
+        "Canonical identity: [lineage.]name[idx][#shape]. Units are an attribute."
         ref = ".".join([*segments(self.lineage), self.name])
         if self.idx:
             ref += f"[{','.join(map(str, self.idx))}]"
         if self.shape:
             ref += f"#{','.join(map(str, self.shape))}"
-        if self.units is not None:
-            ref += f"|{self.units.units:~}"  # canonical format for identity
         return ref
 
     def __hash__(self):
@@ -201,4 +200,11 @@ class VarKey:
             return self.ref == other
         if not isinstance(other, VarKey):
             return NotImplemented
-        return self.ref == other.ref
+        if self.ref != other.ref:
+            return False
+        if self.units != other.units:
+            raise DuplicatePath(
+                f"{self.ref} is declared twice, in [{self.unitrepr}] and "
+                f"[{other.unitrepr}]; each path must name only one variable"
+            )
+        return True

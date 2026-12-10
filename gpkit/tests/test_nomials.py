@@ -19,7 +19,7 @@ from gpkit import (
     units,
 )
 from gpkit.display.render import LATEX, TEXT, render
-from gpkit.exceptions import InvalidPosynomial
+from gpkit.exceptions import DuplicatePath, InvalidPosynomial
 from gpkit.nomials import NomialMap
 
 
@@ -384,10 +384,9 @@ class TestSignomial:
     def test_eq_ne(self):
         "Test Signomial equality and inequality operators"
         x = Variable("x")
-        xu = Variable("x", "ft")
         with SignomialsEnabled():
             assert x - x**2 == -(x**2) + x
-            assert -x != -xu
+            assert -x != x
             # numeric
             assert Signomial(0) == 0
             assert Signomial(0) != 1
@@ -486,8 +485,8 @@ class TestPosynomial:
         p2u = Variable("x", "m") + Variable("y", "m")
         assert p1 == p2
         assert p1u == p2u
-        assert not p1 == p1u
-        assert p1 != p1u
+        with pytest.raises(DuplicatePath):
+            _ = p1 == p1u
 
     def test_simplification(self):
         "Make sure like monomial terms get automatically combined"

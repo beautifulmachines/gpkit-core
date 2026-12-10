@@ -847,6 +847,7 @@ class Documents:
     is_sweep: bool
     swept: tuple[str, ...] = ()  # refs of what a sweep varied
     baseline: dict | None = None
+    baseline_display: Display | None = None  # the baseline's own units and names
     tol: float = 0.0  # a comparison within it is no change, as almost_equal says
 
     def items(self, source, against=None) -> list[Item]:
@@ -938,34 +939,18 @@ class Documents:
     def diff_items(self, source, section: str) -> list[Item]:
         """(ref, DiffRow), one per row of either side, paired as the diff paired them.
 
-        diff_solutions matches a redeclared unit's two refs; renaming the
-        baseline's to the scenario's before grouping pairs their rows too.
-        Changes and baseline values take the rows the scenario's values do.
+        Each side's values carry their own units, which need not match.
         """
         diffs = [diff_solutions(self.baseline, doc) for doc in self.docs]
         parts = [_diff_part(diff, section) for diff in diffs]
-        renamed = {
-            o: n for p in parts for o, n in p.get("units_redeclared", {}).items()
-        }
-        spelled = {}  # each row's ref, to the baseline's ref for that row
-        for old, new in renamed.items():
-            spelled[new] = old
-            if vec := self.display.entries[new].get("veckey_ref"):
-                spelled[vec] = self.display.entries[old]["veckey_ref"]
-
         _, split = self._layout(source, self.docs[0], self.baseline)
 
         def rows(values, fill=None):
-            def scenario_refs(vals):
-                return {renamed.get(r, r): v for r, v in vals.items()}
-
-            return self._grouped(
-                scenario_refs(values), scenario_refs(fill or {}), split
-            )
+            return self._grouped(values, fill or {}, split)
 
         def row(ref, rel, new, old):
-            units = self.display.units  # the baseline's own, not the scenario's
-            return ref, DiffRow(rel, new, old, units(ref), units(spelled.get(ref, ref)))
+            old_units = self.baseline_display.units(ref) if old is not None else ""
+            return ref, DiffRow(rel, new, old, self.display.units(ref), old_units)
 
         rels = [
             rows({r: self._moved(v) for r, v in p.get("matched", {}).items()})
@@ -1009,8 +994,7 @@ def _diff_part(diff: dict, section: str) -> dict:
         return part.get("variables", {})
     if section == "primal":
         fixed = diff.get("constants", {})
-        keys = ("matched", "units_redeclared")
-        return {k: {**fixed.get(k, {}), **part.get(k, {})} for k in keys}
+        return {"matched": {**fixed.get("matched", {}), **part.get("matched", {})}}
     return part
 
 
@@ -1020,15 +1004,17 @@ def _documents(obj, model=None, baseline=None, tol=0.0) -> Documents:
     sols = list(obj) if is_sweep else [obj]
     model_ir = None if model is None else model.to_ir()
     entries = _variable_entries(sols) if model is None else model_ir["variables"]
+    baseline_display = None
     if baseline is not None:  # which may be a solution of another model
-        entries = {**_variable_entries([baseline]), **entries}
-    display = Display(entries, model_ir)
+        baseline_display = Display(_variable_entries([baseline]))
+        entries = {**baseline_display.entries, **entries}
     return Documents(
         docs=[sol.to_ir() for sol in sols],
-        display=display,
+        display=Display(entries, model_ir),
         is_sweep=is_sweep,
         swept=tuple(vk.ref for vk in getattr(obj, "swept", ())),
         baseline=None if baseline is None else baseline.to_ir(),
+        baseline_display=baseline_display,
         tol=tol,
     )
 

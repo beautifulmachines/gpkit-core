@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from gpkit import Variable, VectorVariable
+from gpkit import Variable, VarKey, VectorVariable
 from gpkit.varmap import VarSet
 
 
@@ -42,11 +42,11 @@ def test_keys():
 
 
 def test_resolve():
-    x = Variable("x", "m")
-    x2 = Variable("x", "ft")
+    x_wing = VarKey("x", lineage=(("Wing", 0),))
+    x_tail = VarKey("x", lineage=(("Tail", 0),))
     z = Variable("z")
     vv = VectorVariable(4, "t")
-    vs = VarSet({x.key, x2.key, z.key, vv.key})
+    vs = VarSet({x_wing, x_tail, z.key, vv.key})
     assert vs.resolve(vv) == vv.key
     assert vs.resolve(vv.key) == vv.key
     assert vs.resolve(z) == z.key
