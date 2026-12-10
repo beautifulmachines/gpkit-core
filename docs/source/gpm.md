@@ -73,6 +73,10 @@ so they never collide with names such as `N`, `W` or `m`. `[-]` means dimensionl
 no brackets, except on a `uses` line: there no brackets means a given submodel, so a
 dimensionless use is written `uses eta [-]`.
 
+In an expression, units attach to the number, list of numbers or parenthesized numeric expression
+just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is `0.5 [m]` or
+`(1/2) [m]`. A bracket written straight after a name, `T[1]`, is an index.
+
 | form | what it is |
 |---|---|
 | `r [m] "radius"` | a variable this model owns, free |
@@ -87,15 +91,18 @@ dimensionless use is written `uses eta [-]`.
 | `tank = Tank(V = V, p = p)` | a submodel: a scope built from a model |
 | `points[3] = Point(Q = [2, 5, 8] [L/s])` | an array of submodels, with a value for each |
 | `mass: m >= ...` | a labeled constraint |
-| `power: P >= Q*dp/eta, tight` | a constraint that should be active at the solution |
+| `tight power: P >= Q*dp/eta` | a constraint that should be active at the solution |
 | `range Re 1e4 to 1e6` | where the model is valid, checked after the solve |
-| `geometry:` and indented labeled constraints | a group of constraints |
+| `geometry:` and indented constraints | a group of constraints, labeled or not |
 | `tank.SF = 2` | a value set on a variable inside a submodel |
 
 ### Names and paths
 
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
+- **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
+  `problem`, `extends`, `uses`, `param`, `override`, `tight`, `range`, `minimize`, `maximize`
+  and `sweep`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
 - **A ref is a path from the problem's root.** Units and vector length are attributes, not part of
@@ -168,9 +175,11 @@ and everything below takes it as a use.
 - **Functions don't appear in constraints.** Constraints may use `sum`, slicing, `^` with a
   constant exponent, and `guess`.
 
-Every constraint has a name: its label, or `group.label` for a member of a group. An unlabeled
-constraint is an error. A constraint's ref is its scope's path plus its name, and sensitivities
-and checks are reported by that ref.
+Every constraint has a name: its label, or `group.label` for a member of a group. A label is a
+name, like a variable's, so prose belongs in a description. A member of a group may go
+unlabeled, and is then named by its position among the group's unlabeled members,
+`geometry[0]`; outside a group, an unlabeled constraint is an error. A constraint's ref is its
+scope's path plus its name, and sensitivities and checks are reported by that ref.
 
 ## Computed values
 
@@ -256,8 +265,8 @@ A problem is a root model plus an objective, values, param choices and sweeps.
 Checks report on the solution and never change what the solver gets. Their results appear in the
 solution by constraint ref.
 
-- **`tight`** warns if the constraint isn't active at the solution. A `tight` equality checks
-  nothing and is an error.
+- **`tight`**, written before a constraint's label (`tight power: ...`), warns if the constraint
+  isn't active at the solution. A `tight` equality checks nothing and is an error.
 - **`range`** warns, by path, if a variable is outside its stated range at the solution, such as
   a fitted model used beyond the data it was fitted to.
 
@@ -265,10 +274,10 @@ solution by constraint ref.
 
 Building a model is an error, with a message that names the file, line and path, when:
 
-- a name is claimed twice in one scope;
-- units are missing their brackets, or don't balance;
+- a name is claimed twice in one scope, or is a reserved word;
+- units are missing their brackets, don't follow a number, or don't balance;
 - a signomial constraint has no guess, or is an equality;
-- a constraint has no label;
+- a constraint outside a group has no label;
 - a child reuses a parent's name without `override`, or `override` matches nothing;
 - a use is left unbound;
 - a value is set on a path that doesn't exist, or on a computed value or named expression;

@@ -1,0 +1,234 @@
+"GPM text to definitions: structure, expressions, and syntax errors by line."
+
+import ast
+import copy
+import textwrap
+
+import pytest
+
+from gpkit.gpm.parse import (
+    Assign,
+    Constraint,
+    GPMError,
+    Group,
+    Import,
+    Objective,
+    Param,
+    Set,
+    Use,
+    Var,
+    parse,
+)
+
+FIRST_LOOK = """\
+import "materials.gpm" as mat
+
+model SphericalTank "A thin-walled spherical pressure vessel."
+  uses V [m^3] "volume to hold"
+  uses p [Pa] "internal pressure"
+  r [m] "radius"
+  t [m] "wall thickness"
+  m [kg] "mass"
+  SF = 1.5 "safety factor on yield"
+  wall = mat.Aluminum()
+
+  volume: V <= 4/3*pi*r^3
+  stress: p*r/(2*t) <= wall.sigma/SF
+  mass: m >= 4*pi*r^2*t*wall.rho
+
+model AirStore "Compressed air and the tank that holds it."
+  param Tank = SphericalTank
+  uses m_air [kg] "mass of air to store"
+  p = 2 [MPa] "storage pressure"
+  T = 290 [K] "storage temperature"
+  R_air = 287 [J/(kg*K)] "gas constant of air"
+  rho = p/(R_air*T)
+  V = m_air/rho
+  tank = Tank(V = V, p = p)
+  m [kg] "total mass"
+
+  mass: m >= m_air + tank.m
+
+problem AirStore
+  m_air = 10 [kg]
+  minimize m
+"""
+
+
+class _Show(ast.NodeTransformer):
+    "Quantities as text, parenthesized so the test sees what the units bind to."
+
+    def visit_Quantity(self, node):
+        return ast.Name(id=f"({ast.unparse(node.value)} [{node.units}])")
+
+
+def show(node):
+    "An expression as source text."
+    return ast.unparse(_Show().visit(copy.deepcopy(node)))
+
+
+def body(text):
+    "The statements of one model whose body is text."
+    return (
+        parse("model M\n" + textwrap.indent(textwrap.dedent(text), "  ")).models[0].body
+    )
+
+
+def raises(text, match, line):
+    "Parsing text raises match, reported at line."
+    with pytest.raises(GPMError, match=match) as err:
+        parse(textwrap.dedent(text))
+    assert err.value.line == line
+
+
+class TestFile:
+    def test_the_first_look_example(self):
+        f = parse(FIRST_LOOK, "store.gpm")
+        assert f.imports == (Import("materials.gpm", "mat", line=1),)
+        tank, store = f.models
+        assert (tank.name, tank.description) == (
+            "SphericalTank",
+            "A thin-walled spherical pressure vessel.",
+        )
+        assert [(type(s).__name__, s.name) for s in tank.body] == [
+            ("Use", "V"), ("Use", "p"), ("Var", "r"), ("Var", "t"), ("Var", "m"),
+            ("Assign", "SF"), ("Assign", "wall"),
+            ("Constraint", "volume"), ("Constraint", "stress"), ("Constraint", "mass"),
+        ]  # fmt: skip
+        assert tank.body[0] == Use(
+            "V", "m^3", None, line=4, description="volume to hold"
+        )
+        assert show(tank.body[7].expr) == "V <= 4 / 3 * pi * r ** 3"
+        assert isinstance(store.body[0], Param)
+        assert show(store.body[4].expr) == "(287 [J/(kg*K)])"
+        assert show(store.body[7].expr) == "Tank(V=V, p=p)"
+        (problem,) = f.problems
+        assert problem.model == "AirStore"
+        assert [type(s) for s in problem.body] == [Assign, Objective]
+
+    def test_a_const_is_an_assign_owned_by_no_model(self):
+        (g,) = parse('const g = 9.81 [m/s^2] "gravity"').consts
+        assert (g.name, show(g.expr), g.description) == (
+            "g",
+            "(9.81 [m/s^2])",
+            "gravity",
+        )
+
+    def test_extends_and_a_dotted_root(self):
+        f = parse("model B extends lib.A\n  x [m]\nproblem lib.A\n  minimize x")
+        assert f.models[0].extends == "lib.A"
+        assert f.problems[0].model == "lib.A"
+
+    def test_comments_and_continued_lines(self):
+        (c,) = body("""\
+            # a comment
+            fit: y >= (a*x  # inside a bracket, the line goes on
+                       + b)
+            """)
+        assert show(c.expr) == "y >= a * x + b"
+
+
+class TestDeclarations:
+    def test_variables(self):
+        r, eta, x = body("r [m]\neta\nx(N - 1) [m/s]")
+        assert r == Var("r", "m", None, line=2)
+        assert eta.units == ""
+        assert (x.units, show(x.shape)) == ("m/s", "N - 1")
+
+    def test_uses(self):
+        p, eta, pipe = body('uses p [Pa]\nuses eta [-]\nuses pipe "the pipe"')
+        assert (p.units, eta.units, pipe.units) == ("Pa", "-", None)
+        assert pipe.description == "the pipe"
+
+    def test_assignments(self):
+        sub, array, value = body(
+            "pipe = Pipe(Q = 2*Q_in)\npoints[N] = Point(Q = [2, 5] [L/s])\ntank.SF = 2"
+        )
+        assert sub.count is None
+        assert show(array.count) == "N"
+        assert show(array.expr) == "Point(Q=([2, 5] [L/s]))"
+        assert isinstance(value, Set)
+        assert show(value.target) == "tank.SF"
+
+    def test_a_range(self):
+        (r,) = body("range tank.Re 1e4 to 1e6")
+        assert (show(r.target), show(r.low), show(r.high)) == (
+            "tank.Re",
+            "10000.0",
+            "1000000.0",
+        )
+
+
+class TestConstraints:
+    def test_tight_is_a_prefix(self):
+        (c,) = body("tight power: P >= Q*dp/eta")
+        assert (c.name, c.tight) == ("power", True)
+
+    def test_override_may_name_a_member_of_a_group(self):
+        (c,) = body("override tight geometry.volume: V <= r^3")
+        assert (c.name, c.override, c.tight) == ("geometry.volume", True, True)
+
+    def test_a_group_numbers_its_unlabeled_members(self):
+        (group,) = body("""\
+            walls:
+              t >= 0.01*r
+              thick: t >= 1 [mm]
+              m >= rho*r^2*t
+            """)
+        assert isinstance(group, Group)
+        assert [m.name for m in group.members] == [0, "thick", 1]
+        assert all(isinstance(m, Constraint) for m in group.members)
+
+
+class TestUnits:
+    @pytest.mark.parametrize(
+        ("text", "shown"),
+        [
+            ("h/1000 [ft]", "h / (1000 [ft])"),
+            ("1/2 [m]", "1 / (2 [m])"),
+            ("(1/2) [m]", "(1 / 2 [m])"),
+            ("0.5 [kg] + rho*R^2", "(0.5 [kg]) + rho * R ** 2"),
+            ("-3 [m]", "-(3 [m])"),
+            ("T[1:] + T[:-1]", "T[1:] + T[:-1]"),
+        ],
+    )
+    def test_units_bind_to_the_number_before_them(self, text, shown):
+        (value,) = body(f"v = {text}")
+        assert show(value.expr) == shown
+
+    def test_units_after_a_name_are_refused(self):
+        raises("model M\n  y = x [m]", r"units \[m\] follow a number", 2)
+
+
+class TestErrors:
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("x >= y", "a constraint needs a label"),
+            ("c: x > y", "no strict inequalities"),
+            ("c: x <= y <= z", "not a chain"),
+            ("c: x", "compares two sides"),
+            ("lambda [m]", "reserved word"),
+            ("tight [m]", "reserved word"),
+            ("range [m]", "write range path low to high"),
+            ("tight y = 2", "tight is written before a constraint's label"),
+            ("a.b: x <= y", "a label is one name"),
+            ('c: x <= "y" + z', "a string can only end a line"),
+            ("c: x <= [y for y in z]", "reserved word"),
+            ("x y z", "can't read this line"),
+        ],
+    )
+    def test_each_error_names_its_line(self, line, match):
+        raises(f"model M\n  r [m]\n  {line}", match, 3)
+
+    def test_a_file_holds_only_blocks(self):
+        raises("x [m]", "a file holds import, const, model and problem", 1)
+
+    def test_an_unclosed_bracket(self):
+        raises("model M\n  c: x <= (y", "never closed", 2)
+
+    def test_a_group_needs_members(self):
+        raises("model M\n  walls:", "needs indented constraints", 2)
+
+    def test_objectives_belong_to_problems(self):
+        raises("model M\n  minimize x", "can't read this line", 2)
