@@ -259,8 +259,9 @@ class _Parser:
                     raise self.error(f"can't read {tok.string!r}", tok.start[0])
                 elif tok.type not in skipped:
                     tokens.append(tok)
-        except tokenize.TokenError as e:
-            raise self.error("a bracket is never closed", e.args[1][0]) from None
+        except tokenize.TokenError as e:  # at the statement that opened it
+            line = tokens[0].start[0] if tokens else e.args[1][0]
+            raise self.error("a bracket is never closed", line) from None
         except IndentationError as e:
             raise self.error("indentation doesn't match any block", e.lineno) from None
         return top
