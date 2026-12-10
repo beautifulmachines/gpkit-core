@@ -518,15 +518,9 @@ class GeometricProgram:
         for v in [v for v in gpv_ss if self.linked_derivs.get(v)]:
             dlogcost_dlogv = gpv_ss.pop(v)
             dlogcost_dlogabsv = absv_ss.pop(v)
-            val = np.array(self.substitutions[v])
-            for c, dv_dc in self.linked_derivs[v].items():
-                with pywarnings.catch_warnings():  # skip pesky divide-by-zeros
-                    pywarnings.simplefilter("ignore")
-                    dlogv_dlogc = dv_dc * self.substitutions[c] / val
-                    gpv_ss[c] = gpv_ss.get(c, 0) + dlogcost_dlogv * dlogv_dlogc
-                    absv_ss[c] = absv_ss.get(c, 0) + abs(
-                        dlogcost_dlogabsv * dlogv_dlogc
-                    )
+            for c, dlogv_dlogc in self.linked_derivs[v].items():
+                gpv_ss[c] = gpv_ss.get(c, 0) + dlogcost_dlogv * dlogv_dlogc
+                absv_ss[c] = absv_ss.get(c, 0) + abs(dlogcost_dlogabsv * dlogv_dlogc)
                 if v in cost_senss and c in self.cost.vks:  # TODO: seems unnecessary
                     dlogcost_dlogv = cost_senss.pop(v)
                     before = cost_senss.get(c, 0)
@@ -622,12 +616,8 @@ class GeometricProgram:
         """
         for v in [v for v in sens_dict if self.linked_derivs.get(v)]:
             dsens_dlogv = sens_dict.pop(v)
-            val = np.array(self.substitutions[v])
-            for c, dv_dc in self.linked_derivs[v].items():
-                with pywarnings.catch_warnings():
-                    pywarnings.simplefilter("ignore")
-                    dlogv_dlogc = dv_dc * self.substitutions[c] / val
-                    sens_dict[c] = sens_dict.get(c, 0) + dsens_dlogv * dlogv_dlogc
+            for c, dlogv_dlogc in self.linked_derivs[v].items():
+                sens_dict[c] = sens_dict.get(c, 0) + dsens_dlogv * dlogv_dlogc
 
     def _accumulate_posy_const_sens(self, const_senss, hmap_qnu, c, presub_exps):
         """Accumulate ∂(A−B)/∂log(c_m) contributions from one PosynomialInequality."""

@@ -6,7 +6,6 @@ import pickle
 import numpy as np
 import numpy.testing as npt
 import pytest
-from adce import ADV, adnumber
 
 import gpkit
 from gpkit import (
@@ -16,6 +15,7 @@ from gpkit import (
     SignomialsEnabled,
     Variable,
     VectorVariable,
+    ureg,
 )
 from gpkit.constraints.set import fixed_values
 from gpkit.examples.growth_allowance import Spar
@@ -38,8 +38,6 @@ class TestNomialSubs:
 
                 def vectorlink(c):
                     "linked vector function"
-                    if isinstance(c[y], ADV):
-                        return np.array(c[y]) + adnumber([1, 2, 3])
                     return c[y] + np.array([1, 2, 3])
 
                 self.x = x = VectorVariable(3, "x")
@@ -51,6 +49,26 @@ class TestNomialSubs:
         assert m.gp().substitutions[m.x[0].key] == 2
         assert m.gp().substitutions[m.x[1].key] == 3
         assert m.gp().substitutions[m.x[2].key] == 4
+
+    def test_linked_sensitivities_are_exact(self):
+        "A constant read only by linked functions gets their log-derivatives"
+
+        class Day(Model):
+            "a is read only by rest and k"
+
+            def setup(self):
+                self.x, a = Variable("x", "h"), Variable("a", "h", value=8)
+                day = 1 * ureg.day
+                rest = Variable("rest", "h", value=lambda c: day - c.quantity(a))
+                k = Variable("k", value=lambda c: np.exp(c[a] / 8))
+                return [self.x >= rest * k]
+
+        m = Day()
+        a = m.get_var("a")
+        sol = Model(m.x, [m]).solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(16 * np.e)
+        # dlog(24 - a)/dlog a + dlog exp(a/8)/dlog a, at a = 8: -8/16 + 1
+        assert sol.sens.variables[a] == pytest.approx(0.5, rel=1e-6)
 
     def test_numeric(self):
         """Basic substitution of numeric value"""

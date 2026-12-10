@@ -1,48 +1,66 @@
 "Scripts for generating, solving and sweeping programs"
 
 import numpy as np
-from adce import adnumber
 
 from ..constraints.set import audit_solution, fixed_values
 from ..solutions import SolveStatus
-from ..util.globals import SignomialsEnabled
 from ..varmap import VarMap, scalar_value
+
+_STEP = 1e-30  # the complex step: small enough that it is exact to machine precision
+
+
+class _Reads(VarMap):
+    "Constants as a linked function sees them, recording each one it reads."
+
+    def __init__(self, data, varset, step=None):  # noqa: PLW0231
+        self._data, self._varset, self.read = data, varset, set()
+        if step is not None:  # this constant's value, times 1 + i*_STEP
+            self._data = {**data, step: data[step] * (1 + 1j * _STEP)}
+
+    def item(self, key):
+        key, value = super().item(key)
+        elements = [key] if key in self._data else self._varset.by_vec(key).flat
+        self.read.update(vk for vk in elements if vk in self._data)
+        return key, value
 
 
 def evaluate_linked(constants, linked):
-    "Evaluates the values and derivatives of linked variables."
-    kdc = VarMap({k: adnumber(v, k) for k, v in constants.items()})
-    linked_derivs = {}
-    array_calculated = {}  # cache for batch-evaluated vector linked functions
+    """Write each linked value into constants; return its log-derivatives.
+
+    {v: {c: dlog v / dlog c}} over the constants c that v's function reads, by
+    the complex step Im f(c(1 + ih)) / (h Re f), which is exact when f is
+    analytic. A vector's function is called once for all its elements.
+    """
+    data, varset, calls, derivs = dict(constants.items()), constants.varset, {}, {}
+
+    def call(fn, step):
+        if (fn, step) not in calls:
+            reads = _Reads(data, varset, step)
+            calls[fn, step] = fn(reads), reads.read
+        return calls[fn, step]
+
     for v, f in linked.items():
-        # Check if this is a veclinkedfn with a batch-callable original
-        original_fn = getattr(f, "original_fn", None)
-        if original_fn is not None and v.veckey:
-            # Batch-evaluate the original function once per veckey
-            if v.veckey not in array_calculated:
-                with SignomialsEnabled():
-                    vecout = original_fn(kdc)
-                if not hasattr(vecout, "shape"):
-                    vecout = np.array(vecout)
-                array_calculated[v.veckey] = vecout
-            out = array_calculated[v.veckey][v.idx]
-        else:
-            with SignomialsEnabled():  # to allow use of gpkit.units
-                out = f(kdc)
-        if v.units and getattr(out, "units", None) is None and out != 0:
-            raise ValueError(
-                f"Linked function for {v} must return a value with units"
-                f" (compatible with '{v.units}'),"
-                f" e.g. `return value * gpkit.units('{v.units}')`."
-            )
-        out = scalar_value(v, out)  # unwraps a 0-d array, so .x can be read
-        if hasattr(out, "x"):  # calculated from other constants: keep derivatives
-            linked_derivs[v] = {
-                adn.tag: grad for adn, grad in out.d().items() if adn.tag
-            }
-            out = out.x
-        constants[v] = out
-    return linked_derivs
+        batch = getattr(f, "original_fn", None) if v.veckey else None
+
+        def value(step=None, v=v, f=f, batch=batch):
+            out, read = call(batch or f, step)
+            if batch:
+                out = (out if hasattr(out, "shape") else np.array(out))[v.idx]
+            if v.units and getattr(out, "units", None) is None and out != 0:
+                raise ValueError(
+                    f"Linked function for {v} must return a value with units"
+                    f" (compatible with '{v.units}'),"
+                    f" e.g. `return value * gpkit.ureg('{v.units}')`."
+                )
+            return scalar_value(v, out), read
+
+        constants[v], read = value()
+        if read:
+            with np.errstate(divide="ignore", invalid="ignore"):
+                derivs[v] = {
+                    c: np.imag(value(c)[0]) / (_STEP * constants[v]) for c in read
+                }
+    return derivs
 
 
 def progify(program, return_attr=None):
