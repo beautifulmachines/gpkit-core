@@ -85,7 +85,7 @@ class TestPartition:
         infos = classify(VarSet([x, y]), {x: 7.0})
         assert kinds(infos) == {"x": VarKind.FIXED, "y": VarKind.FREE}
 
-    def test_linked_is_its_own_kind(self):
+    def test_computed_is_its_own_kind(self):
         "A callable substitution is fixed-but-computed, not fixed and not free."
         x, a = VarKey(name="x"), VarKey(name="a")
         infos = classify(VarSet([x, a]), {a: 2.0, x: lambda c: 2 * c[a]})

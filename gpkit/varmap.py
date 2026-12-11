@@ -93,6 +93,7 @@ class VarSet(set):
             self._by_vec[veckey][idx] = None
             if not self._by_vec[veckey].any():
                 del self._by_vec[veckey]
+                del self._by_ref[veckey.ref]
         super().discard(key)
 
     def by_name(self, name):
@@ -112,7 +113,7 @@ class VarSet(set):
         out = {key} if not isinstance(key, str) and super().__contains__(key) else set()
         # For full ref strings (e.g. "Motor.x"), resolve via _by_ref
         if isinstance(key, str) and key in self._by_ref:
-            out.add(self._by_ref[key])
+            out.update(self.keys(self._by_ref[key]))
         for k in self.by_name(key).union((key,) if is_veckey(key) else ()):
             if is_veckey(k):
                 out.update(self.by_vec(k).flat)
@@ -177,6 +178,7 @@ class VarSet(set):
         if idx is not None:
             if key.veckey not in self._by_vec:
                 self._by_vec[key.veckey] = np.empty(key.shape, dtype=object)
+                self._by_ref[key.veckey.ref] = key.veckey
             self._by_vec[key.veckey][idx] = key
 
     def __contains__(self, key):

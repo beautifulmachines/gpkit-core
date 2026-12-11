@@ -31,6 +31,7 @@ def evaluate_computed(constants, computed):
     the complex step Im f(c(1 + ih)) / (h Re f), which is exact when f is
     analytic. A vector's function is called once for all its elements.
     """
+    constants.register_keys(computed)  # so a Formula can resolve a computed input
     data, varset, calls, derivs = dict(constants.items()), constants.varset, {}, {}
 
     def call(fn, step):
@@ -55,6 +56,8 @@ def evaluate_computed(constants, computed):
             return scalar_value(v, out), read
 
         constants[v], read = value()
+        if constants[v] <= 0:
+            raise ValueError(f"{v} is {constants.quantity(v)}, which isn't positive")
         if read:
             with np.errstate(divide="ignore", invalid="ignore"):
                 derivs[v] = {

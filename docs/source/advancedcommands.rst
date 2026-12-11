@@ -87,7 +87,7 @@ These can be set up using the ``model.computed`` dictionary.
 .. literalinclude:: examples/evaluated_free_variables.py
 
 Note that computed variables should not be used in constructing your model constraints!
-For variables computed during a solution (linked substitutions), see :ref:`sgp`.
+For variables computed during a solution, see :ref:`sgp`.
 
 
 .. _Sweeps:

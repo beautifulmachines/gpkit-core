@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import operator
 from dataclasses import dataclass, field
 from functools import reduce
 
@@ -79,11 +80,12 @@ class UnitsNode(ASTNode):
 class ExprNode(ASTNode):
     """An operation combining child AST nodes.
 
-    op is one of: "add", "mul", "div", "pow", "neg", "sum", "prod", "index"
+    op is one of: "add", "sub", "mul", "div", "pow", "neg", "sum", "prod",
+    "index", or a name in FUNCTIONS.
     children is a tuple whose shape depends on op:
-      add/mul/div: (left, right)
+      add/sub/mul/div: (left, right)
       pow: (base, exponent)  -- exponent may be a numeric value
-      neg: (operand,)
+      neg, and each function: (operand,)
       sum/prod: (array_node,)
       index: (array_node, idx_spec)
     """
@@ -110,6 +112,61 @@ def expr(op, children):
     if any(c is None for c in children):
         return None  # an operand has no AST, so neither does the expression
     return ExprNode(op, children)
+
+
+# The functions a computed value may apply, all analytic so the complex step is exact
+FUNCTIONS = {
+    "sqrt": np.sqrt,
+    "exp": np.exp,
+    "log": np.log,
+    "cos": np.cos,
+    "sin": np.sin,
+    "diff": np.diff,
+}
+
+_OPS = {
+    "add": operator.add,
+    "sub": operator.sub,
+    "mul": operator.mul,
+    "div": operator.truediv,
+    "pow": operator.pow,
+    "neg": operator.neg,
+    "sum": np.sum,
+    "prod": np.prod,
+    "index": operator.getitem,
+    **FUNCTIONS,
+}
+
+
+def evaluate(node, read):
+    "node's value, given read(ref): each variable's value as a number or quantity."
+    if isinstance(node, VarNode):
+        return read(node.ref)
+    if isinstance(node, ConstNode):
+        return node.value
+    if isinstance(node, UnitsNode):
+        return node.units
+    if isinstance(node, ExprNode):
+        return _OPS[node.op](*(evaluate(child, read) for child in node.children))
+    return node  # a raw exponent or index spec
+
+
+@dataclass(frozen=True)
+class Formula:
+    """A variable's value as an expression of fixed inputs, evaluated before each solve.
+
+    An input that is itself computed is read through its own Formula, so a
+    complex step on a constant reaches every value computed from it.
+    """
+
+    ast: ASTNode
+
+    def __call__(self, c):
+        def read(ref):
+            key = c.varset.resolve(ref)
+            return key.value(c) if isinstance(key.value, Formula) else c.quantity(key)
+
+        return evaluate(self.ast, read)
 
 
 def varnodes(node):

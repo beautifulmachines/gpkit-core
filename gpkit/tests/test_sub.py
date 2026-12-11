@@ -30,7 +30,7 @@ class TestNomialSubs:
     """Test substitution for nomial-family objects"""
 
     def test_vectorized_computed(self):
-        class VectorLinked(Model):
+        class VectorComputed(Model):
             "simple vectorized link"
 
             def setup(self):
@@ -43,7 +43,7 @@ class TestNomialSubs:
                 self.x = x = VectorVariable(3, "x")
                 return [], {x: vectorlink}
 
-        m = VectorLinked()
+        m = VectorComputed()
         fixed = fixed_values(m)
         assert fixed[m.x[0].key](fixed) == 2
         assert m.gp().substitutions[m.x[0].key] == 2

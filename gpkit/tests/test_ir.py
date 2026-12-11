@@ -717,7 +717,7 @@ class TestIRVariableKind:
         for info in self._ir()["variables"].values():
             assert ("kind" in info) is (info.get("idx") is None)
 
-    def test_a_linked_variable_is_linked(self):
+    def test_a_computed_variable_is_computed(self):
         x, y = Variable("x", "m"), Variable("y", "m")
         z = Variable("z", "m", value=2.0)
         m = Model(x, [x >= y], substitutions={y: lambda c: 2 * c[z]})
