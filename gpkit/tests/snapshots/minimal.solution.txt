@@ -1,0 +1,27 @@
+
+      ┃┓
+ Cost╺┫┃
+  (1) ┃┣╸x_min
+      ┃┛ (1, fixed)
+
+
+
+       ┃┓
+ Model╺┫┃
+       ┃┣╸x ≥ x_min
+       ┃┛
+
+
+Optimal Cost
+------------
+x : 1
+
+Solution
+--------
+    x : 1       the variable
+...constants
+x_min : 1  (+1) lower bound on x
+
+Most Sensitive Constraints
+--------------------------
++1 : x ≥ x_min

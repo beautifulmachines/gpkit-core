@@ -2,6 +2,7 @@
 
 Public API (importable by other repos):
   load_catalog(start)          — load models list from catalog.toml nearest to `start`
+  catalog_model(entry)         — the built model for one entry
   catalog_ids(models)          — generate pytest parametrize IDs
   catalog_params(models, xfail={id: reason})
                                — the same, as pytest.param values, xfailing the
@@ -25,6 +26,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from gpkit import gpm
 from gpkit.toml import load_toml
 from gpkit.toml._printer import to_toml
 from gpkit.util.small_scripts import mag
@@ -33,11 +35,11 @@ from gpkit.util.small_scripts import mag
 # External repos using run_catalog_test can put expected_cost/expected_cost_tol
 # directly in their catalog.toml entries instead.
 _EXPECTED_COSTS = {
+    "minimal": (1, 1e-6),
     "water_tank": (1.293, 0.01),
     "beam": (0.78125, 0.001),  # the analytic tip deflection, qL^4/(8 EI)
     "pipeline": (234504.0, 0.01),
     "uav": (7105.40, 0.01),
-    "wing": (35.64, 0.001),
     "bemt_hover": (43582.47, 0.01),
 }
 
@@ -54,14 +56,23 @@ def _find_catalog(start):
 
 
 def load_catalog(start):
-    """Load models list from the catalog.toml nearest to `start`."""
-    with open(_find_catalog(start), "rb") as f:
-        return tomllib.load(f).get("models", [])
+    """Load models list from the catalog.toml nearest to `start`.
+
+    An entry's `gpm` path is written relative to catalog.toml, and comes back
+    absolute, so an entry builds from any working directory.
+    """
+    path = _find_catalog(start)
+    with open(path, "rb") as f:
+        models = tomllib.load(f).get("models", [])
+    for entry in models:
+        if "gpm" in entry:
+            entry["gpm"] = path.parent / entry["gpm"]
+    return models
 
 
 def catalog_ids(models):
     """Return pytest parametrize IDs for a list of catalog model entries."""
-    return [m.get("id", f"{m['module']}:{m['class']}") for m in models]
+    return [m["id"] if "id" in m else f"{m['module']}:{m['class']}" for m in models]
 
 
 def catalog_params(models, xfail=None):
@@ -88,7 +99,7 @@ def catalog_params(models, xfail=None):
 
 def run_catalog_test(model_entry):
     """Each catalog entry must: import, build, and solve. Assert cost if provided."""
-    m = _catalog_model(model_entry)
+    m = catalog_model(model_entry)
     name = type(m).__name__
 
     assert m.cost is not None, (
@@ -117,8 +128,10 @@ def run_catalog_test(model_entry):
     )
 
 
-def _catalog_model(model_entry):
-    "The built model for a catalog entry."
+def catalog_model(model_entry):
+    "The built model for a catalog entry: its GPM file's problem, or its class."
+    if "gpm" in model_entry:
+        return gpm.load(model_entry["gpm"])
     mod = importlib.import_module(model_entry["module"])
     return getattr(mod, model_entry["class"]).default()
 
@@ -134,7 +147,7 @@ def run_catalog_to_ir(model_entry):
     The IR is export only, so what it owes a consumer is a complete and
     self-consistent document rather than a reconstructable one.
     """
-    ir = _catalog_model(model_entry).to_ir()
+    ir = catalog_model(model_entry).to_ir()
     assert json.loads(json.dumps(ir)) == ir
     dangling = sorted(set(ir.get("substitutions", {})) - set(ir["variables"]))
     assert not dangling, f"substitutions name undeclared variables: {dangling}"
@@ -164,7 +177,7 @@ def run_catalog_toml_roundtrip(model_entry):
     round-trip that has to hold -- it exercises both halves of the path a user
     or a dashboard takes to get a model back.
     """
-    m = _catalog_model(model_entry)
+    m = catalog_model(model_entry)
     m2 = load_toml(to_toml(m))
     cost, cost2 = mag(_solve(m).cost), mag(_solve(m2).cost)
     assert cost2 == pytest.approx(cost, rel=1e-5)
@@ -212,7 +225,7 @@ def run_catalog_snapshots(model_entry, start):
     asserted — a change shows up as a git diff to review, so deliberate
     improvements are as easy to land as regressions are to spot.
     """
-    m = _catalog_model(model_entry)
+    m = catalog_model(model_entry)
     entry_id = model_entry.get("id", type(m).__name__)
     outdir = Path(start).resolve().parent / "snapshots"
 

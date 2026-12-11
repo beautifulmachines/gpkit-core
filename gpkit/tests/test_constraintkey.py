@@ -1,30 +1,15 @@
 """Tests for ConstraintKey: the constraint counterpart of VarKey."""
 
-import tomllib
-from importlib import import_module
-from pathlib import Path
-
 import pytest
 
 from gpkit import Model, Var, Variable, VectorVariable
 from gpkit.constraintkey import ConstraintKey
 from gpkit.constraints.set import keyed_constraints, walk_owned
 from gpkit.examples.pipeline import Pipeline
+from gpkit.tests.test_catalog import catalog_ids, catalog_model, load_catalog
 
-
-def _catalog():
-    "Every catalog model, as (id, class) pairs."
-    path = Path(__file__).resolve().parent.parent.parent / "catalog.toml"
-    with open(path, "rb") as f:
-        entries = tomllib.load(f).get("models", [])
-    return [
-        (e.get("id", e["class"]), getattr(import_module(e["module"]), e["class"]))
-        for e in entries
-    ]
-
-
-_CATALOG = _catalog()
-_IDS = [cid for cid, _ in _CATALOG]
+_CATALOG = load_catalog(__file__)
+_IDS = catalog_ids(_CATALOG)
 
 
 class _KeyChild(Model):
@@ -223,14 +208,14 @@ class TestKeyedConstraints:
             f"Pipeline.PipeFlow.Friction[{i}][{j}]#3" for i in (0, 1) for j in range(3)
         ]
 
-    @pytest.mark.parametrize("build", [c for _, c in _CATALOG], ids=_IDS)
-    def test_keys_are_unique(self, build):
-        refs = [k.ref for k, _ in keyed_constraints(build.default())]
+    @pytest.mark.parametrize("entry", _CATALOG, ids=_IDS)
+    def test_keys_are_unique(self, entry):
+        refs = [k.ref for k, _ in keyed_constraints(catalog_model(entry))]
         assert len(refs) == len(set(refs))
 
-    @pytest.mark.parametrize("build", [c for _, c in _CATALOG], ids=_IDS)
-    def test_keys_are_stable_across_builds(self, build):
+    @pytest.mark.parametrize("entry", _CATALOG, ids=_IDS)
+    def test_keys_are_stable_across_builds(self, entry):
         "Two builds of one model give keys that compare equal -- what VarKey does."
-        first = [k for k, _ in keyed_constraints(build.default())]
-        second = [k for k, _ in keyed_constraints(build.default())]
+        first = [k for k, _ in keyed_constraints(catalog_model(entry))]
+        second = [k for k, _ in keyed_constraints(catalog_model(entry))]
         assert first == second

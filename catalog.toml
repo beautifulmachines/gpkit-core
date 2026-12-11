@@ -1,6 +1,11 @@
 # gpkit-core built-in examples catalog
-# Each entry is a standalone GP model from gpkit.examples.*
+# Each entry is a GPM file (`gpm`, relative to this file) or a Python model
+# class (`module` and `class`), from gpkit/examples
 # expected_cost / expected_cost_tol drive parametrized tests in test_catalog.py
+
+[[models]]
+id = "minimal"
+gpm = "gpkit/examples/minimal.gpm"
 
 [[models]]
 id = "water_tank"
