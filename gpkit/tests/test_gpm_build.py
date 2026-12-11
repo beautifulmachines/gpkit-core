@@ -240,6 +240,48 @@ class TestComputedValues:
             build(tmp_path, HEATER + "  dT = 5 [K]\n")
 
 
+def warned(sol, category):
+    "The refs of the constraints a solution warns about, in one category."
+    return [w["subject"].ref for w in sol.meta["warnings"].get(category, ())]
+
+
+class TestChecks:
+    def test_a_tight_constraint_that_isnt_warns(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model M
+              x [m]
+              tight low: x >= 1 [m]
+              floor: x >= 2 [m]
+            problem M
+              minimize x
+            """,
+        )
+        sol = model.solve(verbosity=0)
+        assert warned(sol, "Unexpectedly Loose Constraints") == ["low"]
+
+    def test_a_loose_fit_range_that_binds_warns(self, tmp_path):
+        "Minimizing drag pushes Re up, so the fit's upper bound binds"
+        model = build(
+            tmp_path,
+            """\
+            model Drag
+              Re [-]
+              D [N]
+              fit: D >= 1 [N]*(Re/1e5)^-0.5
+              loose fit_range:
+                Re >= 1e4
+                Re <= 1e6
+            problem Drag
+              minimize D
+            """,
+        )
+        sol = model.solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(10**-0.5, rel=1e-4)
+        assert warned(sol, "Unexpectedly Tight Constraints") == ["fit_range[1]"]
+
+
 class TestErrors:
     @pytest.mark.parametrize(
         ("body", "match", "line"),
@@ -254,7 +296,8 @@ class TestErrors:
             ("computed d = x - 1 [s]\n  c: x >= d", "Cannot convert", 3),
             ("n = linspace(0, 1 [m], 3)", "linspace takes numbers", 3),
             ("p[3] = M()", "an array of submodels isn't supported yet", 3),
-            ("range x 1 to 2", "range isn't supported yet", 3),
+            ("tight c: x == 2 [m]", "tight on an equality checks nothing", 3),
+            ("loose g:\n    tight x >= 1 [m]", "tight or loose, not both", 4),
         ],
     )
     def test_build_errors_name_their_line(self, tmp_path, body, match, line):

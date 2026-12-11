@@ -23,6 +23,7 @@ from ..ast_nodes import (
     to_ast,
     variables_of,
 )
+from ..constraints.loose import Loose
 from ..constraints.tight import Tight
 from ..model import Model
 from ..nomials import ArrayVariable, Variable, guess
@@ -35,7 +36,6 @@ from .parse import (
     Objective,
     Param,
     Quantity,
-    Range,
     Set,
     Use,
     Var,
@@ -130,8 +130,6 @@ class _Scope:
         if definition.model.extends:
             raise self.error(f"extends {_LATER}", definition.model.line)
         for s in definition.model.body:
-            if isinstance(s, Range):
-                raise self.error(f"range {_LATER}", s.line)
             if isinstance(s, Set):
                 continue
             if s.name in self.statements:
@@ -280,18 +278,27 @@ class _Scope:
             if isinstance(s, Constraint):
                 self.groups[""][s.name] = self.constraint(s)
             elif isinstance(s, Group):
-                self.groups[s.name] = {m.name: self.constraint(m) for m in s.members}
+                self.groups[s.name] = {
+                    m.name: self.constraint(m, s.check) for m in s.members
+                }
         for s in self.definition.model.body:
             if isinstance(s, Set):
                 self.set(self.eval(s.target, s.line), self.eval(s.expr, s.line), s.line)
         for child in self.children.values():
             child.finish()
 
-    def constraint(self, s):
+    def constraint(self, s, group_check=None):
+        "A constraint, wrapped in what its check, or its group's, says it should be."
         if s.override:
             raise self.error(f"override {_LATER}", s.line)
-        c = self.eval(s.expr, s.line)
-        return Tight([c]) if s.tight else c
+        if s.check and group_check and s.check != group_check:
+            raise self.error("a constraint is tight or loose, not both", s.line)
+        check, c = s.check or group_check, self.eval(s.expr, s.line)
+        if not check:
+            return c
+        if c.oper == "=":
+            raise self.error(f"{check} on an equality checks nothing", s.line)
+        return (Tight if check == "tight" else Loose)([c])
 
     def node(self, cost=None):
         "This scope as a Model node, its children first."

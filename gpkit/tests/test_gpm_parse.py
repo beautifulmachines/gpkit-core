@@ -160,23 +160,20 @@ class TestDeclarations:
         assert isinstance(value, Set)
         assert show(value.target) == "tank.SF"
 
-    def test_a_range(self):
-        (r,) = body("range tank.Re 1e4 to 1e6")
-        assert (show(r.target), show(r.low), show(r.high)) == (
-            "tank.Re",
-            "10000.0",
-            "1000000.0",
-        )
-
 
 class TestConstraints:
-    def test_tight_is_a_prefix(self):
-        (c,) = body("tight power: P >= Q*dp/eta")
-        assert (c.name, c.tight) == ("power", True)
+    @pytest.mark.parametrize("check", ["tight", "loose"])
+    def test_a_check_is_a_prefix(self, check):
+        (c,) = body(f"{check} power: P >= Q*dp/eta")
+        assert (c.name, c.check) == ("power", check)
+
+    def test_a_check_can_mark_a_group(self):
+        (g,) = body("loose fit_range:\n    Re >= 1e4\n    Re <= 1e6")
+        assert (g.check, [m.check for m in g.members]) == ("loose", [None, None])
 
     def test_override_may_name_a_member_of_a_group(self):
         (c,) = body("override tight geometry.volume: V <= r^3")
-        assert (c.name, c.override, c.tight) == ("geometry.volume", True, True)
+        assert (c.name, c.override, c.check) == ("geometry.volume", True, "tight")
 
     def test_a_group_numbers_its_unlabeled_members(self):
         (group,) = body("""\
@@ -220,8 +217,9 @@ class TestErrors:
             ("c: x", "compares two sides"),
             ("lambda [m]", "reserved word"),
             ("tight [m]", "reserved word"),
-            ("range [m]", "write range path low to high"),
+            ("loose [m]", "reserved word"),
             ("tight y = 2", "tight is written before a constraint's label"),
+            ("tight loose c: x <= y", "tight or loose, not both"),
             ("a.b: x <= y", "a label is one name"),
             ('c: x <= "y" + z', "a string can only end a line"),
             ("c: x <= [y for y in z]", "reserved word"),

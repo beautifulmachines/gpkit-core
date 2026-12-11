@@ -93,7 +93,7 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 | `points[3] = Point(Q = [2, 5, 8] [L/s])` | an array of submodels, with a value for each |
 | `mass: m >= ...` | a labeled constraint |
 | `tight power: P >= Q*dp/eta` | a constraint that should be active at the solution |
-| `range Re 1e4 to 1e6` | where the model is valid, checked after the solve |
+| `loose stress: sigma <= sigma_max` | a constraint that shouldn't be active at the solution |
 | `geometry:` and indented constraints | a group of constraints, labeled or not |
 | `tank.SF = 2` | a value set on a variable inside a submodel |
 
@@ -102,7 +102,7 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
 - **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
-  `problem`, `extends`, `uses`, `param`, `computed`, `override`, `tight`, `range`, `minimize`
+  `problem`, `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`
   and `maximize`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
@@ -266,9 +266,19 @@ Checks report on the solution and never change what the solver gets. Their resul
 solution by constraint ref.
 
 - **`tight`**, written before a constraint's label (`tight power: ...`), warns if the constraint
-  isn't active at the solution. A `tight` equality checks nothing and is an error.
-- **`range`** warns, by path, if a variable is outside its stated range at the solution, such as
-  a fitted model used beyond the data it was fitted to.
+  isn't active at the solution.
+- **`loose`** warns if it is active: if its sensitivity isn't zero.
+- **Either can mark a group's label,** applying to every member. A fitted model's data range is
+  a loose group, so the solution stays where the fit is valid, and a bound that binds says what
+  more data would be worth:
+
+  ```text
+  loose fit_range:
+    Re >= 1e4
+    Re <= 1e6
+  ```
+
+- **On an equality, either checks nothing,** and is an error.
 
 ## Errors
 
@@ -284,7 +294,7 @@ Building a model is an error, with a message that names the file, line and path,
 - a computed value has an input that isn't fixed;
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;
 - a given submodel or a chosen model lacks a path its reader names;
-- a constraint marked `tight` is an equality;
+- a constraint marked `tight` or `loose` is an equality, or is marked both;
 - a declared variable reaches no constraint and not the objective. A variable reaches a
   constraint by appearing in it, or in a named expression, computed value or argument that does.
 
