@@ -168,7 +168,7 @@ def _literal(node):
 class _Scope:
     "A placed submodel while it is built: its path and lazily resolved names."
 
-    def __init__(self, definition, path, args, shared, line):
+    def __init__(self, definition, path, args, shared):
         """shared is (values, chosen), one of each for the whole problem: values set
         from above, by key, and each Set line by the full path it targets."""
         self.definition, self.path, self.args = definition, path, args
@@ -177,21 +177,26 @@ class _Scope:
         self.statements, self.children, self.resolved, self.own = {}, {}, {}, []
         self.resolving, self.computed_inputs = [], []
         if definition.model.extends:
-            raise self.error(f"extends {_LATER}", definition.model.line)
+            raise self.error(f"extends {_LATER}", definition.model)
         for s in definition.model.body:
             if isinstance(s, Set):  # the outermost setter wins: it is created first
                 self.chosen.setdefault((*path, *_names(s.target)), (self, s))
                 continue
             if s.name in self.statements:
-                raise self.error(f"{s.name} is declared twice", s.line)
+                raise self.error(f"{s.name} is declared twice", s)
             self.statements[s.name] = s
+
+    def check_args(self, args, placer, s):
+        "Each argument names something here a value can be given to, or placer errs at s."
         for name in args:
             if not isinstance(self.statements.get(name), Var | Use | Param | Assign):
-                raise self.error(f"{definition.model.name} has no {name} to set", line)
+                model = self.definition.model.name
+                raise placer.error(f"{model} has no {name} to set", s)
 
-    def error(self, message, line):
+    def error(self, message, s):
+        "An error at statement s, naming its line and this scope's path."
         where = f" (in {'.'.join(self.path)})" if self.path else ""
-        return GPMError(message + where, str(self.module.path), line)
+        return GPMError(message + where, str(self.module.path), s.line)
 
     def part(self, name):
         "A name declared in this scope, read through a path: pipe.D."
@@ -208,7 +213,7 @@ class _Scope:
             return self.module[name]
         if name in self.resolving:
             chain = " -> ".join([*self.resolving[self.resolving.index(name) :], name])
-            raise self.error(f"{name} depends on itself: {chain}", statement.line)
+            raise self.error(f"{name} depends on itself: {chain}", statement)
         self.resolving.append(name)
         try:
             self.resolved[name] = self.resolve(statement)
@@ -219,32 +224,32 @@ class _Scope:
     def resolve(self, s):
         "The value a declaration gives its name."
         if isinstance(s, Constraint | Group):
-            raise self.error(f"{s.name} is a constraint, not a value", s.line)
+            raise self.error(f"{s.name} is a constraint, not a value", s)
         if isinstance(s, Param):
             setter = self.chosen.get((*self.path, s.name))
             if setter is not None:  # chosen by path from above
                 scope, chosen = setter
-                return scope.eval(chosen.expr, chosen.line)
+                return scope.eval(chosen.expr, chosen)
             if s.name in self.args:
                 return self.args[s.name]
-            return self.eval(s.default, s.line)
+            return self.eval(s.default, s)
         if isinstance(s, Var) or (isinstance(s, Use) and not self.path):
             if s.units is None:
-                raise self.error("a given submodel can't be a problem's root", s.line)
-            shape = None if s.shape is None else self.eval(s.shape, s.line)
+                raise self.error("a given submodel can't be a problem's root", s)
+            shape = None if s.shape is None else self.eval(s.shape, s)
             return self.variable(s, s.units, shape, None)
         if isinstance(s, Use):
             if s.name not in self.args:
-                raise self.error(f"uses {s.name} is never bound", s.line)
+                raise self.error(f"uses {s.name} is never bound", s)
             value = self.args[s.name]
             if s.units is not None:  # a variable use, whose shape is declared
-                shape = () if s.shape is None else self.eval(s.shape, s.line)
+                shape = () if s.shape is None else self.eval(s.shape, s)
                 shape = (shape,) if isinstance(shape, int) else tuple(shape)
                 if np.shape(value) != shape:
                     raise self.error(
                         f"uses {s.name} has shape {shape},"
                         f" but is bound to shape {np.shape(value)}",
-                        s.line,
+                        s,
                     )
             return value
         return self.assigned(s)
@@ -257,17 +262,17 @@ class _Scope:
             isinstance(s.expr, ast.Call)
             and getattr(s.expr.func, "id", None) not in _CALLS
         ):
-            func = self.eval(s.expr.func, s.line)
+            func = self.eval(s.expr.func, s)
             if isinstance(func, _Def):
                 return self.place(s, func)
         if s.count is not None:
-            raise self.error("an array places a model: name[N] = Model(...)", s.line)
+            raise self.error("an array places a model: name[N] = Model(...)", s)
         if isinstance(s.expr, ast.Constant | Quantity):
             magnitude, units = _literal(s.expr)
             return self.variable(s, units, None, magnitude)
         if s.name in self.args:
-            raise self.error(f"{s.name} is an expression: set its inputs", s.line)
-        return self.eval(s.expr, s.line)
+            raise self.error(f"{s.name} is an expression: set its inputs", s)
+        return self.eval(s.expr, s)
 
     def computed(self, s):
         "computed name = expr: a variable whose Formula is evaluated before each solve."
@@ -277,7 +282,7 @@ class _Scope:
             with np.errstate(all="ignore"):  # its units and shape, from inputs of 1
                 probe = evaluate(formula.ast, lambda ref: _ones(tree.inputs[ref]))
         except (DimensionalityError, TypeError, ValueError) as e:
-            raise self.error(str(e), s.line) from None
+            raise self.error(str(e), s) from None
         self.computed_inputs.append((s, tree.inputs.values()))
         units = f"{probe.units:~}" if hasattr(probe, "units") else None
         return self.variable(s, units, np.shape(probe) or None, formula)
@@ -288,8 +293,7 @@ class _Scope:
             for key in inputs:
                 if key.value is None and key not in self.values:
                     raise self.error(
-                        f"{s.name} is computed from {key.name}, which isn't fixed",
-                        s.line,
+                        f"{s.name} is computed from {key.name}, which isn't fixed", s
                     )
         for child in self.children.values():
             child.check_inputs()
@@ -305,28 +309,26 @@ class _Scope:
             v = ArrayVariable(shape, s.name, units, s.description, **kw)
             self.own.extend(e.key for e in np.ravel(v))
         if s.name in self.args:
-            self.set(v, self.args[s.name], s.line)
+            self.set(v, self.args[s.name], s)
         return v
 
     def apply(self, s):
         "A Set line's value, on a variable; a param it names was chosen as it resolved."
         if isinstance(s.target, ast.Attribute):
-            owner = self.eval(s.target.value, s.line)
+            owner = self.eval(s.target.value, s)
             statements = owner.statements if isinstance(owner, _Scope) else {}
             if isinstance(statements.get(s.target.attr), Param):
                 return
-        self.set(self.eval(s.target, s.line), self.eval(s.expr, s.line), s.line)
+        self.set(self.eval(s.target, s), self.eval(s.expr, s), s)
 
-    def set(self, target, value, line):
-        "A value set from above on one of the problem's variables."
+    def set(self, target, value, s):
+        "A value set from above on one of the problem's variables, at statement s."
         if not hasattr(target, "key"):
-            raise self.error("a value is set only on a variable", line)
+            raise self.error("a value is set only on a variable", s)
         if isinstance(target.key.value, Formula):
-            raise self.error(f"{target.key.name} is computed: set its inputs", line)
+            raise self.error(f"{target.key.name} is computed: set its inputs", s)
         if getattr(value, "vks", None) or isinstance(value, _Scope | _Def | _Module):
-            raise self.error(
-                f"{target.key.name} takes a fixed value, not {value}", line
-            )
+            raise self.error(f"{target.key.name} takes a fixed value, not {value}", s)
         self.values[target.key] = getattr(value, "value", value)
 
     def place(self, s, definition):
@@ -336,15 +338,13 @@ class _Scope:
         first: one with an axis more than its declaration has a value per element.
         """
         if s.expr.args:
-            raise self.error(
-                "arguments to a submodel are named: Model(x = ...)", s.line
-            )
-        args = {kw.arg: self.eval(kw.value, s.line) for kw in s.expr.keywords}
+            raise self.error("arguments to a submodel are named: Model(x = ...)", s)
+        args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
         if s.count is None:
-            return self.child(s.name, definition, args, s.line)
-        n = self.eval(s.count, s.line)
+            return self.child(s.name, definition, args, s)
+        n = self.eval(s.count, s)
         if not isinstance(n, int) or isinstance(n, bool) or n < 0:
-            raise self.error(f"{s.name} needs a whole number of elements", s.line)
+            raise self.error(f"{s.name} needs a whole number of elements", s)
         each = set()
         for name, value in args.items():
             shape = (len(value),) if isinstance(value, _Array) else np.shape(value)
@@ -352,7 +352,7 @@ class _Scope:
                 if shape[0] != n:
                     raise self.error(
                         f"{s.name} has {n} elements, but {name} has {shape[0]} values",
-                        s.line,
+                        s,
                     )
                 each.add(name)
         return _Array(
@@ -361,24 +361,25 @@ class _Scope:
                     f"{s.name}[{i}]",
                     definition,
                     {k: v[i] if k in each else v for k, v in args.items()},
-                    s.line,
+                    s,
                 )
                 for i in range(n)
             ]
         )
 
-    def child(self, name, definition, args, line):
-        "One submodel placed here, under name."
-        child = _Scope(definition, (*self.path, name), args, self.shared, line)
+    def child(self, name, definition, args, s):
+        "One submodel placed here, under name, by statement s."
+        child = _Scope(definition, (*self.path, name), args, self.shared)
+        child.check_args(args, self, s)
         self.children[name] = child
         return child
 
-    def eval(self, node, line):
-        "node's value, read in this scope."
+    def eval(self, node, s):
+        "node's value, read in this scope, for statement s."
         try:
             return _Eval(self).visit(node)
         except (DimensionalityError, TypeError, ValueError) as e:
-            raise self.error(str(e), line) from None
+            raise self.error(str(e), s) from None
 
     def finish(self):
         "Resolve every name here and below, then read the constraints and values."
@@ -402,14 +403,14 @@ class _Scope:
     def constraint(self, s, group_check=None):
         "A constraint, wrapped in what its check, or its group's, says it should be."
         if s.override:
-            raise self.error(f"override {_LATER}", s.line)
+            raise self.error(f"override {_LATER}", s)
         if s.check and group_check and s.check != group_check:
-            raise self.error("a constraint is tight or loose, not both", s.line)
-        check, c = s.check or group_check, self.eval(s.expr, s.line)
+            raise self.error("a constraint is tight or loose, not both", s)
+        check, c = s.check or group_check, self.eval(s.expr, s)
         if not check:
             return c
         if c.oper == "=":
-            raise self.error(f"{check} on an equality checks nothing", s.line)
+            raise self.error(f"{check} on an equality checks nothing", s)
         return (Tight if check == "tight" else Loose)([c])
 
     def node(self, cost=None):
@@ -441,26 +442,27 @@ def _problem(module, pdef):
             }
         except (DimensionalityError, TypeError, ValueError) as e:
             raise GPMError(str(e), str(module.path), pdef.line) from None
-    root = _Scope(root_def, (), args, ({}, {}), pdef.line)
+    root = _Scope(root_def, (), args, ({}, {}))
+    root.check_args(args, root, pdef)
     for s in pdef.body:
         if isinstance(s, Set):  # the problem is outermost of all
             root.chosen[_names(s.target)] = (root, s)
         elif pdef.model and not isinstance(s, Assign | Objective):
-            raise root.error(f"{type(s).__name__.lower()} {_LATER}", s.line)
+            raise root.error(f"{type(s).__name__.lower()} {_LATER}", s)
     objectives = [s for s in pdef.body if isinstance(s, Objective)]
     if len(objectives) != 1:
-        raise root.error("a problem has one minimize or maximize", pdef.line)
+        raise root.error("a problem has one minimize or maximize", pdef)
     root.finish()
     for key in root.own:
         if key.name in module.consts:
-            line = root.statements[key.name].line
-            raise root.error(f"{key.name} is both a const and a root variable", line)
+            s = root.statements[key.name]
+            raise root.error(f"{key.name} is both a const and a root variable", s)
     for s in pdef.body:
         if isinstance(s, Set):
             root.apply(s)
     root.check_inputs()
     (objective,) = objectives
-    cost = root.eval(objective.expr, objective.line)
+    cost = root.eval(objective.expr, objective)
     model = root.node(cost=cost if objective.sense == "minimize" else 1 / cost)
     model.substitutions.update(root.values)
     return model
