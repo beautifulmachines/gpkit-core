@@ -158,6 +158,26 @@ class Model(CostedConstraintSet):
         CostedConstraintSet.__init__(self, cost, constraints, substitutions)
         self.computed = {}  # {VarKey: fn(solution)} for post-solve computation
 
+    @classmethod
+    def _node(cls, lineage, groups, children, own_varkeys, *, cost=None):
+        """A model node built from explicit parts, without setup().
+
+        groups maps each group's label ("" for none) to {name: constraint};
+        children maps each child's name to its node.  What a model language
+        lowers to; cls carries the node's class name and description.
+        """
+        node = cls.__new__(cls)
+        node.lineage, node.cgroups = lineage, groups
+        node._child_attrs = dict(children)
+        node._children = list(children.values())
+        node.own_varkeys = FrozenVarSet(own_varkeys)
+        node.vectorized_block, node.computed = False, {}
+        constraints = [c for group in groups.values() for c in group.values()]
+        CostedConstraintSet.__init__(
+            node, cost or Monomial(1), [*constraints, *node._children]
+        )
+        return node
+
     def process_result(self, result):
         "Evaluate computed variables and add to result.primal"
         super().process_result(result)

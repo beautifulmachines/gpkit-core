@@ -17,12 +17,10 @@ class ConstraintKey:
     that nesting has no fixed depth -- models hold groups, groups hold models --
     so a path of any length renders the same way.
 
-    A variable is told apart by its name.  Nothing names an individual
-    constraint, so *index* -- its position among the constraints written in
-    whatever holds it -- stands in.  That is a placeholder for a name, not a
-    claim that constraints are fundamentally numbered: if they become nameable,
-    the name renders in the index's place and consumers, which only compare
-    refs, do not notice.
+    A constraint is told apart by its *name*, as a variable is: tank.stress.
+    An unnamed constraint is named by its position among those written in
+    whatever holds it, tank.walls[0], so inserting one renumbers its unnamed
+    neighbors.
 
     A vector constraint is one written relation standing for one solver
     relation per element, so it has a VarKey's two levels: the written
@@ -33,7 +31,7 @@ class ConstraintKey:
     """
 
     path: tuple = ()
-    index: int = 0
+    name: str | int = 0
     idx: tuple | None = None
     shape: tuple = ()
 
@@ -41,7 +39,10 @@ class ConstraintKey:
     _hashvalue: int = field(default=0, init=False, repr=False)
 
     def __post_init__(self):
-        ref = f"{'.'.join(self.path)}[{self.index}]"
+        if isinstance(self.name, str):
+            ref = ".".join((*self.path, self.name))
+        else:
+            ref = f"{'.'.join(self.path)}[{self.name}]"
         if self.idx is not None:
             ref += f"[{','.join(map(str, self.idx))}]"
         if self.shape:
@@ -54,11 +55,11 @@ class ConstraintKey:
         "The vector constraint an element belongs to, as VarKey.veckey; else None."
         if self.idx is None:
             return None
-        return ConstraintKey(self.path, self.index, shape=self.shape)
+        return ConstraintKey(self.path, self.name, shape=self.shape)
 
     def element(self, idx) -> "ConstraintKey":
         "The key of this vector constraint's element at idx."
-        return ConstraintKey(self.path, self.index, tuple(idx), self.shape)
+        return ConstraintKey(self.path, self.name, tuple(idx), self.shape)
 
     def __eq__(self, other):
         if isinstance(other, str):
@@ -78,7 +79,7 @@ class ConstraintKey:
 
     def to_ir(self):
         "Serialize this ConstraintKey to an IR dict."
-        ir = {"path": list(self.path), "index": self.index}
+        ir = {"path": list(self.path), "name": self.name}
         if self.idx is not None:
             ir["idx"] = list(self.idx)
             ir["veckey_ref"] = self.veckey.ref

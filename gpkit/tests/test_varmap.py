@@ -210,7 +210,7 @@ class TestVarMap:
         assert "waldo" in vm
 
     def test_keys_by_name(self, vm, x):
-        x2 = VarKey(name="x", units="ft")
+        x2 = VarKey(name="x", lineage=(("Wing", 0),))
         vm[x] = 1
         vm[x2] = 3
         vks = vm.varset.by_name("x")
@@ -219,15 +219,15 @@ class TestVarMap:
         assert len(vks) == 2
 
     def test_multiple_varkeys_same_name(self, vm, x):
-        x_ft = VarKey(name="x", units="ft")
+        x_wing = VarKey(name="x", lineage=(("Wing", 0),))
         vm[x] = 1
-        vm[x_ft] = 3
+        vm[x_wing] = 3
         # Exact ref lookup is always unambiguous
-        assert vm["x"] == 1  # ref "x" (no units) resolves to x
-        assert vm["x|ft"] == 3  # ref "x|ft" resolves to x_ft
-        # Two keys both with units: "x" matches no ref, name lookup is ambiguous
-        x_m = VarKey(name="x", units="m")
-        vm2 = VarMap({x_m: 5, x_ft: 7})
+        assert vm["x"] == 1  # ref "x" resolves to the root's x
+        assert vm["Wing.x"] == 3
+        # Neither at the root: "x" matches no ref, name lookup is ambiguous
+        x_tail = VarKey(name="x", lineage=(("Tail", 0),))
+        vm2 = VarMap({x_wing: 5, x_tail: 7})
         with pytest.raises(KeyError):
             _ = vm2["x"]  # "x" not in _by_ref; by_name("x") returns both
 
@@ -237,7 +237,7 @@ class TestVarMap:
         assert x not in vm
         assert "x" not in vm
         # Add two, delete one
-        x2 = VarKey(name="x", units="ft")
+        x2 = VarKey(name="x", lineage=(("Wing", 0),))
         vm[x] = 1
         vm[x2] = 2
         del vm[x]

@@ -20,6 +20,7 @@ from gpkit import (
 from gpkit.constraints.set import fixed_values
 from gpkit.display.naming import DisplayScope
 from gpkit.display.spelling import latex_unitstr
+from gpkit.exceptions import DuplicatePath
 from gpkit.nomials import Variable as PlainVariable
 from gpkit.tools import te_exp_minus1
 from gpkit.units import DimensionalityError
@@ -127,9 +128,7 @@ class TestVarKey:
         assert not v != vel
         assert vel == vel  # noqa: PLR0124
         x1 = Variable("x", "m", value=3)
-        x2 = Variable("x", "ft", value=2)
         x3 = Variable("x", "m", value=2)
-        assert x2.key != x3.key
         assert x1.key == x3.key
 
     def test_repr(self):
@@ -199,9 +198,9 @@ class TestRef:
         vk = VarKey("x")
         assert vk.ref == "x"
 
-    def test_with_units(self):
+    def test_units_are_not_in_the_ref(self):
         vk = VarKey("x", units="m")
-        assert vk.ref == "x|m"
+        assert vk.ref == "x"
 
     def test_with_lineage(self):
         vk = VarKey("S", lineage=(("Aircraft", 0), ("Wing", 0)))
@@ -213,7 +212,7 @@ class TestRef:
 
     def test_with_lineage_and_units(self):
         vk = VarKey("S", lineage=(("Aircraft", 0), ("Wing", 0)), units="m^2")
-        assert vk.ref == "Aircraft.Wing.S|m ** 2"  # canonical pint format
+        assert vk.ref == "Aircraft.Wing.S"
         assert vk.unitrepr == "m^2"  # preserves user's format
 
     def test_unit_format_equivalence(self):
@@ -249,12 +248,10 @@ class TestRef:
         assert hash(vk1) == hash(vk2)
         assert vk1.ref == vk2.ref
 
-    def test_different_units_not_equal(self):
-        """Different units means different ref, different identity."""
-        vk1 = VarKey("x", units="m")
-        vk2 = VarKey("x", units="ft")
-        assert vk1 != vk2
-        assert vk1.ref != vk2.ref
+    def test_one_path_in_two_units_is_an_error(self):
+        """A path names one variable, so declaring it in two units is a mistake."""
+        with pytest.raises(DuplicatePath, match=r"x is declared twice, in \[m\]"):
+            _ = VarKey("x", units="m") == VarKey("x", units="ft")
 
     def test_ref_omits_zero_modelnum(self):
         vk = VarKey("S", lineage=(("Wing", 0),))
@@ -381,8 +378,6 @@ class TestVariable:
         p1 = Variable("p", "psi", "first pressure")
         p2 = Variable("p", "psi", "second pressure")
         assert hash(p1) == hash(p2)
-        xu = Variable("x", "m", "x with units")
-        assert hash(x1) != hash(xu)
 
     def test_unit_parsing(self):
         x = Variable("x", "s^0.5/m^0.5")

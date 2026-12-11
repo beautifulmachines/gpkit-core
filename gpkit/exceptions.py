@@ -21,6 +21,10 @@ class UnnecessarySGP(ValueError):
     "Raised if an SGP is fully GP-compatible"
 
 
+class DuplicatePath(ValueError):
+    "Raised when two different variables are declared at the same path."
+
+
 class UnboundedGP(ValueError):
     "Raise if a GP is not fully bounded"
 

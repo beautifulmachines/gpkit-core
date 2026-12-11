@@ -22,15 +22,6 @@ from gpkit.varkey import VarKey
 # The documents literalincluded by docs/source/tomlmodels.rst
 TOML_EXAMPLES = Path(__file__).parents[2] / "docs" / "source" / "examples" / "toml"
 
-# What the IR's variable entries would name these refs
-_NAMES = {"x": "x", "y": "y", "h|ft": "h", "w|ft": "w"}
-
-
-def _expr(node):
-    "node in TOML syntax, each variable named as its entry names it."
-    return ast_to_expr(node, _NAMES.__getitem__)
-
-
 # ---------------------------------------------------------------------------
 # Numbers
 # ---------------------------------------------------------------------------
@@ -60,44 +51,44 @@ class TestAstToExpr:
     """AST node rendering to plain expression strings."""
 
     def test_var_node(self):
-        assert _expr(VarNode(VarKey(name="x").ref)) == "x"
+        assert ast_to_expr(VarNode(VarKey(name="x").ref), str) == "x"
 
     def test_var_node_with_units(self):
-        assert _expr(VarNode(VarKey(name="h", units="ft").ref)) == "h"
+        assert ast_to_expr(VarNode(VarKey(name="h", units="ft").ref), str) == "h"
 
     def test_const_node(self):
-        assert _expr(ConstNode(2.0)) == "2"
-        assert _expr(ConstNode(3.14)) == "3.14"
+        assert ast_to_expr(ConstNode(2.0), str) == "2"
+        assert ast_to_expr(ConstNode(3.14), str) == "3.14"
 
     def test_raw_number(self):
-        assert _expr(42) == "42"
-        assert _expr(2.5) == "2.5"
+        assert ast_to_expr(42, str) == "42"
+        assert ast_to_expr(2.5, str) == "2.5"
 
     def test_add(self):
         a = ConstNode(1.0)
         b = ConstNode(2.0)
         node = ExprNode("add", (a, b))
-        assert _expr(node) == "1 + 2"
+        assert ast_to_expr(node, str) == "1 + 2"
 
     def test_mul(self):
         node = ExprNode("mul", (VarNode("x"), VarNode("y")))
-        assert _expr(node) == "x*y"
+        assert ast_to_expr(node, str) == "x*y"
 
     def test_mul_drops_1(self):
         node = ExprNode("mul", (ConstNode(1.0), VarNode("x")))
-        assert _expr(node) == "x"
+        assert ast_to_expr(node, str) == "x"
 
     def test_div(self):
         node = ExprNode("div", (VarNode("x"), VarNode("y")))
-        assert _expr(node) == "x/y"
+        assert ast_to_expr(node, str) == "x/y"
 
     def test_pow(self):
         node = ExprNode("pow", (VarNode("x"), 2))
-        assert _expr(node) == "x**2"
+        assert ast_to_expr(node, str) == "x**2"
 
     def test_neg(self):
         node = ExprNode("neg", (ConstNode(3.0),))
-        assert _expr(node) == "-3"
+        assert ast_to_expr(node, str) == "-3"
 
     def test_parenthesization(self):
         """Mul of add should parenthesize the add."""
@@ -106,7 +97,7 @@ class TestAstToExpr:
         c = ConstNode(3.0)
         add_node = ExprNode("add", (a, b))
         mul_node = ExprNode("mul", (add_node, c))
-        assert _expr(mul_node) == "(1 + 2)*3"
+        assert ast_to_expr(mul_node, str) == "(1 + 2)*3"
 
     def test_ir_dict(self):
         """IR dicts (from to_ir() JSON) should render correctly."""
@@ -114,11 +105,11 @@ class TestAstToExpr:
             "node": "expr",
             "op": "mul",
             "children": [
-                {"node": "var", "ref": "h|ft"},
-                {"node": "var", "ref": "w|ft"},
+                {"node": "var", "ref": "h"},
+                {"node": "var", "ref": "w"},
             ],
         }
-        assert _expr(ir) == "h*w"
+        assert ast_to_expr(ir, str) == "h*w"
 
     def test_units_node(self):
         """UnitsNode (e.g. `1 * units("W")`) must round-trip as a real unit
@@ -126,13 +117,13 @@ class TestAstToExpr:
         round-tripped model's solved values whenever it's combined with an
         operand of different unit scale (see test_units_only_constant_in_constraint)."""
         node = UnitsNode(units("W").hmap.units)
-        assert _expr(node) == "units('W')"
+        assert ast_to_expr(node, str) == "units('W')"
 
     def test_div_by_units_node_preserves_literal(self):
         """x / (1*units.W) must keep the units() literal, not simplify it
         away — the division may carry a real unit-conversion factor."""
         node = ExprNode("div", (VarNode("x"), UnitsNode(units("W").hmap.units)))
-        assert _expr(node) == "x/units('W')"
+        assert ast_to_expr(node, str) == "x/units('W')"
 
 
 # ---------------------------------------------------------------------------
@@ -256,7 +247,7 @@ class TestRoundTrip:
         "Each share comes back with its term, normalized; printing is then a fixed point"
         m1 = load_toml(TOML_EXAMPLES / "pressure_vessel.toml")
         toml_str = to_toml(m1)
-        assert "guess({m: 1, 6.2832*rho_c*r**2*t: 0}) >= " in toml_str
+        assert "guess({m: 1, 6.2832*r**2*rho_c*t: 0}) >= " in toml_str
         assert to_toml(load_toml(toml_str)) == toml_str
         x, y, z = Variable("x"), Variable("y"), Variable("z")
         m = Model(1 / (x * y), [guess({x: 1, 2 * y: 3}) >= z + 1, x <= 2, y <= 2])
@@ -289,7 +280,7 @@ class TestRoundTrip:
         x = Variable("x", "m")
         c = Variable("c", "m", value=1.23456789)
         m2 = load_toml(to_toml(Model(x, [x >= c])))
-        assert {k.ref: v for k, v in fixed_values(m2).items()} == {"c|m": 1.23456789}
+        assert {k.ref: v for k, v in fixed_values(m2).items()} == {"c": 1.23456789}
 
     @pytest.mark.xfail(
         reason="load_toml builds models without setup(), so a declared variable no"

@@ -73,6 +73,10 @@ so they never collide with names such as `N`, `W` or `m`. `[-]` means dimensionl
 no brackets, except on a `uses` line: there no brackets means a given submodel, so a
 dimensionless use is written `uses eta [-]`.
 
+In an expression, units attach to the number, list of numbers or parenthesized numeric expression
+just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is `0.5 [m]` or
+`(1/2) [m]`. A bracket written straight after a name, `T[1]`, is an index.
+
 | form | what it is |
 |---|---|
 | `r [m] "radius"` | a variable this model owns, free |
@@ -87,19 +91,23 @@ dimensionless use is written `uses eta [-]`.
 | `tank = Tank(V = V, p = p)` | a submodel: a scope built from a model |
 | `points[3] = Point(Q = [2, 5, 8] [L/s])` | an array of submodels, with a value for each |
 | `mass: m >= ...` | a labeled constraint |
-| `power: P >= Q*dp/eta, tight` | a constraint that should be active at the solution |
+| `tight power: P >= Q*dp/eta` | a constraint that should be active at the solution |
 | `range Re 1e4 to 1e6` | where the model is valid, checked after the solve |
-| `geometry:` and indented labeled constraints | a group of constraints |
+| `geometry:` and indented constraints | a group of constraints, labeled or not |
 | `tank.SF = 2` | a value set on a variable inside a submodel |
 
 ### Names and paths
 
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
+- **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
+  `problem`, `extends`, `uses`, `param`, `override`, `tight`, `range`, `minimize` and
+  `maximize`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
-- **A ref is a path from the problem's root.** Units and vector length are attributes, not part of
-  the ref, so a ref survives a change to either.
+- **A ref is a path from the problem's root.** Units are an attribute, not part of the ref, so a
+  ref survives a change of units. A vector's length is part of its elements' refs: element 2 of 3
+  and element 2 of 4 are different points.
 - **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
   array's elements.
 - **Setting a value on a path that doesn't exist is an error.** Setting never creates anything.
@@ -168,9 +176,11 @@ and everything below takes it as a use.
 - **Functions don't appear in constraints.** Constraints may use `sum`, slicing, `^` with a
   constant exponent, and `guess`.
 
-Every constraint has a name: its label, or `group.label` for a member of a group. An unlabeled
-constraint is an error. A constraint's ref is its scope's path plus its name, and sensitivities
-and checks are reported by that ref.
+Every constraint has a name: its label, or `group.label` for a member of a group. A label is a
+name, like a variable's, so prose belongs in a description. A member of a group may go
+unlabeled, and is then named by its position among the group's unlabeled members,
+`geometry[0]`; outside a group, an unlabeled constraint is an error. A constraint's ref is its
+scope's path plus its name, and sensitivities and checks are reported by that ref.
 
 ## Computed values
 
@@ -191,9 +201,9 @@ x = linspace(0, L, N)
 dT = T_hot - T_cold
 ```
 
-- A computed value is re-evaluated at every solve and every sweep point, so sweeping `T_hot`
-  changes `dT`. It must be positive: one that isn't, at any point, is an error that names its line
-  and the values of its inputs.
+- A computed value is re-evaluated at every solve, so changing `T_hot` changes `dT`, including
+  at each point of a sweep. It must be positive: one that isn't, at any point, is an error that
+  names its line and the values of its inputs.
 - **Sensitivities chain through it exactly.** An input's sensitivity is its own plus, for each
   computed value `f` it feeds, the sensitivity of `f` times `∂log f/∂log x`. That log-derivative
   is computed by the complex step, `Im f(x(1 + ih)) / (h·Re f)` with `h = 1e-30`, which is exact
@@ -237,10 +247,10 @@ problem AirStore
   m_air = 10 [kg]
   tank.SF = 2
   Tank = CylindricalTank
-  sweep p = [1, 2, 4] [MPa]
 ```
 
-A problem is a root model plus an objective, values, param choices and sweeps.
+A problem is a root model plus an objective, values and param choices. It states what to solve,
+not how: sweeping a value is done on the compiled model, as for any gpkit model.
 
 - **The objective** is a posynomial to minimize or a monomial to maximize. It belongs to the
   problem, not to a model.
@@ -256,8 +266,8 @@ A problem is a root model plus an objective, values, param choices and sweeps.
 Checks report on the solution and never change what the solver gets. Their results appear in the
 solution by constraint ref.
 
-- **`tight`** warns if the constraint isn't active at the solution. A `tight` equality checks
-  nothing and is an error.
+- **`tight`**, written before a constraint's label (`tight power: ...`), warns if the constraint
+  isn't active at the solution. A `tight` equality checks nothing and is an error.
 - **`range`** warns, by path, if a variable is outside its stated range at the solution, such as
   a fitted model used beyond the data it was fitted to.
 
@@ -265,10 +275,10 @@ solution by constraint ref.
 
 Building a model is an error, with a message that names the file, line and path, when:
 
-- a name is claimed twice in one scope;
-- units are missing their brackets, or don't balance;
+- a name is claimed twice in one scope, or is a reserved word;
+- units are missing their brackets, don't follow a number, or don't balance;
 - a signomial constraint has no guess, or is an equality;
-- a constraint has no label;
+- a constraint outside a group has no label;
 - a child reuses a parent's name without `override`, or `override` matches nothing;
 - a use is left unbound;
 - a value is set on a path that doesn't exist, or on a computed value or named expression;

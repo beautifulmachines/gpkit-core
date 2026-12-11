@@ -1,0 +1,215 @@
+"GPM files to solvable Models: paths, values from above, and build errors."
+
+import textwrap
+
+import pytest
+
+from gpkit.gpm import GPMError, load
+from gpkit.tests.test_gpm_parse import FIRST_LOOK
+
+MATERIALS = """\
+model Aluminum "6061-T6 aluminum."
+  sigma = 240 [MPa] "yield strength"
+  rho = 2700 [kg/m^3] "density"
+"""
+
+
+def build(tmp_path, text, **files):
+    "The Model text describes, with files it may import written beside it."
+    for name, body in {"main": text, **files}.items():
+        (tmp_path / f"{name}.gpm").write_text(textwrap.dedent(body))
+    return load(tmp_path / "main.gpm")
+
+
+def cost(model):
+    return model.solve(verbosity=0).cost.magnitude
+
+
+@pytest.fixture(name="store")
+def fixture_store(tmp_path):
+    "The spec's first example."
+    return build(tmp_path, FIRST_LOOK, materials=MATERIALS)
+
+
+class TestFirstLook:
+    def test_it_solves(self, store):
+        "V = m_air/rho, a sphere holds V, and its wall carries p at SF."
+        assert cost(store) == pytest.approx(31.07, rel=1e-3)
+
+    def test_refs_are_paths(self, store):
+        ir = store.to_ir()
+        assert {"m", "m_air", "tank.r", "tank.SF", "tank.wall.rho"} <= set(
+            ir["variables"]
+        )
+        assert set(ir["constraints"]) == {
+            "mass",
+            "tank.volume",
+            "tank.stress",
+            "tank.mass",
+        }
+
+    def test_the_tree_keeps_each_model_and_its_description(self, store):
+        tree = store.to_ir()["model_tree"]
+        (tank,) = tree["children"]
+        assert (tree["class"], tank["class"], tank["children"][0]["class"]) == (
+            "AirStore",
+            "SphericalTank",
+            "Aluminum",
+        )
+        report = store.report(fmt="dict")
+        assert report["children"][0]["description"] == (
+            "A thin-walled spherical pressure vessel."
+        )
+
+    def test_a_literal_is_a_constant_with_a_sensitivity(self, store):
+        sol = store.solve(verbosity=0)
+        assert sol.sens.variables["tank.SF"] == pytest.approx(0.678, rel=1e-3)
+        assert sol.sens.variables["p"] == pytest.approx(0, abs=1e-6)
+
+
+class TestValues:
+    def test_a_problem_sets_a_value_inside_a_submodel(self, tmp_path):
+        text = FIRST_LOOK + "  tank.SF = 3\n"
+        doubled = build(tmp_path, text, materials=MATERIALS)
+        assert cost(doubled) == pytest.approx(10 + 2 * 21.07, rel=1e-3)
+
+    def test_an_argument_sets_an_owned_variable(self, tmp_path):
+        text = FIRST_LOOK.replace("Tank(V = V, p = p)", "Tank(V = V, p = p, SF = 3)")
+        assert cost(build(tmp_path, text, materials=MATERIALS)) == pytest.approx(
+            10 + 2 * 21.07, rel=1e-3
+        )
+
+    def test_a_problem_chooses_a_model_param(self, tmp_path):
+        "A tank whose mass is 1 kg per cubic metre held: 10 kg of air needs 0.416."
+        light = """\
+            model LightTank
+              uses V [m^3]
+              uses p [Pa]
+              m [kg]
+              mass: m >= 1 [kg/m^3]*V
+            """
+        text = FIRST_LOOK + "  Tank = LightTank\n" + textwrap.dedent(light)
+        model = build(tmp_path, text, materials=MATERIALS)
+        assert cost(model) == pytest.approx(10.416, rel=1e-3)
+        assert model.to_ir()["model_tree"]["children"][0]["class"] == "LightTank"
+
+
+class TestDeclarations:
+    def test_declarations_are_order_independent(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model M
+              floor: x >= k*y
+              k = 2
+              y = 3 [m]
+              x [m]
+            problem M
+              minimize x
+            """,
+        )
+        assert cost(model) == pytest.approx(6, rel=1e-4)
+
+    def test_a_vector_sized_by_a_param(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model Legs
+              param N = 3
+              d(N) [m]
+              total [m]
+              each: d >= 2 [m]
+              sum: total >= sum(d)
+            problem Legs
+              minimize total
+            """,
+        )
+        assert cost(model) == pytest.approx(6, rel=1e-4)
+
+    def test_groups_key_members_by_label_or_position(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model M
+              x [m]
+              bounds:
+                x >= 1 [m]
+                tight floor: x >= 2 [m]
+            problem M
+              minimize x
+            """,
+        )
+        assert set(model.to_ir()["constraints"]) == {"bounds[0]", "bounds.floor"}
+        assert cost(model) == pytest.approx(2)
+
+    def test_a_const_from_an_import(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            import "consts.gpm" as c
+            model Drop
+              h [m]
+              t = 2 [s]
+              fall: h >= c.g*t^2
+            problem Drop
+              minimize h
+            """,
+            consts='const g = 9.81 [m/s^2] "gravity"\n',
+        )
+        assert cost(model) == pytest.approx(4 * 9.81)
+
+    def test_a_consts_path_is_its_name_so_no_other_may_claim_it(self, tmp_path):
+        drop = """\
+            import "a.gpm" as a
+            import "b.gpm" as b
+            model Drop
+              h [m]
+              t = 2 [s]
+              fall: h >= a.g*t^2
+              {line}
+            problem Drop
+              minimize h
+            """
+        g = 'const g = 9.81 [m/s^2] "gravity"\n'
+        with pytest.raises(GPMError, match="g is both a const and a root variable"):
+            build(tmp_path, drop.format(line="g [m/s^2]"), a=g, b=g)
+        with pytest.raises(GPMError, match="const g is defined in two files"):
+            build(tmp_path, drop.format(line="rise: h >= b.g*t^2"), a=g, b=g)
+
+
+class TestErrors:
+    @pytest.mark.parametrize(
+        ("body", "match", "line"),
+        [
+            ("x [m]\n  x [m]", "x is declared twice", 3),
+            ("c: x >= y", "y isn't defined", 3),
+            ("a = b\n  b = a\n  c: x >= a", r"a depends on itself: a -> b -> a", 3),
+            ("d = 3 [m] - 1 [m]\n  c: x >= d", "subtraction in a computed value", 3),
+            ("p[3] = M()", "an array of submodels isn't supported yet", 3),
+            ("range x 1 to 2", "range isn't supported yet", 3),
+        ],
+    )
+    def test_build_errors_name_their_line(self, tmp_path, body, match, line):
+        text = f"model M\n  x [m]\n  {body}\nproblem M\n  minimize x\n"
+        with pytest.raises(GPMError, match=match) as err:
+            build(tmp_path, text)
+        assert err.value.line == line
+
+    def test_extends_is_refused_until_it_is_built(self, tmp_path):
+        text = "model A\n  x [m]\nmodel B extends A\n  y [m]\nproblem B\n  minimize y\n"
+        with pytest.raises(GPMError, match="extends isn't supported yet"):
+            build(tmp_path, text)
+
+    def test_a_child_use_must_be_bound(self, tmp_path):
+        with pytest.raises(GPMError, match=r"uses V is never bound \(in tank\)"):
+            build(tmp_path, FIRST_LOOK.replace("Tank(V = V, p = p)", "Tank(p = p)"),
+                  materials=MATERIALS)  # fmt: skip
+
+    def test_an_argument_names_something_declared(self, tmp_path):
+        with pytest.raises(GPMError, match="SphericalTank has no q to set"):
+            build(tmp_path, FIRST_LOOK.replace("p = p)", "p = p, q = 1)"),
+                  materials=MATERIALS)  # fmt: skip
+
+    def test_an_expression_cant_be_set(self, tmp_path):
+        with pytest.raises(GPMError, match="rho is an expression: set its inputs"):
+            build(tmp_path, FIRST_LOOK + "  rho = 2 [kg/m^3]\n", materials=MATERIALS)

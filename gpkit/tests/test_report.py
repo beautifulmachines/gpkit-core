@@ -189,7 +189,7 @@ class TestReportDataclasses:
         """CGroup holds raw constraint objects, not pre-rendered strings."""
         x = Variable("x_cg_test_raw")
         c = x >= 1
-        cg = CGroup(label="Drag", constraints=[c], keys=[ConstraintKey(index=0)])
+        cg = CGroup(label="Drag", constraints=[c], keys=[ConstraintKey(name=0)])
         assert cg.label == "Drag"
         assert len(cg.constraints) == 1
         assert not isinstance(cg.constraints[0], str)
@@ -236,7 +236,7 @@ class TestReportDataclasses:
         )
         x_test = Variable("x_to_dict_test")
         cg = CGroup(
-            label="Aero", constraints=[x_test >= 1], keys=[ConstraintKey(index=0)]
+            label="Aero", constraints=[x_test >= 1], keys=[ConstraintKey(name=0)]
         )
         rs = ModelView(
             title="Fuselage",
@@ -260,7 +260,7 @@ class TestReportDataclasses:
     def test_to_dict_non_constraint_object_in_cgroup(self):
         """to_dict() shows an object render() does not know as its str()."""
         cg = CGroup(
-            label="Raw", constraints=[("x", ">=", "1")], keys=[ConstraintKey(index=0)]
+            label="Raw", constraints=[("x", ">=", "1")], keys=[ConstraintKey(name=0)]
         )
         rs = ModelView(
             title="T",

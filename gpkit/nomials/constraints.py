@@ -9,6 +9,7 @@ from ..ast_nodes import ast_to_ir, written_ast
 from ..display.render import Rendered
 from ..display.spelling import ReprMixin
 from ..util.globals import NamedVariables
+from ..util.lineage import lineage_ir
 
 
 class SingleEquationConstraint(Rendered, ReprMixin):
@@ -64,7 +65,7 @@ class ArrayConstraint(SingleEquationConstraint, list):
         ir = {"type": "ArrayConstraint", "oper": self.oper}
         ir["shape"] = list(self.constraints.shape)
         if self.lineage:
-            ir["lineage"] = [[name, num] for name, num in self.lineage]
+            ir["lineage"] = lineage_ir(self.lineage)
         for name, side in (("left", self.left), ("right", self.right)):
             ast = written_ast(side)
             ir[name] = {} if ast is None else {"ast": ast_to_ir(ast)}

@@ -5,8 +5,9 @@ from typing import Any
 
 import numpy as np
 
+from .exceptions import DuplicatePath
 from .units import qty, to_magnitude
-from .util.lineage import lineagestr, segments
+from .util.lineage import lineage_ir, lineagestr, segments
 from .util.small_classes import Count
 
 
@@ -157,14 +158,12 @@ class VarKey:
         return lineagestr(self.lineage, modelnums)
 
     def _compute_ref(self):
-        "Canonical identity string: [lineage.]name[idx][#shape][|units]"
+        "Canonical identity: [lineage.]name[idx][#shape]. Units are an attribute."
         ref = ".".join([*segments(self.lineage), self.name])
         if self.idx:
             ref += f"[{','.join(map(str, self.idx))}]"
         if self.shape:
             ref += f"#{','.join(map(str, self.shape))}"
-        if self.units is not None:
-            ref += f"|{self.units.units:~}"  # canonical format for identity
         return ref
 
     def __hash__(self):
@@ -174,7 +173,7 @@ class VarKey:
         "Serialize this VarKey to an IR dict."
         ir = {"name": self.name}
         if self.lineage:
-            ir["lineage"] = [list(pair) for pair in self.lineage]
+            ir["lineage"] = lineage_ir(self.lineage)
         # As declared, not canonicalized: this is what to_toml() writes back out,
         # and a spelling pint accepted on the way in it can read on the way back.
         if self.unitrepr and self.unitrepr != "-":
@@ -192,13 +191,18 @@ class VarKey:
     @property
     def models(self):
         "Returns a tuple of just the names of models in self.lineage"
-        if not self.lineage:
-            return ()
-        return next(zip(*self.lineage))
+        return tuple(segments(self.lineage, modelnums=False))
 
     def __eq__(self, other):
         if isinstance(other, str):
             return self.ref == other
         if not isinstance(other, VarKey):
             return NotImplemented
-        return self.ref == other.ref
+        if self.ref != other.ref:
+            return False
+        if self.units != other.units:
+            raise DuplicatePath(
+                f"{self.ref} is declared twice, in [{self.unitrepr}] and "
+                f"[{other.unitrepr}]; each path must name only one variable"
+            )
+        return True

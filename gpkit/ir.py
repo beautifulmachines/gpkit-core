@@ -9,7 +9,7 @@ from .units import Quantity, ureg
 # Bump the major when a field is removed, re-keyed, or changes meaning; bump the
 # minor when one is added, or starts appearing where it did not before. Readers
 # check the major alone, so a minor bump never breaks one.
-IR_VERSION = "3.3"
+IR_VERSION = "4.0"
 
 
 def check_ir_version(doc):
@@ -67,29 +67,6 @@ def shown_whole(constraint) -> bool:
     return all("ast" in constraint[side] for side in ("left", "right"))
 
 
-def _by_quantity(refs) -> dict:
-    """Index refs by what identifies the quantity, dropping the units.
-
-    A variable is a physical quantity; the unit it was declared in is a
-    presentation choice, so feet and metres name the same variable.  Units are
-    the ref's last "|"-delimited field (see VarKey._compute_ref), which is all
-    this needs -- so it reads refs alone and works for a section of values or of
-    bare sensitivities alike.
-
-    A name declared twice in one document with different units would collide, so
-    those keep their units and stay distinct.
-    """
-    stripped = {}
-    for ref in refs:
-        head, sep, _units = ref.rpartition("|")
-        stripped.setdefault(head if sep else ref, []).append(ref)
-    index = {}
-    for key, matching in stripped.items():
-        for ref in matching:
-            index[key if len(matching) == 1 else ref] = ref
-    return index
-
-
 def _compare_values(baseline: dict, scenario: dict) -> tuple[float | None, bool]:
     """Ratio between two values, converting units, or None where undefined.
 
@@ -116,34 +93,27 @@ def _diff_section(baseline: dict, scenario: dict, relative: bool) -> dict:
     is convex in log space.  Sensitivities are already log derivatives, so they
     compare additively, and need no unit conversion at all.
     """
-    b_index, s_index = _by_quantity(baseline), _by_quantity(scenario)  # keys only
-    matched, dimension_changed, redeclared, from_zero = {}, {}, {}, []
-    for key, b_ref in b_index.items():
-        if key not in s_index:
+    matched, dimension_changed, from_zero = {}, {}, []
+    for ref, old in baseline.items():
+        if ref not in scenario:
             continue
-        s_ref = s_index[key]
+        new = scenario[ref]
         if relative:
-            rel, dim_changed = _compare_values(baseline[b_ref], scenario[s_ref])
+            rel, dim_changed = _compare_values(old, new)
             if dim_changed:
-                dimension_changed[b_ref] = [
-                    baseline[b_ref].get("units", ""),
-                    scenario[s_ref].get("units", ""),
-                ]
+                dimension_changed[ref] = [old.get("units", ""), new.get("units", "")]
             elif rel is None:  # grew away from zero: the ratio is unbounded
-                from_zero.append(b_ref)
+                from_zero.append(ref)
             else:
-                matched[b_ref] = float(rel)
+                matched[ref] = float(rel)
         else:
-            matched[b_ref] = float(scenario[s_ref] - baseline[b_ref])
-        if s_ref != b_ref and b_ref not in dimension_changed:
-            redeclared[b_ref] = s_ref
+            matched[ref] = float(new - old)
     section = {
         "matched": matched,
-        "only_in_baseline": [r for k, r in b_index.items() if k not in s_index],
-        "only_in_scenario": [r for k, r in s_index.items() if k not in b_index],
+        "only_in_baseline": [r for r in baseline if r not in scenario],
+        "only_in_scenario": [r for r in scenario if r not in baseline],
         "dimension_changed": dimension_changed,
         "from_zero": from_zero,
-        "units_redeclared": redeclared,
     }
     return {k: v for k, v in section.items() if v}
 
