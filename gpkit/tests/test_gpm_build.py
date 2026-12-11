@@ -240,6 +240,74 @@ class TestComputedValues:
             build(tmp_path, HEATER + "  dT = 5 [K]\n")
 
 
+LAYERS = """\
+model Rod
+  param N = 2
+  x(N) [m]
+  each: x >= 1 [m]
+model A
+  x [m]
+  lo: x >= 1 [m]
+model B
+  x [m]
+  lo: x >= 2 [m]
+model Store
+  param M = A
+  part = M()
+  rod = Rod()
+model Top
+  store = Store()
+  total [m]
+  sum: total >= store.part.x + sum(store.rod.x)
+problem Top
+  minimize total
+"""
+
+
+class TestPaths:
+    "A path reads only what a scope declares; a param is set by path from above"
+
+    def test_a_given_submodel_must_have_each_path_read_through_it(self, tmp_path):
+        text = """\
+            model Pipe
+              D = 0.1 [m]
+            model Flow
+              uses pipe
+              v [m/s]
+              speed: v >= 1 [m^3/s]/pipe.Dia^2
+            model Plant
+              pipe = Pipe()
+              flow = Flow(pipe = pipe)
+            problem Plant
+              minimize flow.v
+            """
+        with pytest.raises(GPMError, match=r"pipe has no Dia \(in flow\)"):
+            build(tmp_path, text)
+
+    def test_a_path_never_falls_through_to_the_files_names(self, tmp_path):
+        with pytest.raises(GPMError, match="store has no Rod"):
+            build(tmp_path, LAYERS.replace("store.part.x +", "store.Rod.x +"))
+
+    def test_the_default_choices(self, tmp_path):
+        assert cost(build(tmp_path, LAYERS)) == pytest.approx(3)
+
+    def test_a_model_param_chosen_two_levels_down(self, tmp_path):
+        assert cost(build(tmp_path, LAYERS + "  store.M = B\n")) == pytest.approx(4)
+
+    def test_an_integer_param_resizes_a_vector(self, tmp_path):
+        text = LAYERS + "  store.rod.N = 4\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(5)
+
+    def test_the_outermost_setter_wins(self, tmp_path):
+        text = LAYERS.replace("  total [m]", "  store.rod.N = 3\n  total [m]")
+        assert cost(build(tmp_path, text)) == pytest.approx(4)
+        assert cost(build(tmp_path, text + "  store.rod.N = 5\n")) == pytest.approx(6)
+
+    def test_setting_a_path_that_doesnt_exist(self, tmp_path):
+        with pytest.raises(GPMError, match="store has no Q"):
+            build(tmp_path, LAYERS + "  store.Q = 3\n")
+
+
 def warned(sol, category):
     "The refs of the constraints a solution warns about, in one category."
     return [w["subject"].ref for w in sol.meta["warnings"].get(category, ())]

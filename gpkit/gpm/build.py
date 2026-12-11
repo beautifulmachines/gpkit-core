@@ -112,6 +112,15 @@ class _Module:
         return value
 
 
+def _names(node):
+    "A path's parts, as written: (tank, SF) for tank.SF, (x, 2) for x[2]."
+    if isinstance(node, ast.Name):
+        return (node.id,)
+    if isinstance(node, ast.Attribute):
+        return (*_names(node.value), node.attr)
+    return (*_names(node.value), ast.unparse(node.slice))
+
+
 def _literal(node):
     "(magnitude, units) of a number or a quantity, as written."
     if isinstance(node, Quantity):
@@ -122,15 +131,19 @@ def _literal(node):
 class _Scope:
     "A placed submodel while it is built: its path and lazily resolved names."
 
-    def __init__(self, definition, path, args, values, line):
+    def __init__(self, definition, path, args, shared, line):
+        """shared is (values, chosen), one of each for the whole problem: values set
+        from above, by key, and each Set line by the full path it targets."""
         self.definition, self.path, self.args = definition, path, args
-        self.module, self.values = definition.module, values
+        self.module, self.shared = definition.module, shared
+        self.values, self.chosen = shared
         self.statements, self.children, self.resolved, self.own = {}, {}, {}, []
         self.resolving, self.computed_inputs = [], []
         if definition.model.extends:
             raise self.error(f"extends {_LATER}", definition.model.line)
         for s in definition.model.body:
-            if isinstance(s, Set):
+            if isinstance(s, Set):  # the outermost setter wins: it is created first
+                self.chosen.setdefault((*path, *_names(s.target)), (self, s))
                 continue
             if s.name in self.statements:
                 raise self.error(f"{s.name} is declared twice", s.line)
@@ -142,6 +155,12 @@ class _Scope:
     def error(self, message, line):
         where = f" (in {'.'.join(self.path)})" if self.path else ""
         return GPMError(message + where, str(self.module.path), line)
+
+    def part(self, name):
+        "A name declared in this scope, read through a path: pipe.D."
+        if name not in self.statements:
+            raise ValueError(f"{'.'.join(self.path)} has no {name}")
+        return self[name]
 
     def __getitem__(self, name):
         "What name means here, resolving it the first time it is read."
@@ -165,6 +184,10 @@ class _Scope:
         if isinstance(s, Constraint | Group):
             raise self.error(f"{s.name} is a constraint, not a value", s.line)
         if isinstance(s, Param):
+            setter = self.chosen.get((*self.path, s.name))
+            if setter is not None:  # chosen by path from above
+                scope, chosen = setter
+                return scope.eval(chosen.expr, chosen.line)
             if s.name in self.args:
                 return self.args[s.name]
             return self.eval(s.default, s.line)
@@ -238,6 +261,15 @@ class _Scope:
             self.set(v, self.args[s.name], s.line)
         return v
 
+    def apply(self, s):
+        "A Set line's value, on a variable; a param it names was chosen as it resolved."
+        if isinstance(s.target, ast.Attribute):
+            owner = self.eval(s.target.value, s.line)
+            statements = owner.statements if isinstance(owner, _Scope) else {}
+            if isinstance(statements.get(s.target.attr), Param):
+                return
+        self.set(self.eval(s.target, s.line), self.eval(s.expr, s.line), s.line)
+
     def set(self, target, value, line):
         "A value set from above on one of the problem's variables."
         if not hasattr(target, "key"):
@@ -257,7 +289,7 @@ class _Scope:
                 "arguments to a submodel are named: Model(x = ...)", s.line
             )
         args = {kw.arg: self.eval(kw.value, s.line) for kw in s.expr.keywords}
-        child = _Scope(definition, (*self.path, s.name), args, self.values, s.line)
+        child = _Scope(definition, (*self.path, s.name), args, self.shared, s.line)
         self.children[s.name] = child
         return child
 
@@ -283,7 +315,7 @@ class _Scope:
                 }
         for s in self.definition.model.body:
             if isinstance(s, Set):
-                self.set(self.eval(s.target, s.line), self.eval(s.expr, s.line), s.line)
+                self.apply(s)
         for child in self.children.values():
             child.finish()
 
@@ -326,7 +358,10 @@ def _problem(module, pdef):
         }
     except (DimensionalityError, TypeError, ValueError) as e:
         raise GPMError(str(e), str(module.path), pdef.line) from None
-    root = _Scope(root_def, (), args, {}, pdef.line)
+    root = _Scope(root_def, (), args, ({}, {}), pdef.line)
+    for s in pdef.body:
+        if isinstance(s, Set):  # the problem is outermost of all
+            root.chosen[_names(s.target)] = (root, s)
     objectives = [s for s in pdef.body if isinstance(s, Objective)]
     for s in pdef.body:
         if not isinstance(s, Assign | Objective | Set):
@@ -340,7 +375,7 @@ def _problem(module, pdef):
             raise root.error(f"{key.name} is both a const and a root variable", line)
     for s in pdef.body:
         if isinstance(s, Set):
-            root.set(root.eval(s.target, s.line), root.eval(s.expr, s.line), s.line)
+            root.apply(s)
     root.check_inputs()
     (objective,) = objectives
     cost = root.eval(objective.expr, objective.line)
@@ -371,7 +406,9 @@ class _Eval(ast.NodeVisitor):
 
     def visit_Attribute(self, node):
         base = self.visit(node.value)
-        if not isinstance(base, _Scope | _Module):
+        if isinstance(base, _Scope):
+            return base.part(node.attr)
+        if not isinstance(base, _Module):
             raise TypeError(f"{ast.unparse(node.value)} has no parts")
         return base[node.attr]
 
