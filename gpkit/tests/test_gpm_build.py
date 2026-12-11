@@ -527,6 +527,44 @@ class TestExtends:
             build(tmp_path, text + "problem A\n  minimize x\n")
 
 
+class TestReached:
+    "A free variable must reach a constraint; a value nothing uses is fine"
+
+    def test_a_free_variable_that_reaches_nothing(self, tmp_path):
+        text = (
+            "model M\n  x [m]\n  T_hto [K]\n  c: x >= 1 [m]\nproblem M\n  minimize x\n"
+        )
+        with pytest.raises(GPMError, match="T_hto is free but reaches no constraint"):
+            build(tmp_path, text)
+
+    @pytest.mark.parametrize(
+        ("line", "given"),
+        [
+            ("E = 200 [GPa]", ""),  # data, as in a material library
+            ("computed area = x*x", ""),  # shown in the solution
+            ("y [m]", "  y = 1 [m]\n"),  # a free variable given a value from above
+        ],
+    )
+    def test_values_nothing_uses(self, tmp_path, line, given):
+        text = f"model M\n  x = 2 [m]\n  {line}\n  z [m]\n  c: z >= x\nproblem M\n"
+        assert cost(build(tmp_path, text + given + "  minimize z\n")) == pytest.approx(
+            2
+        )
+
+    def test_a_library_model_with_properties_its_user_doesnt_read(self, tmp_path):
+        main = """\
+            import "mat.gpm" as mat
+            model Rod
+              wall = mat.Steel()
+              m [kg]
+              mass: m >= 1 [m^3]*wall.rho
+            problem Rod
+              minimize m
+            """
+        library = "model Steel\n  rho = 8000 [kg/m^3]\n  E = 200 [GPa]\n"
+        assert cost(build(tmp_path, main, mat=library)) == pytest.approx(8000)
+
+
 def warned(sol, category):
     "The refs of the constraints a solution warns about, in one category."
     return [w["subject"].ref for w in sol.meta["warnings"].get(category, ())]

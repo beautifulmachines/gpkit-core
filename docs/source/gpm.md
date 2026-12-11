@@ -307,7 +307,8 @@ Building a model is an error, with a message that names the file, line and path,
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;
 - a given submodel or a chosen model lacks a path its reader names;
 - a constraint marked `tight` or `loose` is an equality, or is marked both;
-- a declared variable reaches no constraint and not the objective. A variable reaches a
-  constraint by appearing in it, or in a named expression, computed value or argument that does.
+- a free variable reaches no constraint and not the objective, so it would have no value. A
+  variable reaches a constraint by appearing in it, or in a named expression or argument that
+  does. A value nothing uses, such as a material property a model doesn't need, is fine.
 
 A computed value that isn't positive is an error when it is evaluated, at solve time.

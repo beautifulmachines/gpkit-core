@@ -307,7 +307,8 @@ class _Scope:
         self.definition, self.path, self.args = definition, path, args
         self.module, self.shared = definition.module, shared
         self.values, self.chosen = shared
-        self.statements, self.children, self.resolved, self.own = {}, {}, {}, []
+        self.statements, self.children, self.resolved = {}, {}, {}
+        self.own = {}  # each key this scope owns, and the line declaring it
         self.resolving, self.computed_inputs, self.sets = [], [], []
         lines, files = definition.body()
         self.files = dict(files)  # each line's file, by id
@@ -422,6 +423,19 @@ class _Scope:
         units = f"{probe.units:~}" if hasattr(probe, "units") else None
         return self.variable(s, units, np.shape(probe) or None, formula)
 
+    def check_reached(self, used):
+        "Every free variable here and below is in a constraint or the objective."
+        for key, s in self.own.items():
+            free = key.value is None and not {key, key.veckey} & self.values.keys()
+            if free and key not in used:
+                raise self.error(
+                    f"{s.name} is free but reaches no constraint,"
+                    " so it would have no value",
+                    s,
+                )
+        for child in self.children.values():
+            child.check_reached(used)
+
     def check_inputs(self):
         "Every computed value's inputs are fixed, here and below, once all are set."
         for s, inputs in self.computed_inputs:
@@ -439,10 +453,10 @@ class _Scope:
         kw = {"lineage": self.path, "value": value}
         if shape is None:
             v = Variable(s.name, units, s.description, **kw)
-            self.own.append(v.key)
+            self.own[v.key] = s
         else:
             v = ArrayVariable(shape, s.name, units, s.description, **kw)
-            self.own.extend(e.key for e in np.ravel(v))
+            self.own.update((e.key, s) for e in np.ravel(v))
         if s.name in self.args:
             self.set(v, self.args[s.name], s)
         return v
@@ -597,6 +611,7 @@ def _problem(module, pdef):
     (objective,) = objectives
     cost = root.eval(objective.expr, objective)
     model = root.node(cost=cost if objective.sense == "minimize" else 1 / cost)
+    root.check_reached(model.problem_varkeys())
     model.substitutions.update(root.values)
     return model
 
