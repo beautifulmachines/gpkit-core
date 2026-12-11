@@ -1,20 +1,20 @@
 """Assorted helper methods"""
 
 
-def veclinkedfn(linkedfn, i):
-    """Generate an indexed linking function.
+def computed_element(fn, i):
+    """The function computing element i of the vector fn computes.
 
-    `original_fn` exposes the unindexed function, so a caller holding every
+    `original_fn` exposes the whole vector's function, so a caller holding every
     element can evaluate it once for the whole vector instead of once per index
-    (see evaluate_linked).
+    (see evaluate_computed).
     """
 
-    def newlinkedfn(c):
-        "Linked function that pulls out a particular index"
-        return linkedfn(c)[i]
+    def element(c):
+        "Element i of fn's vector"
+        return fn(c)[i]
 
-    newlinkedfn.original_fn = linkedfn
-    return newlinkedfn
+    element.original_fn = fn
+    return element
 
 
 def appendsolwarning(

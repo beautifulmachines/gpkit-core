@@ -25,7 +25,7 @@ from .exceptions import (
 from .ir import IR_VERSION
 from .model_view import model_view
 from .nomials import Monomial, Variable
-from .nomials.substitution import is_linked
+from .nomials.substitution import is_computed
 from .programs.gp import GeometricProgram
 from .programs.prog_factories import progify, solvify
 from .programs.sgp import SequentialGeometricProgram, local_gp
@@ -55,8 +55,8 @@ class Model(CostedConstraintSet):
         Defaults to an empty list.
 
     substitutions : dict (optional)
-        This dictionary will be substituted into the problem before solving,
-        and also allows the declaration of sweeps and linked sweeps.
+        This dictionary will be substituted into the problem before solving.
+        A value may be a function computing it from the other fixed values.
 
     Attributes with side effects
     ----------------------------
@@ -374,10 +374,10 @@ class Model(CostedConstraintSet):
                     **element_key.to_ir(),
                 }
 
-        # Serialize what's fixed; linked (callable-computed) vars get null
+        # Serialize what's fixed; computed values get null
         subs_ir = {}
         for vk, val in fixed.items():
-            if is_linked(val):
+            if is_computed(val):
                 subs_ir[vk.ref] = None
                 continue
             subs_ir[vk.ref] = float(val)

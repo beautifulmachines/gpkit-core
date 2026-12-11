@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 KEYWORDS = frozenset(
     ["import", "const", "model", "problem", "extends", "uses", "param", "override"]
-    + ["tight", "range", "minimize", "maximize"]
+    + ["tight", "loose", "minimize", "maximize", "computed"]
 )
 _UNITS = "_gpm_units_"  # stands in for a units bracket while ast reads the line
 _OPENS, _CLOSES = {"(", "[", "{"}, {")", "]", "}"}
@@ -83,11 +83,15 @@ class Param(Statement):
 
 @dataclass(frozen=True)
 class Assign(Statement):
-    "name = expr, or name[count] = Model(...): what it is depends on expr's inputs."
+    """name = expr, or name[count] = Model(...): what it is depends on expr's inputs.
+
+    computed: written computed name = expr, a value evaluated before each solve.
+    """
 
     name: str
     expr: ast.expr
     count: ast.expr | None = None
+    computed: bool = False
 
 
 @dataclass(frozen=True)
@@ -100,28 +104,23 @@ class Set(Statement):
 
 @dataclass(frozen=True)
 class Constraint(Statement):
-    "name: relation.  An unlabeled member of a group is named by its position."
+    """name: relation.  An unlabeled member of a group is named by its position.
+
+    check: "tight" or "loose", what it should be at the solution, or None.
+    """
 
     name: str | int
     expr: ast.Compare
-    tight: bool = False
+    check: str | None = None
 
 
 @dataclass(frozen=True)
 class Group(Statement):
-    "name: followed by an indented block of constraints."
+    "name: followed by an indented block of constraints; check marks every member."
 
     name: str
     members: tuple
-
-
-@dataclass(frozen=True)
-class Range(Statement):
-    "range path low to high: where the model is valid."
-
-    target: ast.expr
-    low: ast.expr
-    high: ast.expr
+    check: str | None = None
 
 
 @dataclass(frozen=True)
@@ -335,36 +334,44 @@ class _Parser:
         """
         toks, description = self.description(ln.tokens)
         mods = set()
-        while len(toks) > 1 and toks[0].string in ("override", "tight"):
+        while len(toks) > 1 and toks[0].string in ("override", "tight", "loose"):
             if toks[1].type != tokenize.NAME:
                 break
             mods.add(toks.pop(0).string)
         common = {"line": ln.line, "description": description}
         common["override"] = "override" in mods
+        checks = mods & {"tight", "loose"}
+        if len(checks) > 1:
+            raise self.error("a constraint is tight or loose, not both", ln.line)
+        check = next(iter(checks), None)
         if _find(toks, ":") is not None or unlabeled is not None:
-            return self.constraint(toks, ln, "tight" in mods, common, unlabeled)
+            return self.constraint(toks, ln, check, common, unlabeled)
         if ln.block:
             raise self.error("an indented block follows only a group's label", ln.line)
-        if "tight" in mods:
-            raise self.error("tight is written before a constraint's label", ln.line)
+        if check:
+            raise self.error(f"{check} is written before a constraint's label", ln.line)
         if any(tok.string in ("<=", ">=", "==") for _, tok in _depth0(toks)):
             raise self.error("a constraint needs a label: write name: ...", ln.line)
         head = toks[0].string
-        if head in ("uses", "param", "range") or (
-            problem and head in ("minimize", "maximize")
-        ):
+        if head == "computed":
+            eq = _find(toks, "=")
+            if eq != 2:
+                raise self.error("computed is written computed name = value", ln.line)
+            expr = self.expr(toks[3:], ln.line)
+            return Assign(self.name(toks[1]), expr, computed=True, **common)
+        if head in ("uses", "param") or (problem and head in ("minimize", "maximize")):
             return getattr(self, f"{head}_statement")(toks, common)
         eq = _find(toks, "=")
         if eq is not None:
             return self.assignment(toks[:eq], toks[eq + 1 :], common)
         return Var(*self.declared(toks, ln.line, var=True), **common)
 
-    def constraint(self, toks, ln, tight, common, unlabeled):
+    def constraint(self, toks, ln, check, common, unlabeled):
         "label: relation, an unlabeled member of a group, or a group's label."
         colon = _find(toks, ":")
         if colon is None:
             relation = self.relation(toks, ln.line)
-            return Constraint(next(unlabeled), relation, tight=tight, **common)
+            return Constraint(next(unlabeled), relation, check=check, **common)
         name = self.label(toks[:colon], ln.line, dotted=common["override"])
         if colon < len(toks) - 1:
             if ln.block:
@@ -372,14 +379,14 @@ class _Parser:
                     "an indented block follows only a group's label", ln.line
                 )
             relation = self.relation(toks[colon + 1 :], ln.line)
-            return Constraint(name, relation, tight=tight, **common)
-        if unlabeled is not None or not ln.block or tight:
+            return Constraint(name, relation, check=check, **common)
+        if unlabeled is not None or not ln.block:
             raise self.error(
                 f"{name}: is a group, and needs indented constraints", ln.line
             )
         numbers = itertools.count()
         members = tuple(self.statement(m, unlabeled=numbers) for m in ln.block)
-        return Group(name, members, **common)
+        return Group(name, members, check=check, **common)
 
     def uses_statement(self, toks, common):
         return Use(*self.declared(toks[1:], common["line"]), **common)
@@ -389,16 +396,6 @@ class _Parser:
             raise self.error("write param name = default", common["line"])
         default = self.expr(toks[3:], common["line"])
         return Param(self.name(toks[1]), default, **common)
-
-    def range_statement(self, toks, common):
-        "range path low to high"
-        line, to, end = common["line"], _find(toks, "to"), 2
-        while end + 1 < len(toks) and toks[end].string == ".":
-            end += 2
-        if to is None or end >= to:
-            raise self.error("write range path low to high", line)
-        target, low = self.target(toks[1:end], line), self.expr(toks[end:to], line)
-        return Range(target, low, self.expr(toks[to + 1 :], line), line=line)
 
     def minimize_statement(self, toks, common):
         line = common["line"]

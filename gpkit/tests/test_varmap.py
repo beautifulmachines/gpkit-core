@@ -29,7 +29,7 @@ def fixture_y():
 
 
 class TestSubstitutions:
-    """Prescribed values: finite numbers in each key's units, or linked functions."""
+    """Prescribed values: finite numbers in each key's units, or functions computing them."""
 
     def test_a_constant_monomial_is_stored_as_its_coefficient(self):
         "3*units('day') is a Monomial, so this is the everyday spelling."
@@ -64,7 +64,7 @@ class TestSubstitutions:
         with pytest.raises(DimensionalityError, match="while fixing t$"):
             subs[t.key] = 3 * units("m")
 
-    def test_a_linked_function_over_a_vector_becomes_one_per_element(self):
+    def test_a_function_over_a_vector_becomes_one_per_element(self):
         q, a = VectorVariable(3, "q", "m"), Variable("a", "-")
         subs = Substitutions()
         subs.register_keys(VarSet([e.key for e in q] + [a.key]))
@@ -103,7 +103,7 @@ class TestSubstitutions:
         assert not isinstance(m.substitutions[x], np.ndarray)
         assert m.solve(verbosity=0).cost == pytest.approx(3)
 
-    def test_a_linked_function_must_return_a_scalar(self):
+    def test_a_computing_function_must_return_a_scalar(self):
         "Its output is stored like any other fixed value, so the same rule holds"
         a, b, y = Variable("a", value=2), Variable("b"), Variable("y")
         m = Model(y, [y >= b, y >= a])
@@ -432,6 +432,12 @@ class TestRefLookup:
         vk = VarKey("x", lineage=(("Motor", 0),))
         vs = VarSet([vk])
         assert vs.resolve(vk.ref) is vk
+
+    def test_a_vectors_ref_reads_the_vector(self):
+        x = VectorVariable(2, "x", lineage=[("Motor", 0)])
+        vm = VarMap({x[0]: 1, x[1]: 2})
+        assert list(vm[x.key.ref]) == [1, 2]
+        assert vm.varset.keys(x.key.ref) == {x[0].key, x[1].key}
 
     def test_full_ref_beats_name_ambiguity(self):
         """Full ref lookup succeeds even when short name is ambiguous."""

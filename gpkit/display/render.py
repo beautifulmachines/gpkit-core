@@ -12,6 +12,7 @@ from typing import ClassVar
 import numpy as np
 
 from ..ast_nodes import (
+    FUNCTIONS,
     ASTNode,
     ConstNode,
     ExprNode,
@@ -121,6 +122,9 @@ class Text:
     def reduction(self, op, operand):
         return f"{operand}.{op}()"
 
+    def function(self, name, operand):
+        return f"{name}({operand})"
+
     def index(self, base, spec):
         base = base.removesuffix("[:]")  # a whole vector, indexed
         return f"{base}[{spec}]"
@@ -168,6 +172,13 @@ class Latex(Text):
 
     def reduction(self, op, operand):
         return rf"\operatorname{{{op}}}\left({operand}\right)"
+
+    def function(self, name, operand):
+        if name == "sqrt":
+            return rf"\sqrt{{{operand}}}"
+        if name == "diff":
+            return self.reduction(name, operand)
+        return rf"\{name}\left({operand}\right)"
 
     def index(self, base, spec):
         if extract_subscript(base) is not None:  # one subscript, not two
@@ -344,7 +355,10 @@ class _Render:
         self.fmt, self.names, self.unit_literals = fmt, names, unit_literals
 
     def __call__(self, node):
-        if isinstance(node, ExprNode):
+        if isinstance(node, ExprNode) and node.op in FUNCTIONS:
+            (operand,) = node.children
+            text, prec = self.fmt.function(node.op, self.slot(operand, 0)[0]), ATOM
+        elif isinstance(node, ExprNode):
             text, prec = getattr(self, "_" + node.op)(*node.children)
         else:
             text, prec = self._leaf(node)
@@ -380,6 +394,11 @@ class _Render:
         if rt.startswith("-"):
             return f"{lt} - {rt[1:]}", SUM
         return f"{lt} + {rt}", SUM
+
+    def _sub(self, left, right):
+        lt, _ = self.slot(left, SUM)
+        rt, _ = self.slot(right, PRODUCT)  # a - (b + c), a - (-b)
+        return f"{lt} - {rt}", SUM
 
     def _mul(self, left, right):
         # drop factors of 1, and unit literals the caller prints itself

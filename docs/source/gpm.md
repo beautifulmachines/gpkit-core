@@ -82,7 +82,8 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 | `r [m] "radius"` | a variable this model owns, free |
 | `rho = 800 [kg/m^3]` | a variable this model owns, with a default value |
 | `x(N) [m]` | a vector variable; its length is param arithmetic |
-| `V = m_air/rho` | a named expression, or a computed value if every input is fixed (see below) |
+| `V = m_air/rho` | a named expression: a monomial or posynomial, with no variable of its own |
+| `computed dT = T_hot - T_cold` | a variable computed from fixed inputs before each solve |
 | `uses p [Pa]` | a variable this model uses and another model owns |
 | `uses q(N) [Pa]` | a vector use, given whole |
 | `uses pipe "the pipe this flow runs through"` | a given submodel |
@@ -92,7 +93,7 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 | `points[3] = Point(Q = [2, 5, 8] [L/s])` | an array of submodels, with a value for each |
 | `mass: m >= ...` | a labeled constraint |
 | `tight power: P >= Q*dp/eta` | a constraint that should be active at the solution |
-| `range Re 1e4 to 1e6` | where the model is valid, checked after the solve |
+| `loose stress: sigma <= sigma_max` | a constraint that shouldn't be active at the solution |
 | `geometry:` and indented constraints | a group of constraints, labeled or not |
 | `tank.SF = 2` | a value set on a variable inside a submodel |
 
@@ -101,8 +102,8 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
 - **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
-  `problem`, `extends`, `uses`, `param`, `override`, `tight`, `range`, `minimize` and
-  `maximize`.
+  `problem`, `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`
+  and `maximize`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
 - **A ref is a path from the problem's root.** Units are an attribute, not part of the ref, so a
@@ -126,8 +127,11 @@ Every use must be bound; a model with unbound uses runs only as the root of a pr
 
 ### Arrays and vectors
 
-`name[N] = Model(...)` places an array of N submodels. An argument is either the same for every
-element or a list of N values, one per element.
+`name[N] = Model(...)` places an array of N submodels, `name[0]` to `name[N-1]`. An argument
+broadcasts over the array as numpy does, the array's axis first: one shaped as its declaration is
+the same for every element, and one with an extra leading axis of length N has a value per
+element. A vector across an array has the array's axis first too: `points.x[i]` is
+`points[i].x`.
 
 Vectors are variables along a dimension, such as stations along a beam or steps in time, sliced
 and summed in constraints. Arrays are submodels repeated with different data, such as operating
@@ -138,6 +142,10 @@ Neighboring elements couple through a vector owned above, bound per element:
 submodels' params, `E(charge.N + discharge.N + 1) [J]`, and an array's length may be another
 submodel's param, `cells[pack.Ns]`. Params are fixed when the model is built, before any solve,
 so a free variable can't size a vector or an array.
+
+`linspace(start, stop, N)` makes a vector of numbers when the model is built, as param arithmetic
+does: `eta = linspace(0, 1, N)` is data, and `x = L*linspace(0, 1, N)` is a vector of named
+expressions.
 
 ### Owned and given submodels
 
@@ -184,34 +192,28 @@ scope's path plus its name, and sensitivities and checks are reported by that re
 
 ## Computed values
 
-`name = expression` declares one of three things, decided by its inputs:
+`name = expression` declares one of three things:
 
-- **data**, if it is a literal: `SF = 1.5`;
-- a **computed value**, if every input is fixed (data, constants, params, other computed values,
-  or fixed variables reached by path). It is evaluated to a number before each solve.
-- a **named expression**, if any input is free. It names a monomial or posynomial, such as
-  `V = m_air/rho`, and adds no variable: each use of the name is replaced by the expression.
+- **data**, if the expression is a literal, e.g. `SF = 1.5`;
+- a **named expression**, if it is a monomial or posynomial, e.g. `V = m_air/rho`. It adds no
+  variable: each use of the name is replaced by the expression.
+- a **computed value**, if the line starts with `computed`, e.g. `computed dT = T_hot - T_cold`.
+  It is a variable whose value is evaluated before each solve, so every input must be fixed:
+  data, constants, params, other computed values, or variables given a value.
 
-A computed value is never a constraint, and never involves a free variable. Computed values are
-the only place `sqrt`, `exp`, `log`, `cos`, `sin`, `linspace`, `diff` and subtraction are
-allowed:
+Computed values are the only place `sqrt`, `exp`, `log`, `cos`, `sin`, `diff` and subtraction
+are allowed; anywhere else they aren't GP-compatible.
 
-```text
-x = linspace(0, L, N)
-dT = T_hot - T_cold
-```
-
-- A computed value is re-evaluated at every solve, so changing `T_hot` changes `dT`, including
-  at each point of a sweep. It must be positive: one that isn't, at any point, is an error that
-  names its line and the values of its inputs.
+- **It is re-evaluated before every solve,** so changing `T_hot` changes `dT`, including at each
+  point of a sweep. One that isn't positive is an error.
+- **It appears in the solution** with its value.
+- **Use it only when it's needed:** when the formula isn't GP-compatible, or to show a value of
+  fixed inputs that no constraint uses. Otherwise make the quantity a variable with a constraint
+  the optimizer pushes tight.
 - **Sensitivities chain through it exactly.** An input's sensitivity is its own plus, for each
   computed value `f` it feeds, the sensitivity of `f` times `∂log f/∂log x`. That log-derivative
   is computed by the complex step, `Im f(x(1 + ih)) / (h·Re f)` with `h = 1e-30`, which is exact
-  to machine precision. This requires each function to be analytic, so `abs`, `min` and `max` are
-  not allowed.
-- **A change of kind never changes the math.** If an input becomes free, a line that is valid in
-  a constraint becomes a named expression with the same value and sensitivities. A line that
-  subtracts or calls a function fails, and the error names the input that must be fixed.
+  to machine precision for the analytic functions above.
 - **A computed value or a named expression can't be set from above.** Set its inputs instead.
 
 ## Model params and inheritance
@@ -237,7 +239,6 @@ names are resolved, so the parent's constraints see the child's declarations.
   `override`.
 - A replacement keeps the kind, units and shape.
 - One member of a group is overridden by its label: `override geometry.volume: ...`.
-- Every override is listed in the report.
 
 ## Problems and values
 
@@ -255,11 +256,20 @@ not how: sweeping a value is done on the compiled model, as for any gpkit model.
 - **The objective** is a posynomial to minimize or a monomial to maximize. It belongs to the
   problem, not to a model.
 - **The root model's uses become the problem's variables,** so any model runs alone as the root of
-  a problem. A problem with no root model is anonymous.
+  a problem.
+- **A problem with no root model is the root itself:** its body places submodels, and may declare
+  anything a model does. At the top of a component and performance split, neither owns the
+  other:
+
+  ```text
+  problem
+    aircraft = Aircraft()
+    mission = Mission(aircraft = aircraft)
+    minimize mission.fuel
+  ```
 - **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
   an enclosing model or the problem. That fixes a free variable, or replaces a default. Computed
-  values and named expressions can't be set. The report lists every value set from above, and any
-  default it replaced, with where each was set.
+  values and named expressions can't be set.
 
 ## Checks
 
@@ -267,9 +277,19 @@ Checks report on the solution and never change what the solver gets. Their resul
 solution by constraint ref.
 
 - **`tight`**, written before a constraint's label (`tight power: ...`), warns if the constraint
-  isn't active at the solution. A `tight` equality checks nothing and is an error.
-- **`range`** warns, by path, if a variable is outside its stated range at the solution, such as
-  a fitted model used beyond the data it was fitted to.
+  isn't active at the solution.
+- **`loose`** warns if it is active: if its sensitivity isn't zero.
+- **Either can mark a group's label,** applying to every member. A fitted model's data range is
+  a loose group, so the solution stays where the fit is valid, and a bound that binds says what
+  more data would be worth:
+
+  ```text
+  loose fit_range:
+    Re >= 1e4
+    Re <= 1e6
+  ```
+
+- **On an equality, either checks nothing,** and is an error.
 
 ## Errors
 
@@ -282,11 +302,12 @@ Building a model is an error, with a message that names the file, line and path,
 - a child reuses a parent's name without `override`, or `override` matches nothing;
 - a use is left unbound;
 - a value is set on a path that doesn't exist, or on a computed value or named expression;
-- a computed value subtracts or calls a function on an input that isn't fixed;
+- a computed value has an input that isn't fixed;
+- subtraction or a function appears outside a computed value, where it isn't GP-compatible;
 - a given submodel or a chosen model lacks a path its reader names;
-- a constraint marked `tight` is an equality;
-- a declared variable reaches no constraint and not the objective. A variable reaches a
-  constraint by appearing in it, or in a named expression, computed value or argument that does.
+- a constraint marked `tight` or `loose` is an equality, or is marked both;
+- a free variable reaches no constraint and not the objective, so it would have no value. A
+  variable reaches a constraint by appearing in it, or in a named expression or argument that
+  does. A value nothing uses, such as a material property a model doesn't need, is fine.
 
-A computed value that isn't positive can only be found when it is evaluated, so that error comes
-at solve time, at the solve or sweep point where it happens.
+A computed value that isn't positive is an error when it is evaluated, at solve time.

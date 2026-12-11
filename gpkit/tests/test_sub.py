@@ -29,29 +29,29 @@ from gpkit.util.small_scripts import mag
 class TestNomialSubs:
     """Test substitution for nomial-family objects"""
 
-    def test_vectorized_linked(self):
-        class VectorLinked(Model):
+    def test_vectorized_computed(self):
+        class VectorComputed(Model):
             "simple vectorized link"
 
             def setup(self):
                 self.y = y = Variable("y", value=1)
 
                 def vectorlink(c):
-                    "linked vector function"
+                    "computes a vector"
                     return c[y] + np.array([1, 2, 3])
 
                 self.x = x = VectorVariable(3, "x")
                 return [], {x: vectorlink}
 
-        m = VectorLinked()
+        m = VectorComputed()
         fixed = fixed_values(m)
         assert fixed[m.x[0].key](fixed) == 2
         assert m.gp().substitutions[m.x[0].key] == 2
         assert m.gp().substitutions[m.x[1].key] == 3
         assert m.gp().substitutions[m.x[2].key] == 4
 
-    def test_linked_sensitivities_are_exact(self):
-        "A constant read only by linked functions gets their log-derivatives"
+    def test_computed_sensitivities_are_exact(self):
+        "A constant read only by computed values gets their log-derivatives"
 
         class Day(Model):
             "a is read only by rest and k"
@@ -507,7 +507,7 @@ class TestNomialMapSubs:
         ],
     )
     def test_a_nonfinite_value_is_refused(self, a_val, b_val, refused):
-        "A fixed value is a finite number; a linked output is checked alike"
+        "A fixed value is a finite number; a computed one is checked alike"
         x, a, b = Variable("x"), Variable("a"), Variable("b")
         with pytest.raises(ValueError, match=f"{refused} must be fixed to a finite"):
             Model(x, [x >= a * b, x >= 1], {a: a_val, b: b_val}).gp()

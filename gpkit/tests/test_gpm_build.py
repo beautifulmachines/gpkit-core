@@ -110,6 +110,10 @@ class TestDeclarations:
         )
         assert cost(model) == pytest.approx(6, rel=1e-4)
 
+    def test_a_list_literal_is_vector_data(self, tmp_path):
+        text = "model M\n  x = [1, 2] [m]\n  y [m]\n  c: y >= sum(x)\nproblem M\n"
+        assert cost(build(tmp_path, text + "  minimize y\n")) == pytest.approx(3)
+
     def test_a_vector_sized_by_a_param(self, tmp_path):
         model = build(
             tmp_path,
@@ -177,6 +181,509 @@ class TestDeclarations:
             build(tmp_path, drop.format(line="rise: h >= b.g*t^2"), a=g, b=g)
 
 
+HEATER = """\
+model Heater
+  T_hot = 300 [K]
+  T_cold = 290 [K]
+  h = 2 [W/K] "conductance"
+  computed dT = T_hot - T_cold "temperature rise"
+  P [W]
+  loss: P >= h*dT
+problem Heater
+  minimize P
+"""
+
+
+class TestComputedValues:
+    def test_it_is_evaluated_and_its_inputs_get_its_sensitivities(self, tmp_path):
+        "dlog P/dlog T_hot = T_hot/dT = 30, and T_cold gets -29"
+        model = build(tmp_path, HEATER)
+        sol = model.solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(20)
+        assert sol.sens.variables["T_hot"] == pytest.approx(30, rel=1e-6)
+        assert sol.sens.variables["T_cold"] == pytest.approx(-29, rel=1e-6)
+        dT = model.to_ir()["variables"]["dT"]
+        assert (dT["kind"], dT["formula"]["op"]) == ("computed", "sub")
+
+    def test_one_computed_value_reads_another(self, tmp_path):
+        "sqrt(dT*T_hot): dlog/dlog T_hot = (T_hot/dT + 1)/2 = 15.5"
+        text = HEATER.replace(
+            "loss: P >= h*dT", "computed g = sqrt(dT*T_hot)\n  loss: P >= h*g"
+        )
+        sol = build(tmp_path, text).solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(2 * 3000**0.5)
+        assert sol.sens.variables["T_hot"] == pytest.approx(15.5, rel=1e-6)
+
+    def test_a_vector_from_linspace(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model Rail
+              param N = 3
+              L = 1 [m]
+              x = L*linspace(1, 3, N)
+              total [m]
+              sum: total >= sum(x)
+            problem Rail
+              minimize total
+            """,
+        )
+        assert cost(model) == pytest.approx(6)
+
+    def test_a_problem_value_changes_it(self, tmp_path):
+        sol = build(tmp_path, HEATER + "  T_hot = 310 [K]\n").solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(40)
+
+    def test_one_that_isnt_positive_is_an_error_at_solve(self, tmp_path):
+        model = build(tmp_path, HEATER + "  T_cold = 310 [K]\n")
+        with pytest.raises(ValueError, match="dT is -10 kelvin, which isn't positive"):
+            model.solve(verbosity=0)
+
+    def test_it_cant_be_set(self, tmp_path):
+        with pytest.raises(GPMError, match="dT is computed: set its inputs"):
+            build(tmp_path, HEATER + "  dT = 5 [K]\n")
+
+    def test_nor_can_one_element_of_a_computed_vector(self, tmp_path):
+        text = """\
+            model Rod
+              x(3) [m]
+              computed L = diff(x)
+              total [m]
+              sum: total >= sum(L)
+            model Top
+              rod = Rod()
+              rod.x = [1, 2, 4] [m]
+              rod.L[0] = 5 [m]
+            problem Top
+              minimize rod.total
+            """
+        with pytest.raises(GPMError, match="L is computed: set its inputs"):
+            build(tmp_path, text)
+
+    def test_its_inputs_may_be_a_vector_given_whole(self, tmp_path):
+        text = """\
+            model Rod
+              uses x(3) [m]
+              computed L = diff(x)
+              total [m]
+              sum: total >= sum(L)
+            problem Rod
+              x = [1, 2, 4] [m]
+              minimize total
+            """
+        assert cost(build(tmp_path, text)) == pytest.approx(3)
+
+    def test_its_inputs_may_be_dimensionless(self, tmp_path):
+        text = HEATER.replace('h = 2 [W/K] "conductance"', "k = 4\n  h = 1 [W/K]")
+        text = text.replace("P >= h*dT", "P >= h*dT*s\n  computed s = sqrt(k)")
+        assert cost(build(tmp_path, text)) == pytest.approx(20)
+
+
+LAYERS = """\
+model Rod
+  param N = 2
+  x(N) [m]
+  each: x >= 1 [m]
+model A
+  x [m]
+  lo: x >= 1 [m]
+model B
+  x [m]
+  lo: x >= 2 [m]
+model Store
+  param M = A
+  part = M()
+  rod = Rod()
+model Top
+  store = Store()
+  total [m]
+  sum: total >= store.part.x + sum(store.rod.x)
+problem Top
+  minimize total
+"""
+
+
+class TestPaths:
+    "A path reads only what a scope declares; a param is set by path from above"
+
+    def test_a_given_submodel_must_have_each_path_read_through_it(self, tmp_path):
+        text = """\
+            model Pipe
+              D = 0.1 [m]
+            model Flow
+              uses pipe
+              v [m/s]
+              speed: v >= 1 [m^3/s]/pipe.Dia^2
+            model Plant
+              pipe = Pipe()
+              flow = Flow(pipe = pipe)
+            problem Plant
+              minimize flow.v
+            """
+        with pytest.raises(GPMError, match=r"pipe has no Dia \(in flow\)"):
+            build(tmp_path, text)
+
+    def test_a_path_never_falls_through_to_the_files_names(self, tmp_path):
+        with pytest.raises(GPMError, match="store has no Rod"):
+            build(tmp_path, LAYERS.replace("store.part.x +", "store.Rod.x +"))
+
+    def test_the_default_choices(self, tmp_path):
+        assert cost(build(tmp_path, LAYERS)) == pytest.approx(3)
+
+    def test_a_model_param_chosen_two_levels_down(self, tmp_path):
+        assert cost(build(tmp_path, LAYERS + "  store.M = B\n")) == pytest.approx(4)
+
+    def test_an_integer_param_resizes_a_vector(self, tmp_path):
+        text = LAYERS + "  store.rod.N = 4\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(5)
+
+    def test_the_outermost_setter_wins(self, tmp_path):
+        text = LAYERS.replace("  total [m]", "  store.rod.N = 3\n  total [m]")
+        assert cost(build(tmp_path, text)) == pytest.approx(4)
+        assert cost(build(tmp_path, text + "  store.rod.N = 5\n")) == pytest.approx(6)
+
+    def test_setting_a_path_that_doesnt_exist(self, tmp_path):
+        with pytest.raises(GPMError, match="store has no Q"):
+            build(tmp_path, LAYERS + "  store.Q = 3\n")
+
+    def test_the_outermost_value_wins(self, tmp_path):
+        text = """\
+            model Q
+              x = 1 [m]
+            model P
+              q = Q()
+              q.x = 2 [m]
+            model Top
+              p = P()
+              p.q.x = 3 [m]
+              y [m]
+              c: y >= p.q.x
+            problem Top
+              minimize y
+            """
+        assert cost(build(tmp_path, text)) == pytest.approx(3)
+
+    def test_a_param_is_set_by_the_path_it_is_placed_at(self, tmp_path):
+        text = LAYERS.replace("rod = Rod()", "rods[2] = Rod()\n  rod = rods[1]")
+        with pytest.raises(
+            GPMError, match=r"set param N by its path: store\.rods\[1\]\.N"
+        ):
+            build(tmp_path, text + "  store.rods[-1].N = 4\n")
+
+    def test_a_placed_submodel_takes_no_argument(self, tmp_path):
+        text = LAYERS.replace("store = Store()", "store = Store(rod = 3)")
+        with pytest.raises(GPMError, match="rod is placed in Store: it takes no value"):
+            build(tmp_path, text)
+
+
+class TestAnonymousProblem:
+    "A problem with no root model is the root, as atop a component/performance split"
+
+    TEXT = """\
+        model Aircraft
+          W [N]
+          floor: W >= 100 [N]
+        model Mission
+          uses aircraft
+          fuel [N]
+          burn: fuel >= 0.2*aircraft.W
+        problem
+          aircraft = Aircraft()
+          mission = Mission(aircraft = aircraft)
+          minimize mission.fuel
+        """
+
+    def test_it_places_its_submodels(self, tmp_path):
+        model = build(tmp_path, self.TEXT)
+        assert cost(model) == pytest.approx(20)
+        assert type(model).__name__ == "Model"
+        assert set(model.to_ir()["constraints"]) == {
+            "aircraft.floor",
+            "mission.burn",
+        }
+
+    def test_values_are_set_by_path(self, tmp_path):
+        model = build(tmp_path, self.TEXT + "  aircraft.W = 200 [N]\n")
+        assert cost(model) == pytest.approx(40)
+
+    def test_it_may_declare_what_a_model_does(self, tmp_path):
+        text = self.TEXT.replace(
+            "minimize mission.fuel",
+            "reserve [N]\n          spare: reserve >= mission.fuel\n"
+            "          minimize reserve",
+        )
+        assert cost(build(tmp_path, text)) == pytest.approx(20)
+
+
+PUMPS = """\
+model Point
+  uses Q [m^3/s]
+  k = 2 [W*s/m^3]
+  P [W]
+  power: P >= k*Q
+model Pumps
+  param N = 3
+  points[N] = Point(Q = [2, 5, 8] [m^3/s])
+  total [W]
+  sum: total >= sum(points.P)
+problem Pumps
+  minimize total
+"""
+
+
+class TestArrays:
+    "Each element is a scope; an argument broadcasts, the array's axis first"
+
+    def test_an_argument_per_element(self, tmp_path):
+        model = build(tmp_path, PUMPS)
+        assert cost(model) == pytest.approx(2 * 15)
+        assert {"points[0].power", "points[2].power", "sum"} <= set(
+            model.to_ir()["constraints"]
+        )
+
+    def test_an_argument_for_every_element(self, tmp_path):
+        text = PUMPS.replace("Point(Q = [2, 5, 8] [m^3/s])", "Point(Q = 1 [m^3/s])")
+        assert cost(build(tmp_path, text)) == pytest.approx(2 * 3, rel=1e-4)
+
+    def test_one_element_by_path(self, tmp_path):
+        text = PUMPS + "  points[1].k = 4 [W*s/m^3]\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(2 * 2 + 4 * 5 + 2 * 8)
+        floor = PUMPS.replace(
+            "  total [W]", "  floor: points[2].P >= 20 [W]\n  total [W]"
+        )
+        assert cost(build(tmp_path, floor)) == pytest.approx(2 * 2 + 2 * 5 + 20)
+
+    def test_neighbors_couple_through_a_vector_owned_above(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model Segment
+              uses T_in [K]
+              uses T_out [K]
+              rise: T_out >= 1.1*T_in
+            model Chain
+              param N = 3
+              T(N + 1) [K]
+              segments[N] = Segment(T_in = T[:-1], T_out = T[1:])
+              start: T[0] >= 300 [K]
+            problem Chain
+              minimize T[3]
+            """,
+        )
+        assert cost(model) == pytest.approx(300 * 1.1**3)
+
+    def test_a_vector_across_an_array_and_a_size_from_a_param(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model Pack
+              param N = 2
+            model Cell
+              x(2) [kg]
+              each: x >= 1 [kg]
+            model Battery
+              pack = Pack()
+              cells[pack.N] = Cell()
+              total [kg]
+              sum: total >= sum(cells.x)
+            problem Battery
+              minimize total
+            """,
+        )
+        assert cost(model) == pytest.approx(4)
+
+    @pytest.mark.parametrize(
+        ("old", "new", "match"),
+        [
+            ("[2, 5, 8] [m^3/s]", "[2, 5] [m^3/s]", "3 elements, but Q has 2 values"),
+            ("points[N]", "points[1.5]", "points needs a whole number of elements"),
+            ("uses Q [m^3/s]", "uses Q(2) [m^3/s]", r"Q has shape \(2,\), but is"),
+        ],
+    )
+    def test_errors(self, tmp_path, old, new, match):
+        with pytest.raises(GPMError, match=match):
+            build(tmp_path, PUMPS.replace(old, new))
+
+
+TANKS = """\
+model Steel
+  sigma = 200 [MPa]
+model Tank
+  p = 2 [MPa]
+  r [m]
+  t [m]
+  m [kg]
+  rho = 8000 [kg/m^3]
+  wall = Steel()
+  geometry:
+    volume: r >= 1 [m]
+    thick: t >= 0.001 [m]
+  stress: p*r <= 2*t*wall.sigma
+  mass: m >= 12.57*r^2*t*rho
+"""
+
+
+def tank_cost(tmp_path, child):
+    "The cost of a problem on Welded, a model extending tanks.gpm's Tank."
+    main = 'import "tanks.gpm" as tanks\n' + child + "problem Welded\n  minimize m\n"
+    return cost(build(tmp_path, main, tanks=TANKS))
+
+
+class TestExtends:
+    "Merged by name before names resolve; free names read the file a line is in"
+
+    plain = 12.57 * 1 * 2 / (2 * 200) * 8000  # r = 1 m, t = p*r/(2*sigma)
+
+    def test_a_childs_override_is_seen_by_the_parents_lines(self, tmp_path):
+        child = (
+            "model Welded extends tanks.Tank\n"
+            '  e = 0.8 "weld efficiency"\n'
+            "  override stress: p*r <= 2*t*wall.sigma*e\n"
+        )
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain / 0.8)
+        child = "model Welded extends tanks.Tank\n  override rho = 4000 [kg/m^3]\n"
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain / 2)
+
+    def test_one_member_of_a_group(self, tmp_path):
+        child = (
+            "model Welded extends tanks.Tank\n  override geometry.volume: r >= 2 [m]\n"
+        )
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
+
+    def test_a_parents_free_names_read_its_own_file(self, tmp_path):
+        "This file's Steel is weaker, but Tank's wall reads tanks.gpm's"
+        child = (
+            "model Steel\n  sigma = 1 [MPa]\nmodel Welded extends tanks.Tank\n  e = 1\n"
+        )
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain)
+
+    def test_a_free_variable_may_get_a_value(self, tmp_path):
+        child = "model Welded extends tanks.Tank\n  override r = 2 [m]\n"
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
+
+    def test_an_error_on_a_parents_line_names_its_file(self, tmp_path):
+        child = (
+            "model Weak\n  s = 1 [MPa]\n"
+            "model Welded extends tanks.Tank\n  override wall = Weak()\n"
+        )
+        with pytest.raises(GPMError, match=r"tanks\.gpm:13: wall has no sigma"):
+            tank_cost(tmp_path, child)  # 13 is the stress line
+
+    def test_its_class_extends_the_parents(self, tmp_path):
+        main = 'import "tanks.gpm" as tanks\nmodel Welded extends tanks.Tank\n'
+        model = build(tmp_path, main + "problem Welded\n  minimize m\n", tanks=TANKS)
+        assert [c.__name__ for c in type(model).__mro__[:3]] == [
+            "Welded",
+            "Tank",
+            "Model",
+        ]
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("rho = 1 [kg/m^3]", "rho is declared in tanks.Tank: write override"),
+            ("override e = 1", "override e matches nothing in tanks.Tank"),
+            ("override geometry.area: r >= 1 [m]", "geometry.area matches nothing"),
+            ("override rho = 8000 [kg/m^3]*r/r", "override rho must stay a variable"),
+            ("override wall = 3 [MPa]", "override wall must stay a submodel"),
+            ("override r [s]", r"override r must keep \[m\]"),
+            ("override rho = 8 [kg/m^2]", r"override rho must keep \[kg/m\^3\]"),
+            ("override t(2) [m]", "override t must keep its shape"),
+        ],
+    )
+    def test_override_errors(self, tmp_path, line, match):
+        with pytest.raises(GPMError, match=match):
+            tank_cost(tmp_path, f"model Welded extends tanks.Tank\n  {line}\n")
+
+    def test_a_cycle_and_a_parent_that_isnt_a_model(self, tmp_path):
+        text = "model A extends B\n  x [m]\nmodel B extends A\n  y [m]\n"
+        with pytest.raises(GPMError, match="A extends itself: A -> B -> A"):
+            build(tmp_path, text + "problem A\n  minimize x\n")
+        text = "const g = 9.8 [m/s^2]\nmodel A extends g\n  x [m]\n"
+        with pytest.raises(GPMError, match="g isn't a model"):
+            build(tmp_path, text + "problem A\n  minimize x\n")
+
+
+class TestReached:
+    "A free variable must reach a constraint; a value nothing uses is fine"
+
+    def test_a_free_variable_that_reaches_nothing(self, tmp_path):
+        text = (
+            "model M\n  x [m]\n  T_hto [K]\n  c: x >= 1 [m]\nproblem M\n  minimize x\n"
+        )
+        with pytest.raises(GPMError, match="T_hto is free but reaches no constraint"):
+            build(tmp_path, text)
+
+    @pytest.mark.parametrize(
+        ("line", "given"),
+        [
+            ("E = 200 [GPa]", ""),  # data, as in a material library
+            ("computed area = x*x", ""),  # shown in the solution
+            ("y [m]", "  y = 1 [m]\n"),  # a free variable given a value from above
+        ],
+    )
+    def test_values_nothing_uses(self, tmp_path, line, given):
+        text = f"model M\n  x = 2 [m]\n  {line}\n  z [m]\n  c: z >= x\nproblem M\n"
+        assert cost(build(tmp_path, text + given + "  minimize z\n")) == pytest.approx(
+            2
+        )
+
+    def test_a_library_model_with_properties_its_user_doesnt_read(self, tmp_path):
+        main = """\
+            import "mat.gpm" as mat
+            model Rod
+              wall = mat.Steel()
+              m [kg]
+              mass: m >= 1 [m^3]*wall.rho
+            problem Rod
+              minimize m
+            """
+        library = "model Steel\n  rho = 8000 [kg/m^3]\n  E = 200 [GPa]\n"
+        assert cost(build(tmp_path, main, mat=library)) == pytest.approx(8000)
+
+
+def warned(sol, category):
+    "The refs of the constraints a solution warns about, in one category."
+    return [w["subject"].ref for w in sol.meta["warnings"].get(category, ())]
+
+
+class TestChecks:
+    def test_a_tight_constraint_that_isnt_warns(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model M
+              x [m]
+              tight low: x >= 1 [m]
+              floor: x >= 2 [m]
+            problem M
+              minimize x
+            """,
+        )
+        sol = model.solve(verbosity=0)
+        assert warned(sol, "Unexpectedly Loose Constraints") == ["low"]
+
+    def test_a_loose_fit_range_that_binds_warns(self, tmp_path):
+        "Minimizing drag pushes Re up, so the fit's upper bound binds"
+        model = build(
+            tmp_path,
+            """\
+            model Drag
+              Re [-]
+              D [N]
+              fit: D >= 1 [N]*(Re/1e5)^-0.5
+              loose fit_range:
+                Re >= 1e4
+                Re <= 1e6
+            problem Drag
+              minimize D
+            """,
+        )
+        sol = model.solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(10**-0.5, rel=1e-4)
+        assert warned(sol, "Unexpectedly Tight Constraints") == ["fit_range[1]"]
+
+
 class TestErrors:
     @pytest.mark.parametrize(
         ("body", "match", "line"),
@@ -184,9 +691,18 @@ class TestErrors:
             ("x [m]\n  x [m]", "x is declared twice", 3),
             ("c: x >= y", "y isn't defined", 3),
             ("a = b\n  b = a\n  c: x >= a", r"a depends on itself: a -> b -> a", 3),
-            ("d = 3 [m] - 1 [m]\n  c: x >= d", "subtraction in a computed value", 3),
-            ("p[3] = M()", "an array of submodels isn't supported yet", 3),
-            ("range x 1 to 2", "range isn't supported yet", 3),
+            ("c: x >= 3 [m] - 1 [m]", "subtraction isn't GP-compatible", 3),
+            ("d = x - 1 [m]\n  c: x >= d", "subtraction isn't GP-compatible", 3),
+            ("c: x >= sqrt(x*x)", "sqrt isn't GP-compatible", 3),
+            ("y [m]\n  computed d = x - y\n  c: x >= d", "d is computed from x,", 4),
+            ("computed d = x - 1 [s]\n  c: x >= d", "Cannot convert", 3),
+            ("n = linspace(0, 1 [m], 3)", "linspace takes numbers", 3),
+            ("p[3] = 2 [m]", "an array places a model", 3),
+            ("tight c: x == 2 [m]", "tight on an equality checks nothing", 3),
+            ("loose g:\n    tight x >= 1 [m]", "tight or loose, not both", 4),
+            ("y [m]\n  c: x + y >= 1 [m]", "a signomial inequality needs a guess", 4),
+            ("y [m]\n  c: x + y == 1 [m]", "signomial equalities aren't supported", 4),
+            ("c: x >= foo(x)", "foo isn't a GPM function", 3),
         ],
     )
     def test_build_errors_name_their_line(self, tmp_path, body, match, line):
@@ -195,9 +711,9 @@ class TestErrors:
             build(tmp_path, text)
         assert err.value.line == line
 
-    def test_extends_is_refused_until_it_is_built(self, tmp_path):
-        text = "model A\n  x [m]\nmodel B extends A\n  y [m]\nproblem B\n  minimize y\n"
-        with pytest.raises(GPMError, match="extends isn't supported yet"):
+    def test_a_problem_on_a_model_holds_values_and_an_objective(self, tmp_path):
+        text = "model M\n  x [m]\nproblem M\n  c: x >= 1 [m]\n  minimize x\n"
+        with pytest.raises(GPMError, match="a problem on a model holds values"):
             build(tmp_path, text)
 
     def test_a_child_use_must_be_bound(self, tmp_path):

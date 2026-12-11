@@ -5,6 +5,7 @@ from typing import Any
 
 import numpy as np
 
+from .ast_nodes import Formula
 from .exceptions import DuplicatePath
 from .units import qty, to_magnitude
 from .util.lineage import lineage_ir, lineagestr, segments
@@ -186,6 +187,8 @@ class VarKey:
                 ir["veckey_ref"] = self.veckey.ref
         if self.shape:
             ir["shape"] = list(self.shape)
+        if isinstance(self.value, Formula):
+            ir["formula"] = self.value.ast.to_ir()
         return ir
 
     @property

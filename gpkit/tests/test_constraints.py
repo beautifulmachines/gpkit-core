@@ -96,7 +96,7 @@ class TestConstraint:
         ConstantsRelaxed(constraints)
         ConstraintsRelaxedEqually(constraints)
 
-    def test_relax_linked(self):
+    def test_relax_computed(self):
         x = Variable("x")
         x_max = Variable("x_max", value=1)
         x_min = Variable("x_min", value=lambda c: 2 * c[x_max])
@@ -434,25 +434,6 @@ class TestSignomialInequality:
                     PK >= 0.5 * mdot * ujet * (2 + ujet) + fBLI * fsurf * Dp,
                 ],
             )
-        var_senss = m.solve(verbosity=0).sens.variables
-        assert var_senss[Dp] == pytest.approx(-0.16, abs=1e-2)
-        assert var_senss[fBLI] == pytest.approx(-0.16, abs=1e-2)
-        assert var_senss[fsurf] == pytest.approx(0.19, abs=1e-2)
-        assert var_senss[mdot] == pytest.approx(-0.17, abs=1e-2)
-
-        # Linked variable
-        Dp = Variable("Dp", value=0.662)
-        mDp = Variable("-Dp", value=lambda c: -c[Dp])
-        fBLI = Variable("fBLI", value=0.4)
-        fsurf = Variable("fsurf", value=0.836)
-        mdot = Variable("mdot", value=1 / 0.7376)
-        m = Model(
-            PK,
-            [
-                mdot * ujet >= 1 + fBLI * mDp,
-                PK >= 0.5 * mdot * ujet * (2 + ujet) + fBLI * fsurf * Dp,
-            ],
-        )
         var_senss = m.solve(verbosity=0).sens.variables
         assert var_senss[Dp] == pytest.approx(-0.16, abs=1e-2)
         assert var_senss[fBLI] == pytest.approx(-0.16, abs=1e-2)

@@ -10,7 +10,7 @@ _STEP = 1e-30  # the complex step: small enough that it is exact to machine prec
 
 
 class _Reads(VarMap):
-    "Constants as a linked function sees them, recording each one it reads."
+    "Constants as a computing function sees them, recording each one it reads."
 
     def __init__(self, data, varset, step=None):  # noqa: PLW0231
         self._data, self._varset, self.read = data, varset, set()
@@ -24,22 +24,24 @@ class _Reads(VarMap):
         return key, value
 
 
-def evaluate_linked(constants, linked):
-    """Write each linked value into constants; return its log-derivatives.
+def evaluate_computed(constants, computed):
+    """Write each computed value into constants; return its log-derivatives.
 
     {v: {c: dlog v / dlog c}} over the constants c that v's function reads, by
     the complex step Im f(c(1 + ih)) / (h Re f), which is exact when f is
     analytic. A vector's function is called once for all its elements.
     """
+    constants.register_keys(computed)  # so a Formula can resolve a computed input
     data, varset, calls, derivs = dict(constants.items()), constants.varset, {}, {}
 
     def call(fn, step):
-        if (fn, step) not in calls:
+        "fn's value, cached by identity: a Formula holding a slice can't be hashed"
+        if (id(fn), step) not in calls:
             reads = _Reads(data, varset, step)
-            calls[fn, step] = fn(reads), reads.read
-        return calls[fn, step]
+            calls[id(fn), step] = fn(reads), reads.read
+        return calls[id(fn), step]
 
-    for v, f in linked.items():
+    for v, f in computed.items():
         batch = getattr(f, "original_fn", None) if v.veckey else None
 
         def value(step=None, v=v, f=f, batch=batch):
@@ -48,13 +50,15 @@ def evaluate_linked(constants, linked):
                 out = (out if hasattr(out, "shape") else np.array(out))[v.idx]
             if v.units and getattr(out, "units", None) is None and out != 0:
                 raise ValueError(
-                    f"Linked function for {v} must return a value with units"
+                    f"The function computing {v} must return a value with units"
                     f" (compatible with '{v.units}'),"
                     f" e.g. `return value * gpkit.ureg('{v.units}')`."
                 )
             return scalar_value(v, out), read
 
         constants[v], read = value()
+        if constants[v] <= 0:
+            raise ValueError(f"{v} is {constants.quantity(v)}, which isn't positive")
         if read:
             with np.errstate(divide="ignore", invalid="ignore"):
                 derivs[v] = {
@@ -77,11 +81,11 @@ def progify(program, return_attr=None):
     def programfn(self, constants=None, **initargs):
         "Return program version of self"
         if not constants:
-            constants, linked = fixed_values(self).split_linked()
-            if linked:
-                linked_derivs = evaluate_linked(constants, linked)
-                if linked_derivs:
-                    initargs.setdefault("linked_derivs", linked_derivs)
+            constants, computed = fixed_values(self).split_computed()
+            if computed:
+                computed_derivs = evaluate_computed(constants, computed)
+                if computed_derivs:
+                    initargs.setdefault("computed_derivs", computed_derivs)
         prog = program(self.cost, self, constants, **initargs)
         prog.model = self  # NOTE SIDE EFFECTS
         if return_attr:
