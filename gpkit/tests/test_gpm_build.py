@@ -437,6 +437,96 @@ class TestArrays:
             build(tmp_path, PUMPS.replace(old, new))
 
 
+TANKS = """\
+model Steel
+  sigma = 200 [MPa]
+model Tank
+  p = 2 [MPa]
+  r [m]
+  t [m]
+  m [kg]
+  rho = 8000 [kg/m^3]
+  wall = Steel()
+  geometry:
+    volume: r >= 1 [m]
+    thick: t >= 0.001 [m]
+  stress: p*r <= 2*t*wall.sigma
+  mass: m >= 12.57*r^2*t*rho
+"""
+
+
+def tank_cost(tmp_path, child):
+    "The cost of a problem on Welded, a model extending tanks.gpm's Tank."
+    main = 'import "tanks.gpm" as tanks\n' + child + "problem Welded\n  minimize m\n"
+    return cost(build(tmp_path, main, tanks=TANKS))
+
+
+class TestExtends:
+    "Merged by name before names resolve; free names read the file a line is in"
+
+    plain = 12.57 * 1 * 2 / (2 * 200) * 8000  # r = 1 m, t = p*r/(2*sigma)
+
+    def test_a_childs_override_is_seen_by_the_parents_lines(self, tmp_path):
+        child = (
+            "model Welded extends tanks.Tank\n"
+            '  e = 0.8 "weld efficiency"\n'
+            "  override stress: p*r <= 2*t*wall.sigma*e\n"
+        )
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain / 0.8)
+        child = "model Welded extends tanks.Tank\n  override rho = 4000 [kg/m^3]\n"
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain / 2)
+
+    def test_one_member_of_a_group(self, tmp_path):
+        child = (
+            "model Welded extends tanks.Tank\n  override geometry.volume: r >= 2 [m]\n"
+        )
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
+
+    def test_a_parents_free_names_read_its_own_file(self, tmp_path):
+        "This file's Steel is weaker, but Tank's wall reads tanks.gpm's"
+        child = (
+            "model Steel\n  sigma = 1 [MPa]\nmodel Welded extends tanks.Tank\n  e = 1\n"
+        )
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain)
+
+    def test_an_error_on_a_parents_line_names_its_file(self, tmp_path):
+        child = "model Welded extends tanks.Tank\n  override rho = 8000 [kg/m^2]\n"
+        with pytest.raises(GPMError, match=r"tanks\.gpm:14:"):  # the mass line
+            tank_cost(tmp_path, child)
+
+    def test_its_class_extends_the_parents(self, tmp_path):
+        main = 'import "tanks.gpm" as tanks\nmodel Welded extends tanks.Tank\n'
+        model = build(tmp_path, main + "problem Welded\n  minimize m\n", tanks=TANKS)
+        assert [c.__name__ for c in type(model).__mro__[:3]] == [
+            "Welded",
+            "Tank",
+            "Model",
+        ]
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("rho = 1 [kg/m^3]", "rho is declared in tanks.Tank: write override"),
+            ("override e = 1", "override e matches nothing in tanks.Tank"),
+            ("override geometry.area: r >= 1 [m]", "geometry.area matches nothing"),
+            ("override r = 1 [m]", "override r must stay a variable"),
+            ("override r [s]", r"override r must keep \[m\]"),
+            ("override t(2) [m]", "override t must keep its shape"),
+        ],
+    )
+    def test_override_errors(self, tmp_path, line, match):
+        with pytest.raises(GPMError, match=match):
+            tank_cost(tmp_path, f"model Welded extends tanks.Tank\n  {line}\n")
+
+    def test_a_cycle_and_a_parent_that_isnt_a_model(self, tmp_path):
+        text = "model A extends B\n  x [m]\nmodel B extends A\n  y [m]\n"
+        with pytest.raises(GPMError, match="A extends itself: A -> B -> A"):
+            build(tmp_path, text + "problem A\n  minimize x\n")
+        text = "const g = 9.8 [m/s^2]\nmodel A extends g\n  x [m]\n"
+        with pytest.raises(GPMError, match="g isn't a model"):
+            build(tmp_path, text + "problem A\n  minimize x\n")
+
+
 def warned(sol, category):
     "The refs of the constraints a solution warns about, in one category."
     return [w["subject"].ref for w in sol.meta["warnings"].get(category, ())]
@@ -502,11 +592,6 @@ class TestErrors:
         with pytest.raises(GPMError, match=match) as err:
             build(tmp_path, text)
         assert err.value.line == line
-
-    def test_extends_is_refused_until_it_is_built(self, tmp_path):
-        text = "model A\n  x [m]\nmodel B extends A\n  y [m]\nproblem B\n  minimize y\n"
-        with pytest.raises(GPMError, match="extends isn't supported yet"):
-            build(tmp_path, text)
 
     def test_a_child_use_must_be_bound(self, tmp_path):
         with pytest.raises(GPMError, match=r"uses V is never bound \(in tank\)"):

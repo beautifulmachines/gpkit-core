@@ -8,6 +8,8 @@ leaves first, named by its path; the scopes are discarded.
 
 import ast
 import operator
+from dataclasses import replace
+from functools import cached_property
 from pathlib import Path
 
 import numpy as np
@@ -27,7 +29,7 @@ from ..constraints.loose import Loose
 from ..constraints.tight import Tight
 from ..model import Model
 from ..nomials import ArrayVariable, NomialArray, Variable, guess
-from ..units import DimensionalityError, units
+from ..units import DimensionalityError, units, ureg
 from .parse import (
     Assign,
     Constraint,
@@ -67,12 +69,131 @@ def load(path, problem=None) -> Model:
 
 
 class _Def:
-    "A model definition, with the file whose names its body reads."
+    """A model definition, with the file whose names its body reads.
+
+    A model that extends another has its parent's lines merged with its own by
+    name. Each line keeps the file it was written in, whose names it reads, as a
+    Python function reads its own module's globals.
+    """
 
     def __init__(self, model, module):
         self.model, self.module = model, module
-        doc = {"__doc__": model.description}
-        self.kind = type(model.name, (Model,), doc) if model.name else Model
+        self.merged = None  # (body, files): its lines, and each line's file by id
+
+    def error(self, message, s):
+        return GPMError(message, str(self.module.path), s.line)
+
+    def parent(self):
+        "The definition this one extends."
+        first, *rest = self.model.extends.split(".")
+        try:
+            parent = self.module[first]
+            for name in rest:
+                parent = parent[name]
+        except ValueError as e:
+            raise self.error(str(e), self.model) from None
+        if not isinstance(parent, _Def):
+            raise self.error(f"{self.model.extends} isn't a model", self.model)
+        return parent
+
+    def body(self, chain=()):
+        "(lines, files): this model's lines, its parent's merged in, and their files."
+        if self.merged is None:
+            if self in chain:
+                names = " -> ".join(d.model.name for d in (*chain, self))
+                raise self.error(
+                    f"{self.model.name} extends itself: {names}", self.model
+                )
+            extends = self.model.extends
+            inherited = self.parent().body((*chain, self)) if extends else ((), {})
+            self.merged = _merge(self, *inherited)
+        return self.merged
+
+    @cached_property
+    def kind(self):
+        "The class its nodes are built as: a subclass of its parent's."
+        base = self.parent().kind if self.model.extends else Model
+        doc = {"__doc__": self.model.description}
+        return type(self.model.name, (base,), doc) if self.model.name else Model
+
+
+def _merge(definition, lines, files):
+    """definition's own lines merged by name over inherited lines and their files.
+
+    A line reusing an inherited name must override it, keeping what it replaces;
+    override group.label replaces one member of a group. The definition's Set lines
+    come first, so where both it and its parent set one path, it wins.
+    """
+    named = {s.name: s for s in lines if not isinstance(s, Set)}
+    sets, own_sets, files = [s for s in lines if isinstance(s, Set)], [], dict(files)
+    own = set()
+    nothing = f"nothing in {definition.model.extends}" if lines else "nothing"
+    for s in definition.model.body:
+        files[id(s)] = definition.module
+        if isinstance(s, Set):
+            own_sets.append(s)
+            continue
+        files.update((id(m), definition.module) for m in getattr(s, "members", ()))
+        group, _, label = s.name.partition(".")
+        old = named.get(group)
+        if label:  # override group.label: one member of a group
+            labels = [m.name for m in getattr(old, "members", ())]
+            if label not in labels:
+                raise definition.error(f"override {s.name} matches {nothing}", s)
+            member = replace(s, name=label)
+            files[id(member)] = definition.module
+            members = tuple(member if m.name == label else m for m in old.members)
+            named[group] = replace(old, members=members)
+            files[id(named[group])] = files[id(old)]
+            continue
+        if old is None and s.override:
+            raise definition.error(f"override {s.name} matches {nothing}", s)
+        if s.name in own:
+            raise definition.error(f"{s.name} is declared twice", s)
+        own.add(s.name)
+        if old is not None and not s.override:
+            raise definition.error(
+                f"{s.name} is declared in {definition.model.extends}:"
+                " write override to change it",
+                s,
+            )
+        if old is not None:
+            _check_replacement(definition, old, s)
+        named[s.name] = s
+    return (*own_sets, *sets, *named.values()), files
+
+
+_KINDS = {Var: "variable", Use: "use", Param: "param", Constraint: "constraint"}
+
+
+def _kind(s):
+    "What kind of declaration s is, in words."
+    if isinstance(s, Assign):
+        return "computed value" if s.computed else "assignment"
+    return _KINDS.get(type(s), "group")
+
+
+def _check_replacement(definition, old, new):
+    "An override keeps the kind it replaces, and a variable's units and shape."
+    if _kind(old) != _kind(new):
+        raise definition.error(f"override {new.name} must stay a {_kind(old)}", new)
+    if not isinstance(new, Var | Use):
+        return
+    if _dims(old.units) != _dims(new.units):
+        raise definition.error(f"override {new.name} must keep [{old.units}]", new)
+    if _text(old.shape) != _text(new.shape):
+        raise definition.error(f"override {new.name} must keep its shape", new)
+
+
+def _dims(units):
+    "Units' dimensions, to compare: None for a given submodel's use."
+    if units is None:
+        return None
+    return ureg.Quantity(1, units if units not in ("", "-") else "").dimensionality
+
+
+def _text(node):
+    return None if node is None else ast.unparse(node)
 
 
 class _Module:
@@ -126,12 +247,24 @@ def _names(node):
 
 def _ndim(definition, name):
     "How many axes definition declares name with, read from its syntax."
-    body = definition.model.body
-    declared = (s for s in body if getattr(s, "name", None) == name)
+    lines, _ = definition.body()
+    declared = (s for s in lines if getattr(s, "name", None) == name)
     shape = getattr(next(declared, None), "shape", None)
     if shape is None:
         return 0
     return len(shape.elts) if isinstance(shape, ast.Tuple) else 1
+
+
+class _Reading:
+    "A scope as one of its lines reads it: the scope's names, then the line's file's."
+
+    def __init__(self, scope, module):
+        self.scope, self.module = scope, module
+
+    def __getitem__(self, name):
+        if name in self.scope.statements:
+            return self.scope[name]
+        return self.module[name]
 
 
 class _Array:
@@ -175,16 +308,15 @@ class _Scope:
         self.module, self.shared = definition.module, shared
         self.values, self.chosen = shared
         self.statements, self.children, self.resolved, self.own = {}, {}, {}, []
-        self.resolving, self.computed_inputs = [], []
-        if definition.model.extends:
-            raise self.error(f"extends {_LATER}", definition.model)
-        for s in definition.model.body:
+        self.resolving, self.computed_inputs, self.sets = [], [], []
+        lines, files = definition.body()
+        self.files = dict(files)  # each line's file, by id
+        for s in lines:
             if isinstance(s, Set):  # the outermost setter wins: it is created first
                 self.chosen.setdefault((*path, *_names(s.target)), (self, s))
-                continue
-            if s.name in self.statements:
-                raise self.error(f"{s.name} is declared twice", s)
-            self.statements[s.name] = s
+                self.sets.append(s)
+            else:
+                self.statements[s.name] = s
 
     def check_args(self, args, placer, s):
         "Each argument names something here a value can be given to, or placer errs at s."
@@ -194,9 +326,14 @@ class _Scope:
                 raise placer.error(f"{model} has no {name} to set", s)
 
     def error(self, message, s):
-        "An error at statement s, naming its line and this scope's path."
+        "An error at statement s, naming its file, its line and this scope's path."
         where = f" (in {'.'.join(self.path)})" if self.path else ""
-        return GPMError(message + where, str(self.module.path), s.line)
+        file = self.files.get(id(s), self.module).path
+        return GPMError(message + where, str(file), s.line)
+
+    def reading(self, s):
+        "This scope as statement s reads it: its names, then those of s's file."
+        return _Reading(self, self.files.get(id(s), self.module))
 
     def part(self, name):
         "A name declared in this scope, read through a path: pipe.D."
@@ -205,12 +342,10 @@ class _Scope:
         return self[name]
 
     def __getitem__(self, name):
-        "What name means here, resolving it the first time it is read."
+        "What a name declared here means, resolved the first time it is read."
         if name in self.resolved:
             return self.resolved[name]
-        statement = self.statements.get(name)
-        if statement is None:
-            return self.module[name]
+        statement = self.statements[name]
         if name in self.resolving:
             chain = " -> ".join([*self.resolving[self.resolving.index(name) :], name])
             raise self.error(f"{name} depends on itself: {chain}", statement)
@@ -276,7 +411,7 @@ class _Scope:
 
     def computed(self, s):
         "computed name = expr: a variable whose Formula is evaluated before each solve."
-        tree = _Tree(self)
+        tree = _Tree(self.reading(s))
         try:
             formula = Formula(tree.visit(s.expr))
             with np.errstate(all="ignore"):  # its units and shape, from inputs of 1
@@ -377,7 +512,7 @@ class _Scope:
     def eval(self, node, s):
         "node's value, read in this scope, for statement s."
         try:
-            return _Eval(self).visit(node)
+            return _Eval(self.reading(s)).visit(node)
         except (DimensionalityError, TypeError, ValueError) as e:
             raise self.error(str(e), s) from None
 
@@ -394,16 +529,13 @@ class _Scope:
                 self.groups[s.name] = {
                     m.name: self.constraint(m, s.check) for m in s.members
                 }
-        for s in self.definition.model.body:
-            if isinstance(s, Set):
-                self.apply(s)
+        for s in self.sets:
+            self.apply(s)
         for child in self.children.values():
             child.finish()
 
     def constraint(self, s, group_check=None):
         "A constraint, wrapped in what its check, or its group's, says it should be."
-        if s.override:
-            raise self.error(f"override {_LATER}", s)
         if s.check and group_check and s.check != group_check:
             raise self.error("a constraint is tight or loose, not both", s)
         check, c = s.check or group_check, self.eval(s.expr, s)
@@ -443,6 +575,7 @@ def _problem(module, pdef):
         except (DimensionalityError, TypeError, ValueError) as e:
             raise GPMError(str(e), str(module.path), pdef.line) from None
     root = _Scope(root_def, (), args, ({}, {}))
+    root.files.update((id(s), module) for s in (pdef, *pdef.body))  # its own file
     root.check_args(args, root, pdef)
     for s in pdef.body:
         if isinstance(s, Set):  # the problem is outermost of all
