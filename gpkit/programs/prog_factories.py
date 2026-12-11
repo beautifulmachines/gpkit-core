@@ -35,10 +35,11 @@ def evaluate_computed(constants, computed):
     data, varset, calls, derivs = dict(constants.items()), constants.varset, {}, {}
 
     def call(fn, step):
-        if (fn, step) not in calls:
+        "fn's value, cached by identity: a Formula holding a slice can't be hashed"
+        if (id(fn), step) not in calls:
             reads = _Reads(data, varset, step)
-            calls[fn, step] = fn(reads), reads.read
-        return calls[fn, step]
+            calls[id(fn), step] = fn(reads), reads.read
+        return calls[id(fn), step]
 
     for v, f in computed.items():
         batch = getattr(f, "original_fn", None) if v.veckey else None

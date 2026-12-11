@@ -551,8 +551,9 @@ class SignomialInequality(ScalarSingleEquationConstraint):
         ScalarSingleEquationConstraint.__init__(self, left, oper, right)
         if self.guess is None and not SignomialsEnabled:
             raise TypeError(
-                "Cannot initialize SignomialInequality"
-                " outside of a SignomialsEnabled environment."
+                "a signomial inequality needs a guess,"
+                " guess({term: share, ...}) >= posynomial,"
+                " or a SignomialsEnabled environment"
             )
         if self.oper == "<=":
             plt, pgt = self.left, self.right

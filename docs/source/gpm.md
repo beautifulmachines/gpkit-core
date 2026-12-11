@@ -269,8 +269,7 @@ not how: sweeping a value is done on the compiled model, as for any gpkit model.
   ```
 - **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
   an enclosing model or the problem. That fixes a free variable, or replaces a default. Computed
-  values and named expressions can't be set. The report lists every value set from above, and any
-  default it replaced, with where each was set.
+  values and named expressions can't be set.
 
 ## Checks
 

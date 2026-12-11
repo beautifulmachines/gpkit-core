@@ -155,8 +155,9 @@ def evaluate(node, read):
 class Formula:
     """A variable's value as an expression of fixed inputs, evaluated before each solve.
 
-    An input that is itself computed is read through its own Formula, so a
-    complex step on a constant reaches every value computed from it.
+    An input that is itself computed is read through its own function, so a
+    complex step on a constant reaches every value computed from it; one given
+    a number instead is read as that number.
     """
 
     ast: ASTNode
@@ -164,7 +165,7 @@ class Formula:
     def __call__(self, c):
         def read(ref):
             key = c.varset.resolve(ref)
-            return key.value(c) if isinstance(key.value, Formula) else c.quantity(key)
+            return c.quantity(key) if key in c else key.value(c)
 
         return evaluate(self.ast, read)
 

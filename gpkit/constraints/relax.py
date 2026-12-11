@@ -202,6 +202,7 @@ class ConstantsRelaxed(ConstraintSet):
         constants, computed = fixed_values(constraints).split_computed()
         if computed:
             kdc = VarMap(constants)
+            kdc.register_keys(computed)  # so a Formula can resolve a computed input
             problem_varkeys = constraints.problem_varkeys()
             constants.update(
                 {k: f(kdc) for k, f in computed.items() if k in problem_varkeys}

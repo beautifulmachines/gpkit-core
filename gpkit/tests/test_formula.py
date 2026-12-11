@@ -12,6 +12,7 @@ from gpkit.ast_nodes import (
     ast_from_ir,
     evaluate,
 )
+from gpkit.constraints.relax import ConstantsRelaxed
 from gpkit.display.render import LATEX, TEXT, TOML, render_ast
 
 
@@ -84,6 +85,29 @@ class TestSolve:
                 return [y >= L.sum()]
 
         assert Rod().solve(verbosity=0).cost.magnitude == pytest.approx(3)
+
+    def test_a_slice_and_an_element_of_a_computed_vector(self):
+        "A slice can't be hashed before Python 3.12; an element isn't a Formula"
+
+        class Rod(Model):
+            def setup(self):
+                x = VectorVariable(3, "x", "m", value=[1, 2, 4])
+                tail = op("sum", op("index", var(x), slice(1, None)))
+                L = VectorVariable(2, "L", "m", value=Formula(op("diff", var(x))))
+                t = Variable("t", "m", value=Formula(tail))
+                last = Variable("last", "m", value=Formula(VarNode(L[1].key.ref)))
+                self.cost = y = Variable("y", "m")
+                return [y >= t, y >= 2 * last]
+
+        assert Rod().solve(verbosity=0).cost.magnitude == pytest.approx(6)
+
+    def test_a_substituted_input_is_read_as_substituted(self):
+        m = Heater()
+        m.substitutions["dT"] = 5  # g = sqrt(5*300), not sqrt(10*300)
+        assert m.solve(verbosity=0).cost.magnitude == pytest.approx(10)
+
+    def test_relaxing_constants_evaluates_chained_values(self):
+        _ = ConstantsRelaxed(Heater())  # g reads dT, so dT must resolve
 
     @pytest.mark.filterwarnings("ignore:invalid value encountered in sqrt")  # g first
     @pytest.mark.parametrize("T_cold", [310, 300])

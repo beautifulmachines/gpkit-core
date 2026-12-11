@@ -110,6 +110,10 @@ class TestDeclarations:
         )
         assert cost(model) == pytest.approx(6, rel=1e-4)
 
+    def test_a_list_literal_is_vector_data(self, tmp_path):
+        text = "model M\n  x = [1, 2] [m]\n  y [m]\n  c: y >= sum(x)\nproblem M\n"
+        assert cost(build(tmp_path, text + "  minimize y\n")) == pytest.approx(3)
+
     def test_a_vector_sized_by_a_param(self, tmp_path):
         model = build(
             tmp_path,
@@ -239,6 +243,41 @@ class TestComputedValues:
         with pytest.raises(GPMError, match="dT is computed: set its inputs"):
             build(tmp_path, HEATER + "  dT = 5 [K]\n")
 
+    def test_nor_can_one_element_of_a_computed_vector(self, tmp_path):
+        text = """\
+            model Rod
+              x(3) [m]
+              computed L = diff(x)
+              total [m]
+              sum: total >= sum(L)
+            model Top
+              rod = Rod()
+              rod.x = [1, 2, 4] [m]
+              rod.L[0] = 5 [m]
+            problem Top
+              minimize rod.total
+            """
+        with pytest.raises(GPMError, match="L is computed: set its inputs"):
+            build(tmp_path, text)
+
+    def test_its_inputs_may_be_a_vector_given_whole(self, tmp_path):
+        text = """\
+            model Rod
+              uses x(3) [m]
+              computed L = diff(x)
+              total [m]
+              sum: total >= sum(L)
+            problem Rod
+              x = [1, 2, 4] [m]
+              minimize total
+            """
+        assert cost(build(tmp_path, text)) == pytest.approx(3)
+
+    def test_its_inputs_may_be_dimensionless(self, tmp_path):
+        text = HEATER.replace('h = 2 [W/K] "conductance"', "k = 4\n  h = 1 [W/K]")
+        text = text.replace("P >= h*dT", "P >= h*dT*s\n  computed s = sqrt(k)")
+        assert cost(build(tmp_path, text)) == pytest.approx(20)
+
 
 LAYERS = """\
 model Rod
@@ -306,6 +345,35 @@ class TestPaths:
     def test_setting_a_path_that_doesnt_exist(self, tmp_path):
         with pytest.raises(GPMError, match="store has no Q"):
             build(tmp_path, LAYERS + "  store.Q = 3\n")
+
+    def test_the_outermost_value_wins(self, tmp_path):
+        text = """\
+            model Q
+              x = 1 [m]
+            model P
+              q = Q()
+              q.x = 2 [m]
+            model Top
+              p = P()
+              p.q.x = 3 [m]
+              y [m]
+              c: y >= p.q.x
+            problem Top
+              minimize y
+            """
+        assert cost(build(tmp_path, text)) == pytest.approx(3)
+
+    def test_a_param_is_set_by_the_path_it_is_placed_at(self, tmp_path):
+        text = LAYERS.replace("rod = Rod()", "rods[2] = Rod()\n  rod = rods[1]")
+        with pytest.raises(
+            GPMError, match=r"set param N by its path: store\.rods\[1\]\.N"
+        ):
+            build(tmp_path, text + "  store.rods[-1].N = 4\n")
+
+    def test_a_placed_submodel_takes_no_argument(self, tmp_path):
+        text = LAYERS.replace("store = Store()", "store = Store(rod = 3)")
+        with pytest.raises(GPMError, match="rod is placed in Store: it takes no value"):
+            build(tmp_path, text)
 
 
 class TestAnonymousProblem:
@@ -489,10 +557,17 @@ class TestExtends:
         )
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain)
 
+    def test_a_free_variable_may_get_a_value(self, tmp_path):
+        child = "model Welded extends tanks.Tank\n  override r = 2 [m]\n"
+        assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
+
     def test_an_error_on_a_parents_line_names_its_file(self, tmp_path):
-        child = "model Welded extends tanks.Tank\n  override rho = 8000 [kg/m^2]\n"
-        with pytest.raises(GPMError, match=r"tanks\.gpm:14:"):  # the mass line
-            tank_cost(tmp_path, child)
+        child = (
+            "model Weak\n  s = 1 [MPa]\n"
+            "model Welded extends tanks.Tank\n  override wall = Weak()\n"
+        )
+        with pytest.raises(GPMError, match=r"tanks\.gpm:13: wall has no sigma"):
+            tank_cost(tmp_path, child)  # 13 is the stress line
 
     def test_its_class_extends_the_parents(self, tmp_path):
         main = 'import "tanks.gpm" as tanks\nmodel Welded extends tanks.Tank\n'
@@ -509,8 +584,10 @@ class TestExtends:
             ("rho = 1 [kg/m^3]", "rho is declared in tanks.Tank: write override"),
             ("override e = 1", "override e matches nothing in tanks.Tank"),
             ("override geometry.area: r >= 1 [m]", "geometry.area matches nothing"),
-            ("override r = 1 [m]", "override r must stay a variable"),
+            ("override rho = 8000 [kg/m^3]*r/r", "override rho must stay a variable"),
+            ("override wall = 3 [MPa]", "override wall must stay a submodel"),
             ("override r [s]", r"override r must keep \[m\]"),
+            ("override rho = 8 [kg/m^2]", r"override rho must keep \[kg/m\^3\]"),
             ("override t(2) [m]", "override t must keep its shape"),
         ],
     )
@@ -623,6 +700,9 @@ class TestErrors:
             ("p[3] = 2 [m]", "an array places a model", 3),
             ("tight c: x == 2 [m]", "tight on an equality checks nothing", 3),
             ("loose g:\n    tight x >= 1 [m]", "tight or loose, not both", 4),
+            ("y [m]\n  c: x + y >= 1 [m]", "a signomial inequality needs a guess", 4),
+            ("y [m]\n  c: x + y == 1 [m]", "signomial equalities aren't supported", 4),
+            ("c: x >= foo(x)", "foo isn't a GPM function", 3),
         ],
     )
     def test_build_errors_name_their_line(self, tmp_path, body, match, line):
@@ -630,6 +710,11 @@ class TestErrors:
         with pytest.raises(GPMError, match=match) as err:
             build(tmp_path, text)
         assert err.value.line == line
+
+    def test_a_problem_on_a_model_holds_values_and_an_objective(self, tmp_path):
+        text = "model M\n  x [m]\nproblem M\n  c: x >= 1 [m]\n  minimize x\n"
+        with pytest.raises(GPMError, match="a problem on a model holds values"):
+            build(tmp_path, text)
 
     def test_a_child_use_must_be_bound(self, tmp_path):
         with pytest.raises(GPMError, match=r"uses V is never bound \(in tank\)"):

@@ -52,7 +52,6 @@ _OPS = {
 }  # fmt: skip
 _BUILTINS = {"pi": pi}
 _CALLS = {"linspace", "sum", "guess", *FUNCTIONS}  # built-in; any other call places
-_LATER = "isn't supported yet"
 
 
 def load(path, problem=None) -> Model:
@@ -163,26 +162,47 @@ def _merge(definition, lines, files):
     return (*own_sets, *sets, *named.values()), files
 
 
-_KINDS = {Var: "variable", Use: "use", Param: "param", Constraint: "constraint"}
+_KINDS = {
+    Var: "variable", Use: "use", Param: "param", Constraint: "constraint", Group: "group"
+}  # fmt: skip
 
 
 def _kind(s):
-    "What kind of declaration s is, in words."
-    if isinstance(s, Assign):
-        return "computed value" if s.computed else "assignment"
-    return _KINDS.get(type(s), "group")
+    "What s declares, in words: data and a free variable are both variables."
+    if not isinstance(s, Assign):
+        return _KINDS[type(s)]
+    if s.computed:
+        return "computed value"
+    if isinstance(s.expr, ast.Constant | Quantity):
+        return "variable"
+    return "submodel" if _places(s) else "named expression"
+
+
+def _places(s):
+    "Whether an assignment places a submodel: calls something not built in."
+    return (
+        isinstance(s.expr, ast.Call) and getattr(s.expr.func, "id", None) not in _CALLS
+    )
 
 
 def _check_replacement(definition, old, new):
     "An override keeps the kind it replaces, and a variable's units and shape."
     if _kind(old) != _kind(new):
         raise definition.error(f"override {new.name} must stay a {_kind(old)}", new)
-    if not isinstance(new, Var | Use):
+    if _kind(new) not in ("variable", "use"):
         return
-    if _dims(old.units) != _dims(new.units):
-        raise definition.error(f"override {new.name} must keep [{old.units}]", new)
-    if _text(old.shape) != _text(new.shape):
+    if _dims(_units(old)) != _dims(_units(new)):
+        raise definition.error(f"override {new.name} must keep [{_units(old)}]", new)
+    declared = isinstance(old, Var | Use) and isinstance(new, Var | Use)
+    if declared and _text(old.shape) != _text(new.shape):  # data's is its value's
         raise definition.error(f"override {new.name} must keep its shape", new)
+
+
+def _units(s):
+    "A variable's units as written: data's, or a declaration's."
+    if isinstance(s, Assign):
+        return getattr(s.expr, "units", "")
+    return s.units
 
 
 def _dims(units):
@@ -321,10 +341,13 @@ class _Scope:
 
     def check_args(self, args, placer, s):
         "Each argument names something here a value can be given to, or placer errs at s."
+        model = self.definition.model.name
         for name in args:
-            if not isinstance(self.statements.get(name), Var | Use | Param | Assign):
-                model = self.definition.model.name
+            declared = self.statements.get(name)
+            if not isinstance(declared, Var | Use | Param | Assign):
                 raise placer.error(f"{model} has no {name} to set", s)
+            if isinstance(declared, Assign) and _places(declared):
+                raise placer.error(f"{name} is placed in {model}: it takes no value", s)
 
     def error(self, message, s):
         "An error at statement s, naming its file, its line and this scope's path."
@@ -394,10 +417,7 @@ class _Scope:
         "name = expr: a submodel, a literal's variable, a named expression or computed."
         if s.computed:
             return self.computed(s)
-        if (
-            isinstance(s.expr, ast.Call)
-            and getattr(s.expr.func, "id", None) not in _CALLS
-        ):
+        if _places(s):
             func = self.eval(s.expr.func, s)
             if isinstance(func, _Def):
                 return self.place(s, func)
@@ -405,7 +425,7 @@ class _Scope:
             raise self.error("an array places a model: name[N] = Model(...)", s)
         if isinstance(s.expr, ast.Constant | Quantity):
             magnitude, units = _literal(s.expr)
-            return self.variable(s, units, None, magnitude)
+            return self.variable(s, units, np.shape(magnitude) or None, magnitude)
         if s.name in self.args:
             raise self.error(f"{s.name} is an expression: set its inputs", s)
         return self.eval(s.expr, s)
@@ -423,11 +443,14 @@ class _Scope:
         units = f"{probe.units:~}" if hasattr(probe, "units") else None
         return self.variable(s, units, np.shape(probe) or None, formula)
 
+    def fixed(self, key):
+        "Whether key has a value: its own, or one set on it or its whole vector."
+        return key.value is not None or bool({key, key.veckey} & self.values.keys())
+
     def check_reached(self, used):
         "Every free variable here and below is in a constraint or the objective."
         for key, s in self.own.items():
-            free = key.value is None and not {key, key.veckey} & self.values.keys()
-            if free and key not in used:
+            if not self.fixed(key) and key not in used:
                 raise self.error(
                     f"{s.name} is free but reaches no constraint,"
                     " so it would have no value",
@@ -440,7 +463,7 @@ class _Scope:
         "Every computed value's inputs are fixed, here and below, once all are set."
         for s, inputs in self.computed_inputs:
             for key in inputs:
-                if key.value is None and key not in self.values:
+                if not self.fixed(key):
                     raise self.error(
                         f"{s.name} is computed from {key.name}, which isn't fixed", s
                     )
@@ -462,19 +485,28 @@ class _Scope:
         return v
 
     def apply(self, s):
-        "A Set line's value, on a variable; a param it names was chosen as it resolved."
+        """A Set line's value, on a variable.
+
+        A param it names was chosen as its scope resolved, matched by the path as
+        written, before any scope it passes through existed.
+        """
         if isinstance(s.target, ast.Attribute):
-            owner = self.eval(s.target.value, s)
+            owner, name = self.eval(s.target.value, s), s.target.attr
             statements = owner.statements if isinstance(owner, _Scope) else {}
-            if isinstance(statements.get(s.target.attr), Param):
-                return
+            if isinstance(statements.get(name), Param):
+                if (*owner.path, name) in self.chosen:
+                    return
+                if owner.path[: len(self.path)] != self.path:
+                    raise self.error(f"{name} is set from above, where it's placed", s)
+                path = ".".join((*owner.path[len(self.path) :], name))
+                raise self.error(f"set param {name} by its path: {path}", s)
         self.set(self.eval(s.target, s), self.eval(s.expr, s), s)
 
     def set(self, target, value, s):
         "A value set from above on one of the problem's variables, at statement s."
         if not hasattr(target, "key"):
             raise self.error("a value is set only on a variable", s)
-        if isinstance(target.key.value, Formula):
+        if callable(target.key.value):  # a Formula, or one element of its vector
             raise self.error(f"{target.key.name} is computed: set its inputs", s)
         if getattr(value, "vks", None) or isinstance(value, _Scope | _Def | _Module):
             raise self.error(f"{target.key.name} takes a fixed value, not {value}", s)
@@ -543,16 +575,18 @@ class _Scope:
                 self.groups[s.name] = {
                     m.name: self.constraint(m, s.check) for m in s.members
                 }
-        for s in self.sets:
-            self.apply(s)
         for child in self.children.values():
             child.finish()
+        for s in reversed(self.sets):  # the outermost value wins: it is written last
+            self.apply(s)
 
     def constraint(self, s, group_check=None):
         "A constraint, wrapped in what its check, or its group's, says it should be."
         if s.check and group_check and s.check != group_check:
             raise self.error("a constraint is tight or loose, not both", s)
         check, c = s.check or group_check, self.eval(s.expr, s)
+        if isinstance(c, bool):  # == on a posynomial compares; only a monomial builds
+            raise self.error("signomial equalities aren't supported", s)
         if not check:
             return c
         if c.oper == "=":
@@ -595,7 +629,7 @@ def _problem(module, pdef):
         if isinstance(s, Set):  # the problem is outermost of all
             root.chosen[_names(s.target)] = (root, s)
         elif pdef.model and not isinstance(s, Assign | Objective):
-            raise root.error(f"{type(s).__name__.lower()} {_LATER}", s)
+            raise root.error("a problem on a model holds values and an objective", s)
     objectives = [s for s in pdef.body if isinstance(s, Objective)]
     if len(objectives) != 1:
         raise root.error("a problem has one minimize or maximize", pdef)
@@ -623,7 +657,7 @@ class _Eval(ast.NodeVisitor):
         self.names = names
 
     def generic_visit(self, node):
-        raise ValueError(f"{type(node).__name__} {_LATER} here")
+        raise ValueError(f"{ast.unparse(node)} isn't a GPM expression")
 
     def visit_Constant(self, node):
         return node.value
@@ -679,7 +713,7 @@ class _Eval(ast.NodeVisitor):
         if name in ("sum", "guess") and len(node.args) == 1 and not node.keywords:
             arg = self.visit(node.args[0])
             return arg.sum() if name == "sum" else guess(arg)
-        raise ValueError(f"calling {ast.unparse(node.func)} {_LATER} here")
+        raise ValueError(f"{ast.unparse(node.func)} isn't a GPM function")
 
     def visit_Compare(self, node):
         (op,), (right,) = node.ops, node.comparators
@@ -697,7 +731,8 @@ _TREE_OPS = {
 
 def _ones(key):
     "A value in key's units and of its shape, for working out a formula's."
-    return np.ones(key.shape if key.idx is None and key.shape else ()) * key.units
+    ones = np.ones(key.shape if key.idx is None and key.shape else ())
+    return ones if key.units is None else ones * key.units
 
 
 class _Tree(_Eval):
