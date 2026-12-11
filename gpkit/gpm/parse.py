@@ -217,6 +217,14 @@ def _closing(tokens, start):
     return None
 
 
+def _units(tokens):
+    "A units bracket's text as written: a gap between tokens multiplies, as in N m."
+    return "".join(
+        (" " if i and tokens[i - 1].end != tok.start else "") + tok.string
+        for i, tok in enumerate(tokens)
+    )
+
+
 def _numeric(node):
     "Whether node is made of numbers alone."
     if isinstance(node, ast.Constant):
@@ -418,7 +426,7 @@ class _Parser:
             shape, i = self.expr(toks[i + 1 : end], line), end + 1
         if i < len(toks) and toks[i].string == "[":
             end = _closing(toks, i)
-            units, i = "".join(tok.string for tok in toks[i + 1 : end]), end + 1
+            units, i = _units(toks[i + 1 : end]), end + 1
         if not toks or i != len(toks):
             raise self.error(
                 "can't read this line: a declaration is name [units], an assignment"
@@ -489,7 +497,7 @@ class _Parser:
             if tok.string == "[" and spaced and self.operand(prev):
                 end = _closing(toks, i)
                 key = f"{_UNITS}{len(units)}"
-                units[key] = "".join(t.string for t in toks[i + 1 : end])
+                units[key] = _units(toks[i + 1 : end])
                 pieces.append(f"[{key}]")
                 i = end + 1
                 continue

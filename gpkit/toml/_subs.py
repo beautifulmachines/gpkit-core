@@ -6,6 +6,7 @@ from pathlib import Path
 
 from ..constraints.set import fixed_values
 from ..units import qty
+from ..util.lineage import segments
 from ._parser import TomlParseError, _parse_var_spec
 from ._printer import _emit_lines
 
@@ -29,7 +30,7 @@ def _format_subs_number(v):
 
 def _lineage_path(model):
     """Return the dotted class-name path for a model, e.g. 'Mission.Aircraft'."""
-    return ".".join(name for (name, _) in model.lineage)
+    return ".".join(segments(model.lineage, modelnums=False))
 
 
 def save_subs(model, path=None):

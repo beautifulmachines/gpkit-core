@@ -46,7 +46,7 @@ def load(path, problem=None) -> Model:
 
     problem names the problem's root model, when the file has more than one.
     """
-    module = _Module(Path(path), {})
+    module = _Module(Path(path), {}, {})
     found = [p for p in module.file.problems if problem in (None, p.model)]
     if len(found) != 1:
         which = "problem" if problem is None else f"problem {problem}"
@@ -65,13 +65,13 @@ class _Def:
 class _Module:
     "One file's names: its models, consts and imports."
 
-    def __init__(self, path, loaded):
+    def __init__(self, path, loaded, consts):
         loaded[path.resolve()] = self
         self.path, self.file = path, parse(path.read_text(), str(path))
-        self.names, self.consts = {}, {}
+        self.names, self.consts = {}, consts  # every file's, by name: a const's ref
         for imp in self.file.imports:
             target = path.parent / imp.path
-            module = loaded.get(target.resolve()) or _Module(target, loaded)
+            module = loaded.get(target.resolve()) or _Module(target, loaded, consts)
             self.claim({imp.alias: module} if imp.alias else module.names, imp.line)
         self.claim({m.name: _Def(m, self) for m in self.file.models})
         self.claim({c.name: c for c in self.file.consts})
@@ -88,14 +88,16 @@ class _Module:
         if value is None:
             raise ValueError(f"{name} isn't defined")
         if isinstance(value, Assign):  # a const: a variable owned by no model
-            if name not in self.consts:
+            statement, variable = self.consts.get(name, (value, None))
+            if statement is not value:
+                raise ValueError(f"const {name} is defined in two files")
+            if variable is None:
                 if not isinstance(value.expr, ast.Constant | Quantity):
                     raise ValueError(f"const {name} is a number, with its units")
                 magnitude, units = _literal(value.expr)
-                self.consts[name] = Variable(
-                    name, units, value.description, value=magnitude
-                )
-            return self.consts[name]
+                variable = Variable(name, units, value.description, value=magnitude)
+                self.consts[name] = value, variable
+            return variable
         return value
 
 
@@ -282,6 +284,10 @@ def _problem(module, pdef):
     if len(objectives) != 1:
         raise root.error("a problem has one minimize or maximize", pdef.line)
     root.finish()
+    for key in root.own:
+        if key.name in module.consts:
+            line = root.statements[key.name].line
+            raise root.error(f"{key.name} is both a const and a root variable", line)
     for s in pdef.body:
         if isinstance(s, Set):
             root.set(root.eval(s.target, s.line), root.eval(s.expr, s.line), s.line)

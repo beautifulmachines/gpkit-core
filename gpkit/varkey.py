@@ -191,9 +191,7 @@ class VarKey:
     @property
     def models(self):
         "Returns a tuple of just the names of models in self.lineage"
-        if not self.lineage:
-            return ()
-        return next(zip(*self.lineage))
+        return tuple(segments(self.lineage, modelnums=False))
 
     def __eq__(self, other):
         if isinstance(other, str):

@@ -135,6 +135,16 @@ class TestDeclarations:
         assert eta.units == ""
         assert (x.units, show(x.shape)) == ("m/s", "N - 1")
 
+    def test_units_keep_their_spelling_and_a_space_multiplies(self):
+        "Run together, N m would be Nm, which pint reads as number*meter"
+        T, rho = body("T [N m]\nrho [kg/m^3]")
+        (c,) = body("c: T >= 2 [ft lbf]")
+        assert (T.units, rho.units, show(c.expr)) == (
+            "N m",
+            "kg/m^3",
+            "T >= (2 [ft lbf])",
+        )
+
     def test_uses(self):
         p, eta, pipe = body('uses p [Pa]\nuses eta [-]\nuses pipe "the pipe"')
         assert (p.units, eta.units, pipe.units) == ("Pa", "-", None)

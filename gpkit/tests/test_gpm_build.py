@@ -158,6 +158,24 @@ class TestDeclarations:
         )
         assert cost(model) == pytest.approx(4 * 9.81)
 
+    def test_a_consts_path_is_its_name_so_no_other_may_claim_it(self, tmp_path):
+        drop = """\
+            import "a.gpm" as a
+            import "b.gpm" as b
+            model Drop
+              h [m]
+              t = 2 [s]
+              fall: h >= a.g*t^2
+              {line}
+            problem Drop
+              minimize h
+            """
+        g = 'const g = 9.81 [m/s^2] "gravity"\n'
+        with pytest.raises(GPMError, match="g is both a const and a root variable"):
+            build(tmp_path, drop.format(line="g [m/s^2]"), a=g, b=g)
+        with pytest.raises(GPMError, match="const g is defined in two files"):
+            build(tmp_path, drop.format(line="rise: h >= b.g*t^2"), a=g, b=g)
+
 
 class TestErrors:
     @pytest.mark.parametrize(

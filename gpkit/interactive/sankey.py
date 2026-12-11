@@ -14,7 +14,7 @@ from ..constraints import ArrayConstraint
 from ..display.naming import display_names
 from ..display.render import TEXT, render
 from ..display.spelling import unitstr
-from ..util.lineage import lineagestr
+from ..util.lineage import lineagestr, segment
 
 INSENSITIVE = 1e-2
 EPS = 1e-10
@@ -108,7 +108,7 @@ class Sankey:
         if not labeled and isnamedmodel(cset):
             if cset is not self.cset:  # top-level, no need to switch targets
                 switchedtarget = target
-                target = self.add_node(target, cset.lineage[-1][0])
+                target = self.add_node(target, segment(cset.lineage[-1], False))
             if vk is None:
                 total_sens += self.linkfixed(cset, target)
         elif isinstance(cset, ArrayConstraint) and cset.constraints.size > 1:
