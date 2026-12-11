@@ -26,7 +26,7 @@ from ..ast_nodes import (
 from ..constraints.loose import Loose
 from ..constraints.tight import Tight
 from ..model import Model
-from ..nomials import ArrayVariable, Variable, guess
+from ..nomials import ArrayVariable, NomialArray, Variable, guess
 from ..units import DimensionalityError, units
 from .parse import (
     Assign,
@@ -115,12 +115,47 @@ class _Module:
 
 
 def _names(node):
-    "A path's parts, as written: (tank, SF) for tank.SF, (x, 2) for x[2]."
+    "A path's parts, as its scopes name them: (points[2], P) for points[2].P."
     if isinstance(node, ast.Name):
         return (node.id,)
     if isinstance(node, ast.Attribute):
         return (*_names(node.value), node.attr)
-    return (*_names(node.value), ast.unparse(node.slice))
+    *head, last = _names(node.value)
+    return (*head, f"{last}[{ast.unparse(node.slice)}]")
+
+
+def _ndim(definition, name):
+    "How many axes definition declares name with, read from its syntax."
+    body = definition.model.body
+    declared = (s for s in body if getattr(s, "name", None) == name)
+    shape = getattr(next(declared, None), "shape", None)
+    if shape is None:
+        return 0
+    return len(shape.elts) if isinstance(shape, ast.Tuple) else 1
+
+
+class _Array:
+    "A placed array of submodels: points[2] is one, points.x is x across them."
+
+    def __init__(self, elements):
+        self.elements = elements
+
+    def __len__(self):
+        return len(self.elements)
+
+    def __getitem__(self, idx):
+        picked = self.elements[idx]
+        return _Array(picked) if isinstance(idx, slice) else picked
+
+    def part(self, name):
+        "name in every element: an array of scopes, or a vector, the array's axis first."
+        parts = [element.part(name) for element in self.elements]
+        if all(isinstance(p, _Scope | _Array) for p in parts):
+            return _Array(parts)
+        out = np.empty((len(parts), *(np.shape(parts[0]) if parts else ())), object)
+        for i, p in enumerate(parts):
+            out[i] = p
+        return out.view(NomialArray)
 
 
 def _literal(node):
@@ -201,15 +236,23 @@ class _Scope:
         if isinstance(s, Use):
             if s.name not in self.args:
                 raise self.error(f"uses {s.name} is never bound", s.line)
-            return self.args[s.name]
+            value = self.args[s.name]
+            if s.units is not None:  # a variable use, whose shape is declared
+                shape = () if s.shape is None else self.eval(s.shape, s.line)
+                shape = (shape,) if isinstance(shape, int) else tuple(shape)
+                if np.shape(value) != shape:
+                    raise self.error(
+                        f"uses {s.name} has shape {shape},"
+                        f" but is bound to shape {np.shape(value)}",
+                        s.line,
+                    )
+            return value
         return self.assigned(s)
 
     def assigned(self, s):
         "name = expr: a submodel, a literal's variable, a named expression or computed."
         if s.computed:
             return self.computed(s)
-        if s.count is not None:
-            raise self.error(f"an array of submodels {_LATER}", s.line)
         if (
             isinstance(s.expr, ast.Call)
             and getattr(s.expr.func, "id", None) not in _CALLS
@@ -217,6 +260,8 @@ class _Scope:
             func = self.eval(s.expr.func, s.line)
             if isinstance(func, _Def):
                 return self.place(s, func)
+        if s.count is not None:
+            raise self.error("an array places a model: name[N] = Model(...)", s.line)
         if isinstance(s.expr, ast.Constant | Quantity):
             magnitude, units = _literal(s.expr)
             return self.variable(s, units, None, magnitude)
@@ -285,14 +330,47 @@ class _Scope:
         self.values[target.key] = getattr(value, "value", value)
 
     def place(self, s, definition):
-        "A submodel this scope places, its arguments read here."
+        """A submodel this scope places, or an array of them, its arguments read here.
+
+        An argument to an array broadcasts over it as numpy does, the array's axis
+        first: one with an axis more than its declaration has a value per element.
+        """
         if s.expr.args:
             raise self.error(
                 "arguments to a submodel are named: Model(x = ...)", s.line
             )
         args = {kw.arg: self.eval(kw.value, s.line) for kw in s.expr.keywords}
-        child = _Scope(definition, (*self.path, s.name), args, self.shared, s.line)
-        self.children[s.name] = child
+        if s.count is None:
+            return self.child(s.name, definition, args, s.line)
+        n = self.eval(s.count, s.line)
+        if not isinstance(n, int) or isinstance(n, bool) or n < 0:
+            raise self.error(f"{s.name} needs a whole number of elements", s.line)
+        each = set()
+        for name, value in args.items():
+            shape = (len(value),) if isinstance(value, _Array) else np.shape(value)
+            if len(shape) == _ndim(definition, name) + 1:
+                if shape[0] != n:
+                    raise self.error(
+                        f"{s.name} has {n} elements, but {name} has {shape[0]} values",
+                        s.line,
+                    )
+                each.add(name)
+        return _Array(
+            [
+                self.child(
+                    f"{s.name}[{i}]",
+                    definition,
+                    {k: v[i] if k in each else v for k, v in args.items()},
+                    s.line,
+                )
+                for i in range(n)
+            ]
+        )
+
+    def child(self, name, definition, args, line):
+        "One submodel placed here, under name."
+        child = _Scope(definition, (*self.path, name), args, self.shared, line)
+        self.children[name] = child
         return child
 
     def eval(self, node, line):
@@ -410,7 +488,7 @@ class _Eval(ast.NodeVisitor):
 
     def visit_Attribute(self, node):
         base = self.visit(node.value)
-        if isinstance(base, _Scope):
+        if isinstance(base, _Scope | _Array):
             return base.part(node.attr)
         if not isinstance(base, _Module):
             raise TypeError(f"{ast.unparse(node.value)} has no parts")

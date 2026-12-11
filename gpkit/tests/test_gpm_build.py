@@ -347,6 +347,96 @@ class TestAnonymousProblem:
         assert cost(build(tmp_path, text)) == pytest.approx(20)
 
 
+PUMPS = """\
+model Point
+  uses Q [m^3/s]
+  k = 2 [W*s/m^3]
+  P [W]
+  power: P >= k*Q
+model Pumps
+  param N = 3
+  points[N] = Point(Q = [2, 5, 8] [m^3/s])
+  total [W]
+  sum: total >= sum(points.P)
+problem Pumps
+  minimize total
+"""
+
+
+class TestArrays:
+    "Each element is a scope; an argument broadcasts, the array's axis first"
+
+    def test_an_argument_per_element(self, tmp_path):
+        model = build(tmp_path, PUMPS)
+        assert cost(model) == pytest.approx(2 * 15)
+        assert {"points[0].power", "points[2].power", "sum"} <= set(
+            model.to_ir()["constraints"]
+        )
+
+    def test_an_argument_for_every_element(self, tmp_path):
+        text = PUMPS.replace("Point(Q = [2, 5, 8] [m^3/s])", "Point(Q = 1 [m^3/s])")
+        assert cost(build(tmp_path, text)) == pytest.approx(2 * 3, rel=1e-4)
+
+    def test_one_element_by_path(self, tmp_path):
+        text = PUMPS + "  points[1].k = 4 [W*s/m^3]\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(2 * 2 + 4 * 5 + 2 * 8)
+        floor = PUMPS.replace(
+            "  total [W]", "  floor: points[2].P >= 20 [W]\n  total [W]"
+        )
+        assert cost(build(tmp_path, floor)) == pytest.approx(2 * 2 + 2 * 5 + 20)
+
+    def test_neighbors_couple_through_a_vector_owned_above(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model Segment
+              uses T_in [K]
+              uses T_out [K]
+              rise: T_out >= 1.1*T_in
+            model Chain
+              param N = 3
+              T(N + 1) [K]
+              segments[N] = Segment(T_in = T[:-1], T_out = T[1:])
+              start: T[0] >= 300 [K]
+            problem Chain
+              minimize T[3]
+            """,
+        )
+        assert cost(model) == pytest.approx(300 * 1.1**3)
+
+    def test_a_vector_across_an_array_and_a_size_from_a_param(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model Pack
+              param N = 2
+            model Cell
+              x(2) [kg]
+              each: x >= 1 [kg]
+            model Battery
+              pack = Pack()
+              cells[pack.N] = Cell()
+              total [kg]
+              sum: total >= sum(cells.x)
+            problem Battery
+              minimize total
+            """,
+        )
+        assert cost(model) == pytest.approx(4)
+
+    @pytest.mark.parametrize(
+        ("old", "new", "match"),
+        [
+            ("[2, 5, 8] [m^3/s]", "[2, 5] [m^3/s]", "3 elements, but Q has 2 values"),
+            ("points[N]", "points[1.5]", "points needs a whole number of elements"),
+            ("uses Q [m^3/s]", "uses Q(2) [m^3/s]", r"Q has shape \(2,\), but is"),
+        ],
+    )
+    def test_errors(self, tmp_path, old, new, match):
+        with pytest.raises(GPMError, match=match):
+            build(tmp_path, PUMPS.replace(old, new))
+
+
 def warned(sol, category):
     "The refs of the constraints a solution warns about, in one category."
     return [w["subject"].ref for w in sol.meta["warnings"].get(category, ())]
@@ -402,7 +492,7 @@ class TestErrors:
             ("y [m]\n  computed d = x - y\n  c: x >= d", "d is computed from x,", 4),
             ("computed d = x - 1 [s]\n  c: x >= d", "Cannot convert", 3),
             ("n = linspace(0, 1 [m], 3)", "linspace takes numbers", 3),
-            ("p[3] = M()", "an array of submodels isn't supported yet", 3),
+            ("p[3] = 2 [m]", "an array places a model", 3),
             ("tight c: x == 2 [m]", "tight on an equality checks nothing", 3),
             ("loose g:\n    tight x >= 1 [m]", "tight or loose, not both", 4),
         ],

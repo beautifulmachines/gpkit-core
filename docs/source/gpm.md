@@ -127,8 +127,11 @@ Every use must be bound; a model with unbound uses runs only as the root of a pr
 
 ### Arrays and vectors
 
-`name[N] = Model(...)` places an array of N submodels. An argument is either the same for every
-element or a list of N values, one per element.
+`name[N] = Model(...)` places an array of N submodels, `name[0]` to `name[N-1]`. An argument
+broadcasts over the array as numpy does, the array's axis first: one shaped as its declaration is
+the same for every element, and one with an extra leading axis of length N has a value per
+element. A vector across an array has the array's axis first too: `points.x[i]` is
+`points[i].x`.
 
 Vectors are variables along a dimension, such as stations along a beam or steps in time, sliced
 and summed in constraints. Arrays are submodels repeated with different data, such as operating
