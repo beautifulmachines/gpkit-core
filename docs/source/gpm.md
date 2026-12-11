@@ -82,7 +82,8 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 | `r [m] "radius"` | a variable this model owns, free |
 | `rho = 800 [kg/m^3]` | a variable this model owns, with a default value |
 | `x(N) [m]` | a vector variable; its length is param arithmetic |
-| `V = m_air/rho` | a named expression, or a computed value if every input is fixed (see below) |
+| `V = m_air/rho` | a named expression: a monomial or posynomial, with no variable of its own |
+| `computed dT = T_hot - T_cold` | a variable computed from fixed inputs before each solve |
 | `uses p [Pa]` | a variable this model uses and another model owns |
 | `uses q(N) [Pa]` | a vector use, given whole |
 | `uses pipe "the pipe this flow runs through"` | a given submodel |
@@ -101,8 +102,8 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
 - **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
-  `problem`, `extends`, `uses`, `param`, `override`, `tight`, `range`, `minimize` and
-  `maximize`.
+  `problem`, `extends`, `uses`, `param`, `computed`, `override`, `tight`, `range`, `minimize`
+  and `maximize`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
 - **A ref is a path from the problem's root.** Units are an attribute, not part of the ref, so a
@@ -138,6 +139,10 @@ Neighboring elements couple through a vector owned above, bound per element:
 submodels' params, `E(charge.N + discharge.N + 1) [J]`, and an array's length may be another
 submodel's param, `cells[pack.Ns]`. Params are fixed when the model is built, before any solve,
 so a free variable can't size a vector or an array.
+
+`linspace(start, stop, N)` makes a vector of numbers when the model is built, as param arithmetic
+does: `eta = linspace(0, 1, N)` is data, and `x = L*linspace(0, 1, N)` is a vector of named
+expressions.
 
 ### Owned and given submodels
 
@@ -184,34 +189,26 @@ scope's path plus its name, and sensitivities and checks are reported by that re
 
 ## Computed values
 
-`name = expression` declares one of three things, decided by its inputs:
+`name = expression` declares one of three things:
 
-- **data**, if it is a literal: `SF = 1.5`;
-- a **computed value**, if every input is fixed (data, constants, params, other computed values,
-  or fixed variables reached by path). It is evaluated to a number before each solve.
-- a **named expression**, if any input is free. It names a monomial or posynomial, such as
-  `V = m_air/rho`, and adds no variable: each use of the name is replaced by the expression.
+- **data**, if the expression is a literal, e.g. `SF = 1.5`;
+- a **named expression**, if it is a monomial or posynomial, e.g. `V = m_air/rho`. It adds no
+  variable: each use of the name is replaced by the expression.
+- a **computed value**, if the line starts with `computed`, e.g. `computed dT = T_hot - T_cold`.
+  It is a variable whose value is evaluated before each solve, so every input must be fixed:
+  data, constants, params, other computed values, or variables given a value.
 
-A computed value is never a constraint, and never involves a free variable. Computed values are
-the only place `sqrt`, `exp`, `log`, `cos`, `sin`, `linspace`, `diff` and subtraction are
-allowed:
+Computed values are the only place `sqrt`, `exp`, `log`, `cos`, `sin`, `diff` and subtraction
+are allowed; anywhere else they aren't GP-compatible.
 
-```text
-x = linspace(0, L, N)
-dT = T_hot - T_cold
-```
-
-- A computed value is re-evaluated at every solve, so changing `T_hot` changes `dT`, including
-  at each point of a sweep. It must be positive: one that isn't, at any point, is an error that
-  names its line and the values of its inputs.
+- **It is re-evaluated before every solve,** so changing `T_hot` changes `dT`, including at each
+  point of a sweep. One that isn't positive is an error.
+- **It appears in the solution** with its value, so a GP-form expression of fixed inputs may be
+  marked `computed` just to show it: a pipe's area, `computed A = pi*d^2/4`, with `d` given.
 - **Sensitivities chain through it exactly.** An input's sensitivity is its own plus, for each
   computed value `f` it feeds, the sensitivity of `f` times `∂log f/∂log x`. That log-derivative
   is computed by the complex step, `Im f(x(1 + ih)) / (h·Re f)` with `h = 1e-30`, which is exact
-  to machine precision. This requires each function to be analytic, so `abs`, `min` and `max` are
-  not allowed.
-- **A change of kind never changes the math.** If an input becomes free, a line that is valid in
-  a constraint becomes a named expression with the same value and sensitivities. A line that
-  subtracts or calls a function fails, and the error names the input that must be fixed.
+  to machine precision for the analytic functions above.
 - **A computed value or a named expression can't be set from above.** Set its inputs instead.
 
 ## Model params and inheritance
@@ -282,11 +279,11 @@ Building a model is an error, with a message that names the file, line and path,
 - a child reuses a parent's name without `override`, or `override` matches nothing;
 - a use is left unbound;
 - a value is set on a path that doesn't exist, or on a computed value or named expression;
-- a computed value subtracts or calls a function on an input that isn't fixed;
+- a computed value has an input that isn't fixed;
+- subtraction or a function appears outside a computed value, where it isn't GP-compatible;
 - a given submodel or a chosen model lacks a path its reader names;
 - a constraint marked `tight` is an equality;
 - a declared variable reaches no constraint and not the objective. A variable reaches a
   constraint by appearing in it, or in a named expression, computed value or argument that does.
 
-A computed value that isn't positive can only be found when it is evaluated, so that error comes
-at solve time, at the solve or sweep point where it happens.
+A computed value that isn't positive is an error when it is evaluated, at solve time.
