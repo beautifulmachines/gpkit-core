@@ -344,11 +344,11 @@ class WingAero(Model):
 Multi-condition analysis combines multiple Perf instances (one per operating condition) with
 coupling constraints between them. Use `Vectorize(N)` to create N simultaneous instances.
 
-A complete working example of this pattern is in `gpkit/examples/uav.py`: a fixed-wing UAV
-with two mission legs (outbound and return) plus a sprint condition. `Wing`, `Engine`, and
-`Aircraft` are Component models; `FlightState`, `WingAero`, and `PropulsionPerf` are Perf
-models; `MissionLeg` orchestrates one leg with `Vectorize`; and `UAV` is the named top-level
-model with a `default()` classmethod.
+A complete working example of this pattern, written in GPM, is `gpkit/examples/uav.gpm`: a
+fixed-wing UAV with two mission legs (outbound and return) plus a sprint condition. `Wing`,
+`Engine`, and `Aircraft` are Component models; `WingAero` and `PropulsionPerf` are Perf models,
+which `FlightPoint` places once per flight condition; and `Mission` holds the weight chain that
+couples the legs.
 
 ```python
 class Mission(Model):

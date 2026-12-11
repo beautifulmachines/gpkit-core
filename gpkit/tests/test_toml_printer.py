@@ -10,7 +10,6 @@ from gpkit import Model, Variable, Vectorize, VectorVariable, guess, units
 from gpkit.ast_nodes import ConstNode, ExprNode, UnitsNode, VarNode
 from gpkit.constraints.set import fixed_values
 from gpkit.display.render import exact_number
-from gpkit.examples.uav import UAV
 from gpkit.exceptions import InvalidGPConstraint
 from gpkit.tests.test_printing import Opaque
 from gpkit.toml import load_toml
@@ -167,8 +166,7 @@ class TestToToml:
 
     def test_units_only_constant_in_constraint(self):
         """Regression test: a bare `1 * units(...)` normalization constant
-        (e.g. used to non-dimensionalize before a fractional power, as in
-        gpkit.examples.uav.Engine) produced a UnitsNode in the AST that
+        (e.g. used to non-dimensionalize before a fractional power) produced a UnitsNode in the AST that
         crashed to_toml() with 'Cannot render AST node: UnitsNode'.
 
         P is declared in kW while P_ref is exactly 1 W, so the (P/P_ref)
@@ -314,23 +312,6 @@ class TestRoundTrip:
         sol1, sol2 = self._round_trip("docs/source/examples/toml/simpleflight.toml")
         assert mag(sol1["D"]) == pytest.approx(mag(sol2["D"]), rel=1e-5)
         assert mag(sol1["W"]) == pytest.approx(mag(sol2["W"]), rel=1e-5)
-
-    def test_uav_round_trip(self):
-        """gpkit.examples.uav.UAV: a modular multi-model example whose
-        Mission submodel instantiates AircraftPerf (and its own children,
-        FlightState/WingAero/PropulsionPerf) three times over — once per
-        named flight condition (Outbound, Return, SprintCondition) — and
-        whose Aircraft model references child variables like
-        self.engine.W across model boundaries. Regression test for the
-        combination of every multi-model to_toml/load_toml fix above."""
-        m1 = UAV()
-        sol1 = m1.solve(verbosity=0)
-
-        toml_str = to_toml(m1)
-        m2 = load_toml(toml_str)
-        sol2 = m2.solve(verbosity=0)
-
-        assert mag(sol1.cost) == pytest.approx(mag(sol2.cost), rel=1e-3)
 
 
 # ---------------------------------------------------------------------------

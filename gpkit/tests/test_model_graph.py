@@ -1,7 +1,10 @@
 """Tests for Model graph: _children, submodels, walk(), and get_var()."""
 
+from pathlib import Path
+
 import pytest
 
+import gpkit.examples
 from gpkit import Model, SignomialEquality, SignomialsEnabled, Var, Variable
 from gpkit.constraints.bounded import Bounded
 from gpkit.constraints.loose import Loose
@@ -13,9 +16,14 @@ from gpkit.constraints.set import (
 )
 from gpkit.constraints.tight import Tight
 from gpkit.examples.pipeline import Pipeline
-from gpkit.examples.uav import UAV
 from gpkit.exceptions import AmbiguousVariable, VariableNotFound
+from gpkit.gpm import load
 from gpkit.model_view import model_view
+
+
+def _uav():
+    "The catalog's multi-model UAV."
+    return load(Path(gpkit.examples.__file__).with_name("uav.gpm"))
 
 
 class TestModelGraph:
@@ -323,7 +331,7 @@ class TestPartsAreIncludedByTheirCreator:
             for child in node["children"]:
                 check(child, node["instance_id"])
 
-        check(UAV().to_ir()["model_tree"], None)
+        check(_uav().to_ir()["model_tree"], None)
 
 
 class TestGetVar:
@@ -494,7 +502,7 @@ class TestConstraintWalk:
         assert len(shown) == len(list(m.flat()))
         assert all(any(c is s for s in shown) for c in m.flat())
 
-    @pytest.mark.parametrize("build", [UAV, _WrappedTop, Pipeline])
+    @pytest.mark.parametrize("build", [_uav, _WrappedTop, Pipeline])
     def test_report_and_model_tree_name_the_same_constraints(self, build):
         """A node's report constraints are the ones its model_tree node lists.
 
@@ -512,7 +520,7 @@ class TestConstraintWalk:
 
         check(tree, m)
 
-    @pytest.mark.parametrize("build", [UAV, _WrappedTop, Pipeline])
+    @pytest.mark.parametrize("build", [_uav, _WrappedTop, Pipeline])
     def test_every_constraint_is_owned_exactly_once(self, build):
         "The walk partitions the written constraints across the model tree."
         m = build()
@@ -529,7 +537,7 @@ class TestConstraintWalk:
         assert sorted(seen) == sorted(written)
         assert len(seen) == len(set(seen))
 
-    @pytest.mark.parametrize("build", [UAV, _WrappedTop, Pipeline])
+    @pytest.mark.parametrize("build", [_uav, _WrappedTop, Pipeline])
     def test_flat_and_walk_owned_stay_in_step(self, build):
         """.flat() and walk_owned reach the same relations in the same order.
 

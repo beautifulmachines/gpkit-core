@@ -25,8 +25,8 @@ budget_vars = ["LCC"]
 
 [[models]]
 id = "uav"
-module = "gpkit.examples.uav"
-class = "UAV"
+name = "Thesis UAV"
+gpm = "gpkit/examples/uav.gpm"
 budget_vars = ["W_mto"]
 
 [[models]]

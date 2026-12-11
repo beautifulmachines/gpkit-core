@@ -1,10 +1,12 @@
 """Unit testing of tests in docs/source/examples"""
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+import gpkit.examples
 from gpkit import Model, Variable, ureg
 from gpkit.exceptions import (
     DualInfeasible,
@@ -12,6 +14,7 @@ from gpkit.exceptions import (
     UnboundedGP,
     UnknownInfeasible,
 )
+from gpkit.gpm import load
 from gpkit.solvers import default_solver
 from gpkit.tests.conftest import assert_logtol
 from gpkit.util.small_classes import Quantity
@@ -172,36 +175,22 @@ class TestExamples:
         all_m = model.varkeys.keys("m")
         assert len(all_m) == 3  # PowerSystem.m, Battery.m, Motor.m
 
-    def test_uav(self, example):
-        m = example.UAV()
-        sol = m.solve(verbosity=0)
-        assert sol.cost.magnitude == pytest.approx(7105.40, rel=1e-2)
-
-        # Spot-checks against thesis Chapter 6 table (example.tex)
-        assert mag(sol[m.mission.outbound_leg.state.V]) == pytest.approx(69.2, rel=1e-3)
-        assert mag(sol[m.mission.return_leg.state.V]) == pytest.approx(65.78, rel=1e-3)
-        assert mag(sol[m.mission.outbound_leg.W_fuel]) == pytest.approx(3731, rel=1e-3)
-        assert mag(sol[m.mission.outbound_leg.perf.W]) == pytest.approx(
-            3.489e4, rel=1e-3
+    def test_uav(self):
+        "Spot-checks against the solution table of the thesis's Chapter 6."
+        sol = load(Path(gpkit.examples.__file__).with_name("uav.gpm")).solve(
+            verbosity=0
         )
-        assert mag(sol[m.aircraft.wing.S]) == pytest.approx(28.99, rel=1e-3)
-        assert mag(sol[m.aircraft.engine.P_max]) == pytest.approx(1.26e3, rel=1e-3)
-        assert mag(sol[m.aircraft.wing.W]) == pytest.approx(8965, rel=1e-3)
-
-        # Verify condition table renders without error and suppresses shared constants
-        table_str = sol.table(
-            tables=["condition_table"],
-            condition_table={
-                "Outbound": m.mission.outbound_leg.perf,
-                "Return": m.mission.return_leg.perf,
-                "Sprint": m.mission.sprint,
-            },
-        )
-        assert "Condition Comparison" in table_str
-        # V differs across conditions — must appear
-        assert "V" in table_str
-        # rho is the same in all three conditions — must be suppressed
-        assert "rho" not in table_str
+        for ref, value in {
+            "mission.outbound.V": 69.2,
+            "mission.inbound.V": 65.78,
+            "mission.outbound.W_fuel": 3731,
+            "mission.W_turn": 3.489e4,
+            "aircraft.wing.S": 28.99,
+            "aircraft.engine.P_max": 1.26e3,
+            "aircraft.engine.W": 2949,
+            "aircraft.wing.W": 8965,
+        }.items():
+            assert mag(sol[ref]) == pytest.approx(value, rel=1e-3), ref
 
     def test_pipeline(self, example):
         """Properties the example claims to demonstrate.
