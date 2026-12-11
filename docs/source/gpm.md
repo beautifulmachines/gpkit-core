@@ -239,7 +239,6 @@ names are resolved, so the parent's constraints see the child's declarations.
   `override`.
 - A replacement keeps the kind, units and shape.
 - One member of a group is overridden by its label: `override geometry.volume: ...`.
-- Every override is listed in the report.
 
 ## Problems and values
 
