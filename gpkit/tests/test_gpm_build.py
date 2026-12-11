@@ -308,6 +308,45 @@ class TestPaths:
             build(tmp_path, LAYERS + "  store.Q = 3\n")
 
 
+class TestAnonymousProblem:
+    "A problem with no root model is the root, as atop a component/performance split"
+
+    TEXT = """\
+        model Aircraft
+          W [N]
+          floor: W >= 100 [N]
+        model Mission
+          uses aircraft
+          fuel [N]
+          burn: fuel >= 0.2*aircraft.W
+        problem
+          aircraft = Aircraft()
+          mission = Mission(aircraft = aircraft)
+          minimize mission.fuel
+        """
+
+    def test_it_places_its_submodels(self, tmp_path):
+        model = build(tmp_path, self.TEXT)
+        assert cost(model) == pytest.approx(20)
+        assert type(model).__name__ == "Model"
+        assert set(model.to_ir()["constraints"]) == {
+            "aircraft.floor",
+            "mission.burn",
+        }
+
+    def test_values_are_set_by_path(self, tmp_path):
+        model = build(tmp_path, self.TEXT + "  aircraft.W = 200 [N]\n")
+        assert cost(model) == pytest.approx(40)
+
+    def test_it_may_declare_what_a_model_does(self, tmp_path):
+        text = self.TEXT.replace(
+            "minimize mission.fuel",
+            "reserve [N]\n          spare: reserve >= mission.fuel\n"
+            "          minimize reserve",
+        )
+        assert cost(build(tmp_path, text)) == pytest.approx(20)
+
+
 def warned(sol, category):
     "The refs of the constraints a solution warns about, in one category."
     return [w["subject"].ref for w in sol.meta["warnings"].get(category, ())]

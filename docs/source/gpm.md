@@ -254,7 +254,17 @@ not how: sweeping a value is done on the compiled model, as for any gpkit model.
 - **The objective** is a posynomial to minimize or a monomial to maximize. It belongs to the
   problem, not to a model.
 - **The root model's uses become the problem's variables,** so any model runs alone as the root of
-  a problem. A problem with no root model is anonymous.
+  a problem.
+- **A problem with no root model is the root itself:** its body places submodels, and may declare
+  anything a model does. At the top of a component and performance split, neither owns the
+  other:
+
+  ```text
+  problem
+    aircraft = Aircraft()
+    mission = Mission(aircraft = aircraft)
+    minimize mission.fuel
+  ```
 - **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
   an enclosing model or the problem. That fixes a free variable, or replaces a default. Computed
   values and named expressions can't be set. The report lists every value set from above, and any

@@ -33,6 +33,7 @@ from .parse import (
     Constraint,
     GPMError,
     Group,
+    ModelDef,
     Objective,
     Param,
     Quantity,
@@ -70,7 +71,8 @@ class _Def:
 
     def __init__(self, model, module):
         self.model, self.module = model, module
-        self.kind = type(model.name, (Model,), {"__doc__": model.description})
+        doc = {"__doc__": model.description}
+        self.kind = type(model.name, (Model,), doc) if model.name else Model
 
 
 class _Module:
@@ -341,31 +343,33 @@ class _Scope:
 
 
 def _problem(module, pdef):
-    "The root model, the problem's objective, and every value set from above."
-    root_def = module[pdef.model] if pdef.model else None
-    if not isinstance(root_def, _Def):
-        message = (
-            f"{pdef.model} isn't a model"
-            if pdef.model
-            else f"a problem with no root model {_LATER}"
-        )
-        raise GPMError(message, str(module.path), pdef.line)
-    try:
-        args = {
-            s.name: _Eval(module).visit(s.expr)
-            for s in pdef.body
-            if isinstance(s, Assign)
-        }
-    except (DimensionalityError, TypeError, ValueError) as e:
-        raise GPMError(str(e), str(module.path), pdef.line) from None
+    """The root model, the problem's objective, and every value set from above.
+
+    A problem with no root model is the root itself, as atop a component and
+    performance split: its body declares what a model's would.
+    """
+    if pdef.model is None:
+        body = tuple(s for s in pdef.body if not isinstance(s, Objective | Set))
+        root_def, args = _Def(ModelDef("", None, body, line=pdef.line), module), {}
+    else:
+        root_def = module[pdef.model]
+        if not isinstance(root_def, _Def):
+            raise GPMError(f"{pdef.model} isn't a model", str(module.path), pdef.line)
+        try:
+            args = {
+                s.name: _Eval(module).visit(s.expr)
+                for s in pdef.body
+                if isinstance(s, Assign)
+            }
+        except (DimensionalityError, TypeError, ValueError) as e:
+            raise GPMError(str(e), str(module.path), pdef.line) from None
     root = _Scope(root_def, (), args, ({}, {}), pdef.line)
     for s in pdef.body:
         if isinstance(s, Set):  # the problem is outermost of all
             root.chosen[_names(s.target)] = (root, s)
-    objectives = [s for s in pdef.body if isinstance(s, Objective)]
-    for s in pdef.body:
-        if not isinstance(s, Assign | Objective | Set):
+        elif pdef.model and not isinstance(s, Assign | Objective):
             raise root.error(f"{type(s).__name__.lower()} {_LATER}", s.line)
+    objectives = [s for s in pdef.body if isinstance(s, Objective)]
     if len(objectives) != 1:
         raise root.error("a problem has one minimize or maximize", pdef.line)
     root.finish()
