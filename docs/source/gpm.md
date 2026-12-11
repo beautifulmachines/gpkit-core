@@ -203,8 +203,10 @@ are allowed; anywhere else they aren't GP-compatible.
 
 - **It is re-evaluated before every solve,** so changing `T_hot` changes `dT`, including at each
   point of a sweep. One that isn't positive is an error.
-- **It appears in the solution** with its value, so a GP-form expression of fixed inputs may be
-  marked `computed` just to show it: a pipe's area, `computed A = pi*d^2/4`, with `d` given.
+- **It appears in the solution** with its value.
+- **Use it only when it's needed:** when the formula isn't GP-compatible, or to show a value of
+  fixed inputs that no constraint uses. Otherwise make the quantity a variable with a constraint
+  the optimizer pushes tight.
 - **Sensitivities chain through it exactly.** An input's sensitivity is its own plus, for each
   computed value `f` it feeds, the sensitivity of `f` times `∂log f/∂log x`. That log-derivative
   is computed by the complex step, `Im f(x(1 + ih)) / (h·Re f)` with `h = 1e-30`, which is exact
