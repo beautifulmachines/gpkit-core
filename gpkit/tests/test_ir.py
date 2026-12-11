@@ -721,7 +721,7 @@ class TestIRVariableKind:
         x, y = Variable("x", "m"), Variable("y", "m")
         z = Variable("z", "m", value=2.0)
         m = Model(x, [x >= y], substitutions={y: lambda c: 2 * c[z]})
-        assert self._kinds(m.to_ir())["y"] == "linked"
+        assert self._kinds(m.to_ir())["y"] == "computed"
 
     def test_the_document_is_still_json_serializable(self):
         ir = self._ir()

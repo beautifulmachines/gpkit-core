@@ -6,7 +6,7 @@ import numpy as np
 
 from ..util.globals import NamedVariables, Vectorize
 from ..util.small_classes import HashVector, Numbers, Strings
-from ..util.small_scripts import veclinkedfn
+from ..util.small_scripts import computed_element
 from ..varkey import VarKey
 from .array import NomialArray
 from .data import NomialData
@@ -98,7 +98,7 @@ class Variable(Monomial):
     """A described singlet Monomial: Variable(name, units, label, value=...).
 
     Without units (or with "-") it is dimensionless. value, if given, fixes it: a
-    number, a quantity (stored in the variable's units) or a linked function.
+    number, a quantity (stored in the variable's units) or a function computing it.
     Other keywords are VarKey fields. Variable(varkey) rebuilds one from a key.
     """
 
@@ -182,7 +182,7 @@ class ArrayVariable(NomialArray):
     ArrayVariable(shape, name, units, label, value=...).
 
     value, if given, is one entry per element, a map of index to value that
-    fixes only those elements, or a linked function. Each element is a Variable
+    fixes only those elements, or a function computing them. Each element is a Variable
     whose key carries its index.
     """
 
@@ -212,7 +212,7 @@ class ArrayVariable(NomialArray):
             descr["idx"] = i
             if values is not None:
                 if callable(values):  # a vector function
-                    descr["value"] = veclinkedfn(values, i)
+                    descr["value"] = computed_element(values, i)
                 else:
                     descr["value"] = values[i]
             vl[i] = Variable(**descr)

@@ -1,4 +1,4 @@
-"Tests for classify_variables: the free/fixed/linked partition with values (#318)."
+"Tests for classify_variables: the free/fixed/computed partition with values (#318)."
 
 import dataclasses
 import json
@@ -89,7 +89,7 @@ class TestPartition:
         "A callable substitution is fixed-but-computed, not fixed and not free."
         x, a = VarKey(name="x"), VarKey(name="a")
         infos = classify(VarSet([x, a]), {a: 2.0, x: lambda c: 2 * c[a]})
-        assert kinds(infos) == {"a": VarKind.FIXED, "x": VarKind.LINKED}
+        assert kinds(infos) == {"a": VarKind.FIXED, "x": VarKind.COMPUTED}
 
     def test_partially_fixed_vector_is_mixed(self):
         qe = vec("q", 3)

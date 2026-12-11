@@ -15,8 +15,8 @@ def test_nearly_degenerate_box_solves():
     assert sol.sens.variables[m.gamma] == pytest.approx(0, abs=1e-2)
 
 
-def test_linked_functions_and_subs_in_vectorization():
-    "Non-array linked functions and substitutions inside Vectorize (gpkit #1513)"
+def test_computed_values_and_subs_in_vectorization():
+    "Non-array computed values and substitutions inside Vectorize (gpkit #1513)"
 
     class Vehicle(Model):
         "Vehicle model"

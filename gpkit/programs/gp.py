@@ -291,11 +291,11 @@ class GeometricProgram:
         substitutions,
         *,
         checkbounds=True,
-        linked_derivs=None,
+        computed_derivs=None,
         **_,
     ):
         self.cost, self.substitutions = cost, Substitutions(substitutions)
-        self.linked_derivs = linked_derivs or {}
+        self.computed_derivs = computed_derivs or {}
         cost_hmap = cost.hmap.sub(self.substitutions, cost.vks)
         if not all(0 < c < np.inf for c in cost_hmap.values()):
             raise InvalidPosynomial("a GP's cost needs positive, finite coefficients")
@@ -514,11 +514,11 @@ class GeometricProgram:
             if c_terms is not None:  # None where the written terms have no duals
                 constraint_terms[c] = c_terms
 
-        # Handle linked sensitivities
-        for v in [v for v in gpv_ss if self.linked_derivs.get(v)]:
+        # A computed value's sensitivity passes to its inputs
+        for v in [v for v in gpv_ss if self.computed_derivs.get(v)]:
             dlogcost_dlogv = gpv_ss.pop(v)
             dlogcost_dlogabsv = absv_ss.pop(v)
-            for c, dlogv_dlogc in self.linked_derivs[v].items():
+            for c, dlogv_dlogc in self.computed_derivs[v].items():
                 gpv_ss[c] = gpv_ss.get(c, 0) + dlogcost_dlogv * dlogv_dlogc
                 absv_ss[c] = absv_ss.get(c, 0) + abs(dlogcost_dlogabsv * dlogv_dlogc)
                 if v in cost_senss and c in self.cost.vks:  # TODO: seems unnecessary
@@ -608,15 +608,15 @@ class GeometricProgram:
 
         return result
 
-    def _propagate_linked_derivs(self, sens_dict):
-        """Apply linked-constant chain rule to sens_dict in-place.
+    def _propagate_computed_derivs(self, sens_dict):
+        """Apply the chain rule through computed values to sens_dict in-place.
 
-        Pops each intermediate VarKey that has linked derivatives and
-        accumulates its sensitivity into the base constants.
+        Pops each computed value's key and accumulates its sensitivity into the
+        constants it was computed from.
         """
-        for v in [v for v in sens_dict if self.linked_derivs.get(v)]:
+        for v in [v for v in sens_dict if self.computed_derivs.get(v)]:
             dsens_dlogv = sens_dict.pop(v)
-            for c, dlogv_dlogc in self.linked_derivs[v].items():
+            for c, dlogv_dlogc in self.computed_derivs[v].items():
                 sens_dict[c] = sens_dict.get(c, 0) + dsens_dlogv * dlogv_dlogc
 
     def _accumulate_posy_const_sens(self, const_senss, hmap_qnu, c, presub_exps):
@@ -726,7 +726,7 @@ class GeometricProgram:
         if minus_vk not in self.varcols:
             const_senss[minus_vk] -= minus_val
 
-        self._propagate_linked_derivs(const_senss)
+        self._propagate_computed_derivs(const_senss)
 
         # Convert ∂(margin)/∂log(c) → ∂(margin)/∂c by dividing by c*.
         with pywarnings.catch_warnings():

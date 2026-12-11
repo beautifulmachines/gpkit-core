@@ -17,7 +17,7 @@ class VarKind(Enum):
 
     FREE = "free"  # the solver chooses it
     FIXED = "fixed"  # prescribed by a substitution
-    LINKED = "linked"  # computed from other constants at solve time
+    COMPUTED = "computed"  # evaluated from fixed inputs before each solve
     MIXED = "mixed"  # a vector whose elements are not all the same kind
 
 
@@ -55,11 +55,11 @@ def _element_keys(vks, key):
     return (key,)
 
 
-def _kind(vk, fixed, linked):
+def _kind(vk, fixed, computed):
     "One element's kind."
     if vk in fixed:
         return VarKind.FIXED
-    return VarKind.LINKED if vk in linked else VarKind.FREE
+    return VarKind.COMPUTED if vk in computed else VarKind.FREE
 
 
 def _lookup(mapping, key):
@@ -92,7 +92,7 @@ def classify_variables(vks, fixed, solution=None) -> list:
     `solution.variables` and sensitivities from `solution.sens.variables`;
     nothing else on it is read.
     """
-    fixed, linked = fixed.split_linked()
+    fixed, computed = fixed.split_computed()
     values = solution.variables if solution is not None else fixed
     sens = solution.sens.variables if solution is not None else None
 
@@ -103,7 +103,7 @@ def classify_variables(vks, fixed, solution=None) -> list:
             VarInfo(
                 key=key,
                 vks=elements,
-                kinds=tuple(_kind(vk, fixed, linked) for vk in elements),
+                kinds=tuple(_kind(vk, fixed, computed) for vk in elements),
                 values=tuple(_lookup(values, vk) for vk in elements),
                 sensitivities=tuple(_lookup(sens, vk) for vk in elements),
             )

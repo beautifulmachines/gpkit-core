@@ -5,8 +5,8 @@ import numpy as np
 from ..varmap import VarMap, VarSet
 
 
-def is_linked(val):
-    "Return True if val is a linked (callable-computed) substitution value."
+def is_computed(val):
+    "Return True if val computes a variable's value, rather than being one."
     return callable(val) and not hasattr(val, "key")
 
 
@@ -20,7 +20,7 @@ def parse_subs(varkeys, substitutions):
             # cast for shape and lookup by idx
             val = np.array(val) if not hasattr(val, "units") else val
             # else case is pint bug: Quantity's have __len__ but len() raises
-        if is_linked(val):
+        if is_computed(val):
             continue
         for key in varkeys.keys(var):
             if key.shape and getattr(val, "shape", None):

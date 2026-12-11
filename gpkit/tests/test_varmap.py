@@ -29,7 +29,7 @@ def fixture_y():
 
 
 class TestSubstitutions:
-    """Prescribed values: finite numbers in each key's units, or linked functions."""
+    """Prescribed values: finite numbers in each key's units, or functions computing them."""
 
     def test_a_constant_monomial_is_stored_as_its_coefficient(self):
         "3*units('day') is a Monomial, so this is the everyday spelling."

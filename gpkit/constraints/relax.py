@@ -199,12 +199,12 @@ class ConstantsRelaxed(ConstraintSet):
         substitutions = Substitutions()
         substitutions.register_keys(constraints.vks)
         substitutions.merge(constraints.substitutions)
-        constants, linked = fixed_values(constraints).split_linked()
-        if linked:
+        constants, computed = fixed_values(constraints).split_computed()
+        if computed:
             kdc = VarMap(constants)
             problem_varkeys = constraints.problem_varkeys()
             constants.update(
-                {k: f(kdc) for k, f in linked.items() if k in problem_varkeys}
+                {k: f(kdc) for k, f in computed.items() if k in problem_varkeys}
             )
 
         self._derelax_map = {}

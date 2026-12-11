@@ -440,7 +440,7 @@ class TestSignomialInequality:
         assert var_senss[fsurf] == pytest.approx(0.19, abs=1e-2)
         assert var_senss[mdot] == pytest.approx(-0.17, abs=1e-2)
 
-        # Linked variable
+        # Computed variable
         Dp = Variable("Dp", value=0.662)
         mDp = Variable("-Dp", value=lambda c: -c[Dp])
         fBLI = Variable("fBLI", value=0.4)

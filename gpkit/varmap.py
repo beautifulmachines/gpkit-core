@@ -5,7 +5,7 @@ from collections.abc import MutableMapping
 import numpy as np
 
 from .units import Quantity, refusal, to_magnitude
-from .util.small_scripts import veclinkedfn
+from .util.small_scripts import computed_element
 
 
 def scalar_value(key, value):
@@ -328,17 +328,17 @@ class VarMap(MutableMapping):
         return Quantity(val, clean_key.units or "dimensionless")
 
 
-def _elementwise_linked(veckey, fn):
-    "One linked function per element of veckey, each reading its own index."
+def _elementwise_computed(veckey, fn):
+    "One computed value per element of veckey, each reading its own index."
     out = np.empty(veckey.shape, dtype="object")
     for idx in np.ndindex(out.shape):
-        out[idx] = veclinkedfn(fn, idx)
+        out[idx] = computed_element(fn, idx)
     return out
 
 
 class Substitutions(VarMap):
     """The values set on top of what a problem's variables were declared with:
-    each a finite number in its key's units, or a linked function, over a vector
+    each a finite number in its key's units, or a function computing it, over a vector
     one per element. `freed` holds the keys freed whatever they were declared
     with; setting a value on one fixes it again."""
 
@@ -350,7 +350,7 @@ class Substitutions(VarMap):
         key = self._varset.resolve(key)
         if is_veckey(key):  # VarMap splits it, and each element comes back here
             if callable(value):
-                value = _elementwise_linked(key, value)
+                value = _elementwise_computed(key, value)
         elif not callable(value):
             value = scalar_value(key, value)
             if not isinstance(value, (int, float, np.number)) or not np.isfinite(value):
@@ -376,15 +376,15 @@ class Substitutions(VarMap):
             self._data.pop(vk, None)
             self.freed.add(vk)
 
-    def split_linked(self):
-        "(constants, linked): the numbers as a VarMap, and the linked functions"
-        constants, linked = VarMap(), {}
+    def split_computed(self):
+        "(constants, computed): the numbers as a VarMap, and the functions computing the rest"
+        constants, computed = VarMap(), {}
         for vk, val in self.items():
             if callable(val):
-                linked[vk] = val
+                computed[vk] = val
             else:
                 constants[vk] = val
-        return constants, linked
+        return constants, computed
 
     def merge(self, other):
         "Take on other's values and any freed keys, as a parent takes on a child's"
