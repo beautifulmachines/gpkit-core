@@ -177,6 +177,69 @@ class TestDeclarations:
             build(tmp_path, drop.format(line="rise: h >= b.g*t^2"), a=g, b=g)
 
 
+HEATER = """\
+model Heater
+  T_hot = 300 [K]
+  T_cold = 290 [K]
+  h = 2 [W/K] "conductance"
+  computed dT = T_hot - T_cold "temperature rise"
+  P [W]
+  loss: P >= h*dT
+problem Heater
+  minimize P
+"""
+
+
+class TestComputedValues:
+    def test_it_is_evaluated_and_its_inputs_get_its_sensitivities(self, tmp_path):
+        "dlog P/dlog T_hot = T_hot/dT = 30, and T_cold gets -29"
+        model = build(tmp_path, HEATER)
+        sol = model.solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(20)
+        assert sol.sens.variables["T_hot"] == pytest.approx(30, rel=1e-6)
+        assert sol.sens.variables["T_cold"] == pytest.approx(-29, rel=1e-6)
+        dT = model.to_ir()["variables"]["dT"]
+        assert (dT["kind"], dT["formula"]["op"]) == ("computed", "sub")
+
+    def test_one_computed_value_reads_another(self, tmp_path):
+        "sqrt(dT*T_hot): dlog/dlog T_hot = (T_hot/dT + 1)/2 = 15.5"
+        text = HEATER.replace(
+            "loss: P >= h*dT", "computed g = sqrt(dT*T_hot)\n  loss: P >= h*g"
+        )
+        sol = build(tmp_path, text).solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(2 * 3000**0.5)
+        assert sol.sens.variables["T_hot"] == pytest.approx(15.5, rel=1e-6)
+
+    def test_a_vector_from_linspace(self, tmp_path):
+        model = build(
+            tmp_path,
+            """\
+            model Rail
+              param N = 3
+              L = 1 [m]
+              x = L*linspace(1, 3, N)
+              total [m]
+              sum: total >= sum(x)
+            problem Rail
+              minimize total
+            """,
+        )
+        assert cost(model) == pytest.approx(6)
+
+    def test_a_problem_value_changes_it(self, tmp_path):
+        sol = build(tmp_path, HEATER + "  T_hot = 310 [K]\n").solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(40)
+
+    def test_one_that_isnt_positive_is_an_error_at_solve(self, tmp_path):
+        model = build(tmp_path, HEATER + "  T_cold = 310 [K]\n")
+        with pytest.raises(ValueError, match="dT is -10 kelvin, which isn't positive"):
+            model.solve(verbosity=0)
+
+    def test_it_cant_be_set(self, tmp_path):
+        with pytest.raises(GPMError, match="dT is computed: set its inputs"):
+            build(tmp_path, HEATER + "  dT = 5 [K]\n")
+
+
 class TestErrors:
     @pytest.mark.parametrize(
         ("body", "match", "line"),
@@ -184,7 +247,12 @@ class TestErrors:
             ("x [m]\n  x [m]", "x is declared twice", 3),
             ("c: x >= y", "y isn't defined", 3),
             ("a = b\n  b = a\n  c: x >= a", r"a depends on itself: a -> b -> a", 3),
-            ("d = 3 [m] - 1 [m]\n  c: x >= d", "subtraction in a computed value", 3),
+            ("c: x >= 3 [m] - 1 [m]", "subtraction isn't GP-compatible", 3),
+            ("d = x - 1 [m]\n  c: x >= d", "subtraction isn't GP-compatible", 3),
+            ("c: x >= sqrt(x*x)", "sqrt isn't GP-compatible", 3),
+            ("y [m]\n  computed d = x - y\n  c: x >= d", "d is computed from x,", 4),
+            ("computed d = x - 1 [s]\n  c: x >= d", "Cannot convert", 3),
+            ("n = linspace(0, 1 [m], 3)", "linspace takes numbers", 3),
             ("p[3] = M()", "an array of submodels isn't supported yet", 3),
             ("range x 1 to 2", "range isn't supported yet", 3),
         ],

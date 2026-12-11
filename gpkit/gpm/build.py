@@ -13,6 +13,16 @@ from pathlib import Path
 import numpy as np
 
 from .. import pi
+from ..ast_nodes import (
+    FUNCTIONS,
+    ASTNode,
+    ConstNode,
+    ExprNode,
+    Formula,
+    evaluate,
+    to_ast,
+    variables_of,
+)
 from ..constraints.tight import Tight
 from ..model import Model
 from ..nomials import ArrayVariable, Variable, guess
@@ -38,6 +48,7 @@ _OPS = {
     ast.Eq: operator.eq,
 }  # fmt: skip
 _BUILTINS = {"pi": pi}
+_CALLS = {"linspace", "sum", "guess", *FUNCTIONS}  # built-in; any other call places
 _LATER = "isn't supported yet"
 
 
@@ -115,7 +126,7 @@ class _Scope:
         self.definition, self.path, self.args = definition, path, args
         self.module, self.values = definition.module, values
         self.statements, self.children, self.resolved, self.own = {}, {}, {}, []
-        self.resolving = []
+        self.resolving, self.computed_inputs = [], []
         if definition.model.extends:
             raise self.error(f"extends {_LATER}", definition.model.line)
         for s in definition.model.body:
@@ -162,7 +173,8 @@ class _Scope:
         if isinstance(s, Var) or (isinstance(s, Use) and not self.path):
             if s.units is None:
                 raise self.error("a given submodel can't be a problem's root", s.line)
-            return self.variable(s, s.units, s.shape, None)
+            shape = None if s.shape is None else self.eval(s.shape, s.line)
+            return self.variable(s, s.units, shape, None)
         if isinstance(s, Use):
             if s.name not in self.args:
                 raise self.error(f"uses {s.name} is never bound", s.line)
@@ -170,10 +182,15 @@ class _Scope:
         return self.assigned(s)
 
     def assigned(self, s):
-        "name = expr: a submodel, a literal's variable, or a named expression."
+        "name = expr: a submodel, a literal's variable, a named expression or computed."
+        if s.computed:
+            return self.computed(s)
         if s.count is not None:
             raise self.error(f"an array of submodels {_LATER}", s.line)
-        if isinstance(s.expr, ast.Call):
+        if (
+            isinstance(s.expr, ast.Call)
+            and getattr(s.expr.func, "id", None) not in _CALLS
+        ):
             func = self.eval(s.expr.func, s.line)
             if isinstance(func, _Def):
                 return self.place(s, func)
@@ -184,6 +201,31 @@ class _Scope:
             raise self.error(f"{s.name} is an expression: set its inputs", s.line)
         return self.eval(s.expr, s.line)
 
+    def computed(self, s):
+        "computed name = expr: a variable whose Formula is evaluated before each solve."
+        tree = _Tree(self)
+        try:
+            formula = Formula(tree.visit(s.expr))
+            with np.errstate(all="ignore"):  # its units and shape, from inputs of 1
+                probe = evaluate(formula.ast, lambda ref: _ones(tree.inputs[ref]))
+        except (DimensionalityError, TypeError, ValueError) as e:
+            raise self.error(str(e), s.line) from None
+        self.computed_inputs.append((s, tree.inputs.values()))
+        units = f"{probe.units:~}" if hasattr(probe, "units") else None
+        return self.variable(s, units, np.shape(probe) or None, formula)
+
+    def check_inputs(self):
+        "Every computed value's inputs are fixed, here and below, once all are set."
+        for s, inputs in self.computed_inputs:
+            for key in inputs:
+                if key.value is None and key not in self.values:
+                    raise self.error(
+                        f"{s.name} is computed from {key.name}, which isn't fixed",
+                        s.line,
+                    )
+        for child in self.children.values():
+            child.check_inputs()
+
     def variable(self, s, units, shape, value):
         "A variable this scope owns; an argument sets its value."
         units = None if units in ("", "-") else units
@@ -192,7 +234,6 @@ class _Scope:
             v = Variable(s.name, units, s.description, **kw)
             self.own.append(v.key)
         else:
-            shape = self.eval(shape, s.line)
             v = ArrayVariable(shape, s.name, units, s.description, **kw)
             self.own.extend(e.key for e in np.ravel(v))
         if s.name in self.args:
@@ -203,6 +244,8 @@ class _Scope:
         "A value set from above on one of the problem's variables."
         if not hasattr(target, "key"):
             raise self.error("a value is set only on a variable", line)
+        if isinstance(target.key.value, Formula):
+            raise self.error(f"{target.key.name} is computed: set its inputs", line)
         if getattr(value, "vks", None) or isinstance(value, _Scope | _Def | _Module):
             raise self.error(
                 f"{target.key.name} takes a fixed value, not {value}", line
@@ -291,6 +334,7 @@ def _problem(module, pdef):
     for s in pdef.body:
         if isinstance(s, Set):
             root.set(root.eval(s.target, s.line), root.eval(s.expr, s.line), s.line)
+    root.check_inputs()
     (objective,) = objectives
     cost = root.eval(objective.expr, objective.line)
     model = root.node(cost=cost if objective.sense == "minimize" else 1 / cost)
@@ -333,8 +377,8 @@ class _Eval(ast.NodeVisitor):
 
     def visit_BinOp(self, node):
         op = _OPS.get(type(node.op))
-        if op is None:  # subtraction, which only a computed value may do
-            raise ValueError(f"subtraction in a computed value {_LATER}")
+        if op is None:
+            raise ValueError("subtraction isn't GP-compatible")
         return op(self.visit(node.left), self.visit(node.right))
 
     def visit_UnaryOp(self, node):
@@ -349,6 +393,13 @@ class _Eval(ast.NodeVisitor):
 
     def visit_Call(self, node):
         name = getattr(node.func, "id", None)
+        if name in FUNCTIONS:
+            raise ValueError(f"{name} isn't GP-compatible")
+        if name == "linspace" and len(node.args) == 3 and not node.keywords:
+            args = [self.visit(a) for a in node.args]
+            if not all(isinstance(a, int | float) for a in args):
+                raise ValueError("linspace takes numbers: linspace(start, stop, N)")
+            return np.linspace(*args)
         if name in ("sum", "guess") and len(node.args) == 1 and not node.keywords:
             arg = self.visit(node.args[0])
             return arg.sum() if name == "sum" else guess(arg)
@@ -357,3 +408,62 @@ class _Eval(ast.NodeVisitor):
     def visit_Compare(self, node):
         (op,), (right,) = node.ops, node.comparators
         return _OPS[type(op)](self.visit(node.left), self.visit(right))
+
+
+_TREE_OPS = {
+    ast.Add: "add",
+    ast.Sub: "sub",
+    ast.Mult: "mul",
+    ast.Div: "div",
+    ast.Pow: "pow",
+}
+
+
+def _ones(key):
+    "A value in key's units and of its shape, for working out a formula's."
+    return np.ones(key.shape if key.idx is None and key.shape else ()) * key.units
+
+
+class _Tree(_Eval):
+    "A computed value's expression as a formula tree, recording the variables it reads."
+
+    def __init__(self, names):
+        super().__init__(names)
+        self.inputs = {}  # by ref
+
+    def leaf(self, node):
+        "A name, path or quantity: what it reads as, by its tree."
+        value = _Eval(self.names).visit(node)
+        self.inputs.update(variables_of(value))
+        tree = to_ast(value)
+        if isinstance(tree, int | float):
+            return ConstNode(tree)
+        if not isinstance(tree, ASTNode):  # none, or a scope, model or array
+            raise TypeError(f"{ast.unparse(node)} can't be read in a computed value")
+        return tree
+
+    visit_Name = visit_Attribute = visit_Quantity = leaf
+    visit_List = visit_Dict = visit_Compare = _Eval.generic_visit
+
+    def visit_Constant(self, node):
+        return ConstNode(node.value)
+
+    def visit_Subscript(self, node):
+        idx = _Eval(self.names).visit(node.slice)
+        return ExprNode("index", (self.visit(node.value), idx))
+
+    def visit_BinOp(self, node):
+        children = (self.visit(node.left), self.visit(node.right))
+        return ExprNode(_TREE_OPS[type(node.op)], children)
+
+    def visit_UnaryOp(self, node):
+        value = self.visit(node.operand)
+        return ExprNode("neg", (value,)) if isinstance(node.op, ast.USub) else value
+
+    def visit_Call(self, node):
+        name = getattr(node.func, "id", None)
+        if (name in FUNCTIONS or name == "sum") and len(node.args) == 1:
+            return ExprNode(name, (self.visit(node.args[0]),))
+        raise ValueError(
+            f"{ast.unparse(node.func)} can't be called in a computed value"
+        )

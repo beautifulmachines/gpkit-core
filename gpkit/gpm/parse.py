@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 KEYWORDS = frozenset(
     ["import", "const", "model", "problem", "extends", "uses", "param", "override"]
-    + ["tight", "range", "minimize", "maximize"]
+    + ["tight", "range", "minimize", "maximize", "computed"]
 )
 _UNITS = "_gpm_units_"  # stands in for a units bracket while ast reads the line
 _OPENS, _CLOSES = {"(", "[", "{"}, {")", "]", "}"}
@@ -83,11 +83,15 @@ class Param(Statement):
 
 @dataclass(frozen=True)
 class Assign(Statement):
-    "name = expr, or name[count] = Model(...): what it is depends on expr's inputs."
+    """name = expr, or name[count] = Model(...): what it is depends on expr's inputs.
+
+    computed: written computed name = expr, a value evaluated before each solve.
+    """
 
     name: str
     expr: ast.expr
     count: ast.expr | None = None
+    computed: bool = False
 
 
 @dataclass(frozen=True)
@@ -350,6 +354,12 @@ class _Parser:
         if any(tok.string in ("<=", ">=", "==") for _, tok in _depth0(toks)):
             raise self.error("a constraint needs a label: write name: ...", ln.line)
         head = toks[0].string
+        if head == "computed":
+            eq = _find(toks, "=")
+            if eq != 2:
+                raise self.error("computed is written computed name = value", ln.line)
+            expr = self.expr(toks[3:], ln.line)
+            return Assign(self.name(toks[1]), expr, computed=True, **common)
         if head in ("uses", "param", "range") or (
             problem and head in ("minimize", "maximize")
         ):
