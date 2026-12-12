@@ -27,9 +27,3 @@ name = "Thesis UAV"
 gpm = "gpkit/examples/uav.gpm"
 budget_vars = ["W_mto"]
 
-[[models]]
-id = "growth"
-module = "gpkit.examples.growth_allowance"
-class = "GrowthAllowance"
-budget_vars = ["m"]
-

@@ -5,12 +5,56 @@ import pytest
 
 from gpkit import MarginObjective, Model, Variable
 from gpkit.constraints.set import fixed_values
-from gpkit.examples.growth_allowance import GrowthAllowance
 from gpkit.varmap import VarMap
 
 # ---------------------------------------------------------------------------
 # Simple models used across multiple tests
 # ---------------------------------------------------------------------------
+
+
+class Spar(Model):
+    """Spar mass: physics-based estimate plus a 20% growth allowance."""
+
+    m: Variable
+
+    def setup(self):
+        rho = Variable("rho", "kg/m^3", "spar density", value=2700)
+        t = Variable("t", "m", "spar wall thickness", value=0.005)
+        area = Variable("A", "m^2", "spar wetted area", value=1.0)
+        self.m = Variable("m", "kg", "spar mass", growth=0.20)
+        self.cost = self.m
+        return self.m.grown_from(rho * t * area)
+
+
+class WingBudget(Model):
+    """Wing mass across two spars, under a fixed budget.
+
+    Spars carry 20% component-level allowances; the wing applies an additional
+    10% subsystem-level allowance on top of the spars' totals.  A MarginObjective
+    tracks remaining headroom against the budget.
+    """
+
+    spar1: Spar
+    spar2: Spar
+    m: Variable
+
+    def setup(self):
+        self.spar1 = Spar()
+        self.spar2 = Spar()
+        self.m = Variable("m", "kg", "wing mass", growth=0.10)
+        m_budget = Variable("m_budget", "kg", "mass budget", value=40.0)
+        self.cost = self.m
+        self.margin_objective = MarginObjective(
+            "mass margin",
+            plus_var=m_budget,
+            minus_var=self.m,
+        )
+        return [
+            self.m.grown_from(self.spar1.m + self.spar2.m),
+            self.m <= m_budget,
+            self.spar1,
+            self.spar2,
+        ]
 
 
 class SimpleMarginModel(Model):
@@ -192,8 +236,8 @@ def test_no_margin_objective():
 
 
 def test_growth_allowance_with_margin():
-    """GrowthAllowance example (with MarginObjective) solves and has valid derived."""
-    model = GrowthAllowance()
+    """WingBudget (with MarginObjective) solves and has valid derived."""
+    model = WingBudget()
     sol = model.solve(verbosity=0)
     assert sol.derived is not None
     assert sol.derived.name == "mass margin"
@@ -201,7 +245,7 @@ def test_growth_allowance_with_margin():
 
 
 def test_growth_allowance_margin_fd():
-    """Finite-difference cross-check for GrowthAllowance margin sensitivities."""
+    """Finite-difference cross-check for WingBudget margin sensitivities."""
 
     def stable_key(vk):
         "Instance-stable identifier: strip root model instance counter."
@@ -209,7 +253,7 @@ def test_growth_allowance_margin_fd():
 
     def margin_at_factor(src_vk, factor):
         key = stable_key(src_vk)
-        m = GrowthAllowance()
+        m = WingBudget()
         fixed = fixed_values(m)
         for vk in fixed:
             if stable_key(vk) == key:
@@ -219,13 +263,13 @@ def test_growth_allowance_margin_fd():
 
     def c0_for(src_vk):
         key = stable_key(src_vk)
-        fixed = fixed_values(GrowthAllowance())
+        fixed = fixed_values(WingBudget())
         for vk in fixed:
             if stable_key(vk) == key:
                 return float(fixed[vk])
         return 1.0
 
-    sol = GrowthAllowance().solve(verbosity=0)
+    sol = WingBudget().solve(verbosity=0)
     eps = 0.005
     for vk, sens in sol.derived.sensitivities.items():
         c0 = c0_for(vk)
