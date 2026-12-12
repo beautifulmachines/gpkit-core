@@ -1,6 +1,6 @@
 # gpkit-core built-in examples catalog
-# Each entry is a GPM file (`gpm`, relative to this file) or a Python model
-# class (`module` and `class`), from gpkit/examples
+# Each entry is a GPM file (`gpm`, relative to this file, and `problem` if it
+# holds several) or a Python model class (`module` and `class`), from gpkit/examples
 # expected_cost / expected_cost_tol drive parametrized tests in test_catalog.py
 
 [[models]]
