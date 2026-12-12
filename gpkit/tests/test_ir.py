@@ -614,7 +614,7 @@ class TestConstraintIR:
         """A slice in the AST (e.g. from arr[:j].sum()) serializes.
 
         This pattern appears in vectorized integration constraints like
-        r[j] >= dr[:j].sum() used in BEMTHover and similar models.
+        r[j] >= dr[:j].sum() over radial bins.
         """
         with Vectorize(4):
             dr = Variable("dr", "-", "bin width")

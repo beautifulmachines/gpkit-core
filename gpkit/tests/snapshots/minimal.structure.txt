@@ -1,0 +1,4 @@
+[Minimal]
+  free  x
+  fixed x_min
+  cons  x ≥ x_min

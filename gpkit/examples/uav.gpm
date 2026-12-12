@@ -1,0 +1,188 @@
+# The aircraft design example of W. Hoburg, "Aircraft Design Optimization as a
+# Geometric Program," PhD thesis, UC Berkeley, 2013, Chapter 6.
+
+const g = 9.8 [m/s^2] "gravitational acceleration"
+
+
+model Wing "The wing, and a spar sized for bending and shear."
+  param Aero = WingAero
+  uses W_carried [N] "weight the wing carries, excluding its own"
+
+  S [m^2] "wing area"
+  A [-] "aspect ratio"
+  tau [-] "airfoil thickness/chord ratio"
+  p [-] "taper parameter, 1 + 2*taper ratio"
+  q [-] "taper parameter, 1 + taper ratio"
+  nu [-] "taper parameter, (1 + taper + taper^2)/(1 + taper)^2"
+  M_r [N] "root bending moment per root chord"
+  I_cap [-] "spar cap area moment of inertia per chord^4"
+  t_cap [-] "spar cap thickness/chord ratio"
+  t_web [-] "shear web thickness/chord ratio"
+  W_cap [N] "spar cap weight"
+  W_web [N] "shear web weight"
+  W [N] "wing weight"
+  N_lift = 6.0 "wing loading multiplier"
+  sigma_max = 250 [MPa] "allowable stress, 6061-T6"
+  sigma_max_shear = 167 [MPa] "allowable shear stress"
+  rho_alum = 2700 [kg/m^3] "density of aluminum"
+  w = 0.5 "wing box width/chord ratio"
+  r_h = 0.75 "wing box height at the webs, as a fraction of its maximum"
+  f_wadd = 2.0 "wing added weight fraction"
+  C_Lmax = 1.5 "maximum lift coefficient, flaps down"
+  e = 0.95 "spanwise efficiency"
+
+  taper:
+    2*q >= 1 + p
+    nu^3.94 >= 0.86*p^-2.38 + 0.14*p^0.56
+  tip_stall: p >= 1.9
+  thickness: tau <= 0.15
+  root_moment: M_r >= W_carried*A*p/24
+  inertia: 0.92*w*tau*t_cap^2 + I_cap <= 0.92^2/2*w*tau^2*t_cap
+  bending: 8 >= N_lift*M_r*A*q^2*tau/(S*I_cap*sigma_max)
+  shear: 12 >= A*W_carried*N_lift*q^2/(tau*S*t_web*sigma_max_shear)
+  weights:
+    W_cap >= 8*rho_alum*g*w*t_cap*S^1.5*nu/(3*A^0.5)
+    W_web >= 8*rho_alum*g*r_h*tau*t_web*S^1.5*nu/(3*A^0.5)
+    W/f_wadd >= W_cap + W_web
+
+
+model WingAero "The wing's lift and drag in flight."
+  uses wing "the wing"
+  uses V [m/s] "flight speed"
+  uses rho [kg/m^3] "air density"
+  uses mu [kg/m/s] "dynamic viscosity"
+
+  C_L [-] "lift coefficient"
+  C_Dp [-] "profile drag coefficient"
+  C_Di [-] "induced drag coefficient"
+  Re [-] "Reynolds number"
+
+  reynolds: Re == rho*V*(wing.S/wing.A)^0.5/mu
+  profile_drag: 1 >= (2.556*C_L^5.881/(Re^1.541*tau^3.319*C_Dp^2.617)
+    + 3.823e-9*tau^6.229/(C_L^0.914*Re^1.379*C_Dp^9.57)
+    + 2.151e-3*Re^0.1441*tau^0.03325/(C_L^0.0079*C_Dp^0.7337)
+    + 1.19e4*C_L^9.783*tau^1.764/(Re^0.998*C_Dp^0.909)
+    + 6.143e-6*C_L^6.535/(Re^0.995*tau^0.521*C_Dp^5.192))
+  induced_drag: C_Di >= C_L^2/(pi*wing.e*wing.A)
+  tau = wing.tau
+
+
+model Engine "A turboprop and its propeller."
+  param Perf = PropulsionPerf
+
+  P_max [kW] "maximum shaft power"
+  W [N] "engine weight"
+  eta_eng = 0.35 "engine efficiency"
+  eta_v = 0.85 "propeller viscous efficiency"
+  A_prop = 0.785 [m^2] "propeller disk area"
+  h_fuel = 42 [MJ/kg] "fuel heating value"
+
+  weight: W >= 0.0038 [kg]*g*(P_max/(1 [W]))^0.803
+
+
+model PropulsionPerf "Propulsive efficiency in flight."
+  uses engine "the engine"
+  uses T [N] "thrust"
+  uses V [m/s] "flight speed"
+  uses rho [kg/m^3] "air density"
+
+  eta_i [-] "inviscid propeller efficiency"
+  eta_prop [-] "propeller efficiency"
+  eta_0 [-] "overall efficiency"
+
+  overall: eta_0 <= engine.eta_eng*eta_prop
+  propeller: eta_prop <= eta_i*engine.eta_v
+  actuator_disk: 4*eta_i + T*eta_i^2/(0.5*rho*V^2*engine.A_prop) <= 4
+
+
+model Aircraft "The whole vehicle and its weights."
+  W_tilde [N] "weight excluding the wing"
+  W_pay [N] "payload weight"
+  W_zfw [N] "zero fuel weight"
+  W_mto [N] "maximum takeoff weight"
+  W_fixed = 14700 [N] "fixed weight"
+  m_pay = 500 [kg] "required payload mass"
+  CDA0 = 0.05 [m^2] "fuselage drag area"
+  wing = Wing(W_carried = W_tilde)
+  engine = Engine()
+
+  payload: W_pay >= m_pay*g
+  non_wing: W_tilde >= W_fixed + W_pay + engine.W
+  zero_fuel: W_zfw >= W_tilde + wing.W
+
+
+model FlightPoint "Steady level flight at 3000 m."
+  uses ac "the aircraft"
+  uses W [N] "aircraft weight"
+
+  V [m/s] "flight speed"
+  rho = 0.91 [kg/m^3] "air density, 3000 m"
+  mu = 1.69e-5 [kg/m/s] "dynamic viscosity, 3000 m"
+  T [N] "thrust"
+  C_D [-] "total drag coefficient"
+  C_Dfuse [-] "fuselage drag coefficient"
+  aero = ac.wing.Aero(wing = ac.wing, V = V, rho = rho, mu = mu)
+  prop = ac.engine.Perf(engine = ac.engine, T = T, V = V, rho = rho)
+  q = 0.5*rho*V^2
+
+  tight lift: W <= q*aero.C_L*ac.wing.S
+  thrust: T >= q*C_D*ac.wing.S
+  drag: C_D >= C_Dfuse + aero.C_Dp + aero.C_Di
+  fuselage_drag: C_Dfuse >= ac.CDA0/ac.wing.S
+
+
+model Leg extends FlightPoint "A cruise leg; W is the weight at its end."
+  uses R [m] "distance flown"
+
+  W_fuel [N] "fuel burned"
+  z_bre [-] "Breguet parameter"
+
+  breguet:
+    z_bre >= g*R*T/(ac.engine.h_fuel*prop.eta_0*W)
+    W_fuel/W >= z_bre + z_bre^2/2 + z_bre^3/6 + z_bre^4/24
+
+
+model Sprint extends FlightPoint "A dash at the required speed."
+  V_min = 150 [m/s] "sprint speed requirement"
+
+  power: ac.engine.P_max >= T*V/prop.eta_0
+  speed: V >= V_min
+
+
+model Mission "Out and back, and a sprint at the turnaround."
+  uses ac "the aircraft"
+
+  R [m] "range, each way"
+  R_min = 5000 [km] "range requirement"
+  W_turn [N] "weight at the turnaround"
+  W_land [N] "weight at landing"
+  outbound = Leg(ac = ac, W = W_turn, R = R)
+  inbound = Leg(ac = ac, W = W_land, R = R)
+  sprint = Sprint(ac = ac, W = W_turn)
+
+  range: R >= R_min
+  weights:
+    W_land >= ac.W_zfw
+    W_turn >= W_land + inbound.W_fuel
+    ac.W_mto >= W_turn + outbound.W_fuel
+
+
+model Landing "Landing at full weight after an aborted takeoff."
+  uses ac "the aircraft"
+
+  V_stall [m/s] "stall speed, flaps extended"
+  V_stall_max = 38 [m/s] "stall speed requirement"
+  rho_sl = 1.23 [kg/m^3] "air density, sea level"
+
+  lift: ac.W_mto <= 0.5*rho_sl*V_stall^2*ac.wing.C_Lmax*ac.wing.S
+  stall: V_stall <= V_stall_max
+
+
+model UAV "A reconnaissance UAV, from Chapter 6 of Hoburg's 2013 PhD thesis."
+  aircraft = Aircraft()
+  mission = Mission(ac = aircraft)
+  landing = Landing(ac = aircraft)
+
+
+problem UAV
+  minimize mission.outbound.W_fuel + mission.inbound.W_fuel

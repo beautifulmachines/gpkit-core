@@ -144,8 +144,8 @@ class TestMonomial:
     def test_str_unit_literal_divisor_survives(self):
         """`(P/P_ref)**0.803` must keep P_ref, which carries a x1000 conversion.
 
-        uav.py divides a kW variable by a bare 1 W constant; dropping it shows a
-        constraint wrong by 1000**0.803.
+        Dividing a kW variable by a bare 1 W constant, dropping the constant
+        shows a constraint wrong by 1000**0.803.
         """
         power = Variable("P", "kW")
         weight = Variable("W", "N")
@@ -183,7 +183,7 @@ class TestMonomial:
         cases = [
             x >= 4 * gpkit.units("m"),
             x >= 1 * gpkit.units("m"),
-            # uav.py's idiom: a kW variable over a bare 1 W constant
+            # a kW variable over a bare 1 W constant
             weight >= (power / (1 * gpkit.units("W"))) ** 0.803 * coeff,
         ]
         for c in cases:

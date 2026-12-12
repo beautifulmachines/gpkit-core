@@ -34,7 +34,7 @@ def fixture_store(tmp_path):
 class TestFirstLook:
     def test_it_solves(self, store):
         "V = m_air/rho, a sphere holds V, and its wall carries p at SF."
-        assert cost(store) == pytest.approx(31.07, rel=1e-3)
+        assert cost(store) == pytest.approx(31.226, rel=1e-3)
 
     def test_refs_are_paths(self, store):
         ir = store.to_ir()
@@ -45,6 +45,10 @@ class TestFirstLook:
             "mass",
             "tank.volume",
             "tank.stress",
+            "tank.asme_range[0]",
+            "tank.asme_range[1]",
+            "tank.gauge",
+            "tank.mean_radius",
             "tank.mass",
         }
 
@@ -57,26 +61,25 @@ class TestFirstLook:
             "Aluminum",
         )
         report = store.report(fmt="dict")
-        assert report["children"][0]["description"] == (
-            "A thin-walled spherical pressure vessel."
-        )
+        assert report["children"][0]["description"] == "A spherical pressure vessel."
 
     def test_a_literal_is_a_constant_with_a_sensitivity(self, store):
         sol = store.solve(verbosity=0)
-        assert sol.sens.variables["tank.SF"] == pytest.approx(0.678, rel=1e-3)
-        assert sol.sens.variables["p"] == pytest.approx(0, abs=1e-6)
+        assert sol.sens.variables["tank.SF"] == pytest.approx(0.685, rel=1e-3)
+        # a thin wall's mass doesn't depend on pressure; the thick-wall term adds a little
+        assert 0 < sol.sens.variables["p"] < 0.01
 
 
 class TestValues:
     def test_a_problem_sets_a_value_inside_a_submodel(self, tmp_path):
         text = FIRST_LOOK + "  tank.SF = 3\n"
-        doubled = build(tmp_path, text, materials=MATERIALS)
-        assert cost(doubled) == pytest.approx(10 + 2 * 21.07, rel=1e-3)
+        stricter = build(tmp_path, text, materials=MATERIALS)
+        assert cost(stricter) == pytest.approx(52.77, rel=1e-3)
 
     def test_an_argument_sets_an_owned_variable(self, tmp_path):
         text = FIRST_LOOK.replace("Tank(V = V, p = p)", "Tank(V = V, p = p, SF = 3)")
         assert cost(build(tmp_path, text, materials=MATERIALS)) == pytest.approx(
-            10 + 2 * 21.07, rel=1e-3
+            52.77, rel=1e-3
         )
 
     def test_a_problem_chooses_a_model_param(self, tmp_path):
@@ -129,6 +132,41 @@ class TestDeclarations:
             """,
         )
         assert cost(model) == pytest.approx(6, rel=1e-4)
+
+    def test_one_element_given_a_value_and_a_zero_drops_its_terms(self, tmp_path):
+        "A boundary value: the chain starts from x[0] = 0, so x[3] is 3 steps."
+        model = build(
+            tmp_path,
+            """\
+            model Chain
+              x(4) [m]
+              x[0] = 0 [m]
+              step: x[1:] >= x[:-1] + 1 [m]
+            problem Chain
+              minimize x[-1]
+            """,
+        )
+        assert cost(model) == pytest.approx(3, rel=1e-4)
+
+    def test_an_element_value_may_call_a_built_in(self, tmp_path):
+        "A call on the right of x[i] = sets a value; only name(N) = places an array."
+        text = "model M\n  x(2) [m]\n  x[0] = sum([1, 2] [m])\n"
+        text += "  floor: x >= 1 [m]\nproblem M\n  minimize sum(x)\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(4, rel=1e-4)
+
+    def test_a_vector_takes_values_whole_or_by_element_not_both(self, tmp_path):
+        text = """\
+            model Chain
+              x(3) [m]
+              y(3) [m]
+              x[0] = 1 [m]
+              step: y >= x + 1 [m]
+            problem Chain
+              x = [5, 5, 5] [m]
+              minimize sum(y)
+            """
+        with pytest.raises(GPMError, match="x takes values whole or by element"):
+            build(tmp_path, text)
 
     def test_groups_key_members_by_label_or_position(self, tmp_path):
         model = build(
@@ -364,7 +402,7 @@ class TestPaths:
         assert cost(build(tmp_path, text)) == pytest.approx(3)
 
     def test_a_param_is_set_by_the_path_it_is_placed_at(self, tmp_path):
-        text = LAYERS.replace("rod = Rod()", "rods[2] = Rod()\n  rod = rods[1]")
+        text = LAYERS.replace("rod = Rod()", "rods(2) = Rod()\n  rod = rods[1]")
         with pytest.raises(
             GPMError, match=r"set param N by its path: store\.rods\[1\]\.N"
         ):
@@ -423,7 +461,7 @@ model Point
   power: P >= k*Q
 model Pumps
   param N = 3
-  points[N] = Point(Q = [2, 5, 8] [m^3/s])
+  points(N) = Point(Q = [2, 5, 8] [m^3/s])
   total [W]
   sum: total >= sum(points.P)
 problem Pumps
@@ -464,7 +502,7 @@ class TestArrays:
             model Chain
               param N = 3
               T(N + 1) [K]
-              segments[N] = Segment(T_in = T[:-1], T_out = T[1:])
+              segments(N) = Segment(T_in = T[:-1], T_out = T[1:])
               start: T[0] >= 300 [K]
             problem Chain
               minimize T[3]
@@ -483,7 +521,7 @@ class TestArrays:
               each: x >= 1 [kg]
             model Battery
               pack = Pack()
-              cells[pack.N] = Cell()
+              cells(pack.N) = Cell()
               total [kg]
               sum: total >= sum(cells.x)
             problem Battery
@@ -496,7 +534,7 @@ class TestArrays:
         ("old", "new", "match"),
         [
             ("[2, 5, 8] [m^3/s]", "[2, 5] [m^3/s]", "3 elements, but Q has 2 values"),
-            ("points[N]", "points[1.5]", "points needs a whole number of elements"),
+            ("points(N)", "points(1.5)", "points needs a whole number of elements"),
             ("uses Q [m^3/s]", "uses Q(2) [m^3/s]", r"Q has shape \(2,\), but is"),
         ],
     )
@@ -697,7 +735,8 @@ class TestErrors:
             ("y [m]\n  computed d = x - y\n  c: x >= d", "d is computed from x,", 4),
             ("computed d = x - 1 [s]\n  c: x >= d", "Cannot convert", 3),
             ("n = linspace(0, 1 [m], 3)", "linspace takes numbers", 3),
-            ("p[3] = 2 [m]", "an array places a model", 3),
+            ("p[3] = 2 [m]", "p isn't defined", 3),
+            ("p(3) = sum(x)", "an array places a model", 3),
             ("tight c: x == 2 [m]", "tight on an equality checks nothing", 3),
             ("loose g:\n    tight x >= 1 [m]", "tight or loose, not both", 4),
             ("y [m]\n  c: x + y >= 1 [m]", "a signomial inequality needs a guess", 4),

@@ -13,15 +13,16 @@ Of course, the optimal value is 1. Output:
 .. literalinclude:: examples/x_greaterthan_1_output.txt
     :language: breakdowns
 
-Water Tank
-==========
-Say we had a fixed mass of water we wanted to contain within a tank, but also wanted to minimize the cost of the material we had to purchase (i.e. the surface area of the tank):
+Air Tank
+========
+A spherical tank for a set mass of compressed air, at whatever pressure makes it lightest. For a thin wall, the tank's mass doesn't depend on pressure, so the minimum gauge and thick-wall effects set the optimum:
 
-.. literalinclude:: examples/water_tank.py
+.. literalinclude:: examples/air_tank.gpm
+    :language: text
 
 The output is:
 
-.. literalinclude:: examples/water_tank_output.txt
+.. literalinclude:: examples/air_tank_output.txt
     :language: breakdowns
 
 Simple Wing
@@ -35,19 +36,14 @@ The output is:
 .. literalinclude:: examples/simpleflight_output.txt
     :language: breakdowns
 
-Simple Beam
-===========
-In this example we consider a beam subjected to a uniformly distributed transverse force along its length. The beam has fixed geometry so we are not optimizing its shape, rather we are simply solving a discretization of the Euler-Bernoulli beam bending equations using GP.
+Beam
+====
+A 6 ft aluminum cantilever holding 200 lb at its tip, made of solid round segments, each with its own radius, and carrying its own weight. The lightest beam that sags at most 1 in is sized by stiffness: its stress stays well under the allowable.
 
-.. literalinclude:: examples/beam.py
+.. literalinclude:: examples/beam.gpm
+    :language: text
 
 The output is:
 
 .. literalinclude:: examples/beam_output.txt
     :language: breakdowns
-
-By plotting the deflection, we can see that the agreement between the analytical solution and the GP solution is good.
-
-.. figure:: examples/beam.svg
-   :width: 500 px
-   :align: center

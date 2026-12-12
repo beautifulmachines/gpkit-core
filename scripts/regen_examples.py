@@ -1,7 +1,7 @@
 """Regenerate output files for catalog-eligible examples.
 
-Reads catalog.toml to discover which gpkit.examples.* scripts to run (no
-hardcoded list). Captures each script's stdout to
+Reads catalog.toml to discover which gpkit.examples.* scripts and GPM files to
+run (no hardcoded list). Captures each one's stdout to
 docs/source/examples/{name}_output.txt.
 
 Non-catalog examples (autosweep, simpleflight, etc.) still have top-level
@@ -25,38 +25,42 @@ CATALOG_PATH = REPO_ROOT / "catalog.toml"
 _EXAMPLES_PREFIX = "gpkit.examples."
 
 
-def _catalog_scripts():
-    """Deduplicated list of example script stems registered in catalog.toml."""
+def _catalog_examples():
+    """Deduplicated example stems in catalog.toml, each with the command to run.
+
+    A script runs as itself; a GPM file is loaded, solved and its table printed.
+    """
     with open(CATALOG_PATH, "rb") as f:
         data = tomllib.load(f)
-    seen: set[str] = set()
-    stems: list[str] = []
+    examples: dict[str, list[str]] = {}
     for entry in data.get("models", []):
-        mod = entry.get("module", "")
-        if mod.startswith(_EXAMPLES_PREFIX):
-            stem = mod[len(_EXAMPLES_PREFIX) :]
-            if stem not in seen:
-                seen.add(stem)
-                stems.append(stem)
-    return stems
+        if "gpm" in entry:
+            path = REPO_ROOT / entry["gpm"]
+            examples[path.stem] = [sys.executable, "-c", _GPM_RUN, str(path)]
+        elif entry.get("module", "").startswith(_EXAMPLES_PREFIX):
+            stem = entry["module"][len(_EXAMPLES_PREFIX) :]
+            examples[stem] = [sys.executable, str(EXAMPLES_DIR / f"{stem}.py")]
+    return examples
+
+
+_GPM_RUN = """\
+import sys
+from gpkit.gpm import load
+m = load(sys.argv[1])
+print(m.table(m.solve(verbosity=0)))
+"""
 
 
 def main():
     OUTPUT_DIR.mkdir(parents=True, exist_ok=True)
-    scripts = _catalog_scripts()
+    scripts = _catalog_examples()
     failed = []
-    for name in scripts:
-        script = EXAMPLES_DIR / f"{name}.py"
-        if not script.exists():
-            print(f"  SKIP {name} (script not found)")
+    for name, command in scripts.items():
+        if not Path(command[-1]).exists():
+            print(f"  SKIP {name} (file not found)")
             continue
         out_file = OUTPUT_DIR / f"{name}_output.txt"
-        result = subprocess.run(
-            [sys.executable, str(script)],
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        result = subprocess.run(command, capture_output=True, text=True, check=False)
         if result.returncode != 0:
             print(f"  FAIL {name}:\n{result.stderr}")
             failed.append(name)

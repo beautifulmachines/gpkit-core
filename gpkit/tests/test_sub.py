@@ -18,9 +18,9 @@ from gpkit import (
     ureg,
 )
 from gpkit.constraints.set import fixed_values
-from gpkit.examples.growth_allowance import Spar
 from gpkit.exceptions import InvalidGPConstraint, InvalidPosynomial
 from gpkit.nomials.growth import theta
+from gpkit.tests.test_margin_objective import Spar
 from gpkit.toml import apply_subs, load_subs, save_subs
 from gpkit.units import DimensionalityError
 from gpkit.util.small_scripts import mag

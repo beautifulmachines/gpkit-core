@@ -1,0 +1,55 @@
+
+          ┃┓
+     Cost╺┫┃
+ (2.14kg) ┃┣╸1/p
+          ┃┛ (0.784/MPa)
+
+
+
+       ┃┓
+       ┃┃
+       ┃┃
+       ┃┣╸r_m ≥ r + t/2
+       ┃┃
+       ┃┃
+       ┃┛
+ Model╺┫┓
+       ┃┣╸m ≥ rho⋅(4⋅π⋅r_m²⋅t + π⋅t³/3)
+       ┃┛
+       ┃┓
+       ┃┣╸m_air⋅R_air⋅T/p ≤ 1.333⋅π⋅r³
+       ┃┛
+       ┃┓
+       ┃┣╸p⋅r/(2⋅t⋅sigma/SF) + 0.1⋅p⋅SF/sigma ≤ 1
+       ┃┛
+
+
+Optimal Cost
+------------
+tank.m : 2.139 [kg]
+
+Solution
+--------
+    p : 1.276 [MPa]              storage pressure
+...constants
+R_air : 287   [J/K/kg] (+0.9976) gas constant of air
+    T : 293   [K]      (+0.9976) storage temperature
+m_air : 1     [kg]     (+0.9976) mass of air to store
+
+tank
+    m : 2.139  [kg]                mass
+    r : 0.2506 [m]                 inner radius
+  r_m : 0.2511 [m]                 mean radius
+    t : 0.001  [m]                 wall thickness
+...constants
+  rho : 2700   [kg/m³] (+1)        density, 6061-T6 aluminum
+   SF : 1.5            (+0.9976)   safety factor on yield
+sigma : 240    [MPa]   (-0.9976)   yield strength, 6061-T6 aluminum
+t_min : 1      [mm]    (+0.007172) minimum gauge
+
+Most Sensitive Constraints
+--------------------------
++2      : r_m ≥ r + t/2
++1      : m ≥ rho⋅(4⋅π⋅r_m²⋅t + π⋅t³/3)
++0.9976 : m_air⋅R_air⋅T/p ≤ 1.333⋅π⋅r³
++0.9976 : p⋅r/(2⋅t⋅sigma/SF) + 0.1⋅p⋅SF/sigma ≤ 1

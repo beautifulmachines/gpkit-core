@@ -9,6 +9,7 @@ import pytest
 
 from gpkit import Model, Var, Variable, VectorVariable
 from gpkit.constraints.set import fixed_values
+from gpkit.tests.conftest import load_example
 from gpkit.varinfo import VarInfo, VarKind, classify_variables
 from gpkit.varkey import VarKey
 from gpkit.varmap import Substitutions, VarMap, VarSet
@@ -224,9 +225,7 @@ class TestBroaderNamespace:
 
     def test_a_real_models_fixed_values(self):
         "fixed_values registers every key while holding only fixed values."
-        from gpkit.examples.pipeline import Pipeline  # noqa: PLC0415
-
-        m = Pipeline.default()
+        m = load_example("pipeline")
         fixed = fixed_values(m)
         assert len(fixed) < len(m.vks)  # the condition that broke #55
         assert classify_variables(m.vks, fixed)  # no KeyError

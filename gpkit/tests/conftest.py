@@ -5,14 +5,22 @@ import io
 import os
 import sys
 import threading
+from pathlib import Path
 
 import numpy as np
 import pytest
 
 import gpkit
+import gpkit.examples
 from gpkit import settings
+from gpkit.gpm import load
 from gpkit.solvers import DefaultSolver
 from gpkit.util.small_scripts import mag
+
+
+def load_example(name):
+    "The model gpkit/examples/<name>.gpm describes."
+    return load(Path(gpkit.examples.__file__).with_name(f"{name}.gpm"))
 
 
 def assert_logtol(first, second, logtol=1e-6):

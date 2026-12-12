@@ -1,0 +1,43 @@
+# A cantilever sized segment by segment, after the beam in Boyd and Vandenberghe,
+# Convex Optimization, section 4.5.4, with Euler-Bernoulli integration from shear to
+# deflection. Nodes run from the wall (0) to the tip (N); segment i joins nodes i and i+1.
+# Each deflection step is exact where the moment is linear along a segment, and errs
+# heavy where the beam's weight curves it.
+
+const g = 32.174 [ft/s^2]
+
+model Beam "A cantilever of N solid round segments, sized to stress and deflection limits."
+  param N = 8
+
+  r(N) [in] "radius of each segment, from the wall"
+  V(N + 1) [lbf] "shear at each node, from the wall"
+  M(N + 1) [lbf*in] "bending moment at each node"
+  theta(N) [-] "slope at each node, from the wall; the tip's isn't needed"
+  y(N + 1) [in] "deflection at each node"
+  m [lb] "mass"
+  L = 6 [ft] "length"
+  F = 200 [lbf] "tip load"
+  E = 10000 [ksi] "Young's modulus, aluminum"
+  sigma = 20 [ksi] "allowable stress"
+  rho = 0.098 [lb/in^3] "density, aluminum"
+  y_max = 1 [in] "tip deflection limit"
+  l = L/N
+  A = pi*r^2
+  I = pi*r^4/4
+
+  M[-1] = 0 [lbf*in]
+  theta[0] = 0
+  y[0] = 0 [in]
+
+  tight tip_load: V[-1] >= F
+  shear: V[:-1] >= V[1:] + rho*g*A*l
+  moment: M[:-1] >= M[1:] + l*(V[:-1] + V[1:])/2
+  stress: M[:-1]*r/I <= sigma
+  slope: theta[1:] >= theta[:-1] + l*(M[:-2] + M[1:-1])/(2*E*I[:-1])
+  deflection: y[1:] >= y[:-1] + l*theta + l^2*(2*M[:-1] + M[1:])/(6*E*I)
+  tip: y[-1] <= y_max
+  mass: m >= rho*l*sum(A)
+
+
+problem Beam
+  minimize m

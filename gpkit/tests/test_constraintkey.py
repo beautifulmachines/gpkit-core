@@ -1,30 +1,14 @@
 """Tests for ConstraintKey: the constraint counterpart of VarKey."""
 
-import tomllib
-from importlib import import_module
-from pathlib import Path
-
 import pytest
 
-from gpkit import Model, Var, Variable, VectorVariable
+from gpkit import Model, Var, Variable, Vectorize, VectorVariable
 from gpkit.constraintkey import ConstraintKey
 from gpkit.constraints.set import keyed_constraints, walk_owned
-from gpkit.examples.pipeline import Pipeline
+from gpkit.tests.test_catalog import catalog_ids, catalog_model, load_catalog
 
-
-def _catalog():
-    "Every catalog model, as (id, class) pairs."
-    path = Path(__file__).resolve().parent.parent.parent / "catalog.toml"
-    with open(path, "rb") as f:
-        entries = tomllib.load(f).get("models", [])
-    return [
-        (e.get("id", e["class"]), getattr(import_module(e["module"]), e["class"]))
-        for e in entries
-    ]
-
-
-_CATALOG = _catalog()
-_IDS = [cid for cid, _ in _CATALOG]
+_CATALOG = load_catalog(__file__)
+_IDS = catalog_ids(_CATALOG)
 
 
 class _KeyChild(Model):
@@ -61,6 +45,23 @@ class _VecTop(Model):
         self.c = VectorVariable(3, "c", "m", value=[1, 2, 3])
         W_max = Variable("W_max", "m", value=100)
         return [self.W >= self.q.sum(), self.q >= self.c, self.W <= W_max]
+
+
+class _Point(Model):
+    "Two relations in one named group, written once per operating point."
+
+    Re = Var("-")
+    f = Var("-")
+
+    def setup(self):
+        return {"Friction": [self.Re <= 1e6, self.f >= 0.184 * self.Re**-0.2]}
+
+
+class _Points(Model):
+    def setup(self):
+        with Vectorize(3):
+            self.point = _Point()
+        return [self.point]
 
 
 class TestConstraintKey:
@@ -218,19 +219,19 @@ class TestKeyedConstraints:
 
     def test_vectorize_keys_each_relation_at_each_point(self):
         "Two relations written in Friction, at three operating points (#345)."
-        refs = [k.ref for k, _ in keyed_constraints(Pipeline()) if "Friction" in k.ref]
+        refs = [k.ref for k, _ in keyed_constraints(_Points())]
         assert refs == [
-            f"Pipeline.PipeFlow.Friction[{i}][{j}]#3" for i in (0, 1) for j in range(3)
+            f"_Points._Point.Friction[{i}][{j}]#3" for i in (0, 1) for j in range(3)
         ]
 
-    @pytest.mark.parametrize("build", [c for _, c in _CATALOG], ids=_IDS)
-    def test_keys_are_unique(self, build):
-        refs = [k.ref for k, _ in keyed_constraints(build.default())]
+    @pytest.mark.parametrize("entry", _CATALOG, ids=_IDS)
+    def test_keys_are_unique(self, entry):
+        refs = [k.ref for k, _ in keyed_constraints(catalog_model(entry))]
         assert len(refs) == len(set(refs))
 
-    @pytest.mark.parametrize("build", [c for _, c in _CATALOG], ids=_IDS)
-    def test_keys_are_stable_across_builds(self, build):
+    @pytest.mark.parametrize("entry", _CATALOG, ids=_IDS)
+    def test_keys_are_stable_across_builds(self, entry):
         "Two builds of one model give keys that compare equal -- what VarKey does."
-        first = [k for k, _ in keyed_constraints(build.default())]
-        second = [k for k, _ in keyed_constraints(build.default())]
+        first = [k for k, _ in keyed_constraints(catalog_model(entry))]
+        second = [k for k, _ in keyed_constraints(catalog_model(entry))]
         assert first == second

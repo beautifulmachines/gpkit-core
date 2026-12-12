@@ -1,0 +1,8 @@
+model Minimal "Make x as small as its lower bound allows."
+  x "the variable"
+  x_min = 1 "lower bound on x"
+
+  bound: x >= x_min
+
+problem Minimal
+  minimize x

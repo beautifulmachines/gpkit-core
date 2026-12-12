@@ -1,37 +1,28 @@
 # gpkit-core built-in examples catalog
-# Each entry is a standalone GP model from gpkit.examples.*
+# Each entry is a GPM file (`gpm`, relative to this file) or a Python model
+# class (`module` and `class`), from gpkit/examples
 # expected_cost / expected_cost_tol drive parametrized tests in test_catalog.py
 
 [[models]]
-id = "water_tank"
-module = "gpkit.examples.water_tank"
-class = "WaterTank"
+id = "minimal"
+gpm = "gpkit/examples/minimal.gpm"
+
+[[models]]
+id = "air_tank"
+gpm = "gpkit/examples/air_tank.gpm"
 
 [[models]]
 id = "beam"
-module = "gpkit.examples.beam"
-class = "Beam"
+gpm = "gpkit/examples/beam.gpm"
 
 [[models]]
 id = "pipeline"
-module = "gpkit.examples.pipeline"
-class = "Pipeline"
+gpm = "gpkit/examples/pipeline.gpm"
 budget_vars = ["LCC"]
 
 [[models]]
 id = "uav"
-module = "gpkit.examples.uav"
-class = "UAV"
+name = "Thesis UAV"
+gpm = "gpkit/examples/uav.gpm"
 budget_vars = ["W_mto"]
-
-[[models]]
-id = "growth"
-module = "gpkit.examples.growth_allowance"
-class = "GrowthAllowance"
-budget_vars = ["m"]
-
-[[models]]
-id = "bemt_hover"
-module = "gpkit.examples.bemt_hover"
-class = "BEMTHover"
 

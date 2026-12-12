@@ -1,0 +1,26 @@
+[AirTank]
+  free  p
+  free  m
+  fixed m_air
+  fixed R_air
+  fixed T
+[tank]
+  free  m
+  free  r
+  free  r_m
+  free  t
+  free  p
+  fixed rho
+  fixed SF
+  fixed sigma
+  fixed t_min
+  fixed m_air
+  fixed R_air
+  fixed T
+  cons  m_air⋅R_air⋅T/p ≤ 1.333⋅π⋅r³
+  cons  p⋅r/(2⋅t⋅sigma/SF) + 0.1⋅p⋅SF/sigma ≤ 1
+  cons  t ≥ t_min
+  cons  r_m ≥ r + t/2
+  cons  m ≥ rho⋅(4⋅π⋅r_m²⋅t + π⋅t³/3)
+  cons (asme_range)  t ≤ 0.356⋅r
+  cons (asme_range)  p ≤ 0.665⋅sigma/SF

@@ -1,10 +1,12 @@
 """Unit testing of tests in docs/source/examples"""
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+import gpkit.examples
 from gpkit import Model, Variable, ureg
 from gpkit.exceptions import (
     DualInfeasible,
@@ -12,8 +14,9 @@ from gpkit.exceptions import (
     UnboundedGP,
     UnknownInfeasible,
 )
+from gpkit.gpm import load
 from gpkit.solvers import default_solver
-from gpkit.tests.conftest import assert_logtol
+from gpkit.tests.conftest import assert_logtol, load_example
 from gpkit.util.small_classes import Quantity
 from gpkit.util.small_scripts import mag
 
@@ -172,61 +175,57 @@ class TestExamples:
         all_m = model.varkeys.keys("m")
         assert len(all_m) == 3  # PowerSystem.m, Battery.m, Motor.m
 
-    def test_uav(self, example):
-        m = example.UAV()
-        sol = m.solve(verbosity=0)
-        assert sol.cost.magnitude == pytest.approx(7105.40, rel=1e-2)
+    def test_uav(self):
+        "Spot-checks against the solution table of the thesis's Chapter 6."
+        sol = load_example("uav").solve(verbosity=0)
+        for ref, value in {
+            "mission.outbound.V": 69.2,
+            "mission.inbound.V": 65.78,
+            "mission.outbound.W_fuel": 3731,
+            "mission.W_turn": 3.489e4,
+            "aircraft.wing.S": 28.99,
+            "aircraft.engine.P_max": 1.26e3,
+            "aircraft.engine.W": 2949,
+            "aircraft.wing.W": 8965,
+        }.items():
+            assert mag(sol[ref]) == pytest.approx(value, rel=1e-3), ref
 
-        # Spot-checks against thesis Chapter 6 table (example.tex)
-        assert mag(sol[m.mission.outbound_leg.state.V]) == pytest.approx(69.2, rel=1e-3)
-        assert mag(sol[m.mission.return_leg.state.V]) == pytest.approx(65.78, rel=1e-3)
-        assert mag(sol[m.mission.outbound_leg.W_fuel]) == pytest.approx(3731, rel=1e-3)
-        assert mag(sol[m.mission.outbound_leg.perf.W]) == pytest.approx(
-            3.489e4, rel=1e-3
-        )
-        assert mag(sol[m.aircraft.wing.S]) == pytest.approx(28.99, rel=1e-3)
-        assert mag(sol[m.aircraft.engine.P_max]) == pytest.approx(1.26e3, rel=1e-3)
-        assert mag(sol[m.aircraft.wing.W]) == pytest.approx(8965, rel=1e-3)
-
-        # Verify condition table renders without error and suppresses shared constants
-        table_str = sol.table(
-            tables=["condition_table"],
-            condition_table={
-                "Outbound": m.mission.outbound_leg.perf,
-                "Return": m.mission.return_leg.perf,
-                "Sprint": m.mission.sprint,
-            },
-        )
-        assert "Condition Comparison" in table_str
-        # V differs across conditions — must appear
-        assert "V" in table_str
-        # rho is the same in all three conditions — must be suppressed
-        assert "rho" not in table_str
-
-    def test_pipeline(self, example):
+    def test_pipeline(self):
         """Properties the example claims to demonstrate.
 
         Values are covered by the catalog cost check and the snapshots; these
         assert the structure those numbers are supposed to have.
         """
-        m = example.Pipeline.default()
-        sol = m.solve(verbosity=0)
+        sol = load_example("pipeline").solve(verbosity=0)
 
+        # no check fires: the friction fit stays in its range
+        assert not sol.meta.get("warnings")
         # the pump is sized by the peak condition, not the long-running one
         # (P_rated is declared in kW and P in W, so compare unit-aware)
-        assert sol[m.pump.P_rated].to("W").magnitude == pytest.approx(
-            mag(sol[m.flow.P])[-1], rel=1e-6
+        assert sol["pump.P_rated"].to("W").magnitude == pytest.approx(
+            mag(sol["points[2].P"]), rel=1e-6
         )
+        # the handling rule, not stress, sets the wall
+        assert mag(sol["pipe.t"]) == pytest.approx(mag(sol["pipe.D"]) / 240, rel=1e-6)
 
-        # cost is a rollup: the components' contributions account for all of it
-        parts = sol[m.pipe.C] + sol[m.pump.C] + sol[m.C_nrg]
-        assert mag(parts) == pytest.approx(mag(sol[m.LCC]), rel=1e-6)
+    def test_beam(self, tmp_path):
+        "Stiffness, not strength, sizes it, and each deflection step is exact."
+        sol = load_example("beam").solve(verbosity=0)
+        assert not sol.meta.get("warnings")  # the tip load row is tight
+        assert sol.sens.variables["y_max"] < -0.5
+        assert abs(sol.sens.variables["sigma"]) < 1e-6
 
-        # the friction fit is only valid to Re ~1e6
-        assert mag(sol[m.flow.Re]).max() < 1e6
-
-        # wall above minimum gauge, so the stress constraint is live
-        assert sol[m.pipe.t] > sol[m.pipe.t_min]
+        # Weightless, the moment is linear along each segment, so the GP's tip
+        # deflection is the closed form for its radii: the sum over segments of
+        # F/(E*I) times the integral of (L - x)^2.
+        text = Path(gpkit.examples.__file__).with_name("beam.gpm").read_text()
+        (tmp_path / "beam.gpm").write_text(text + "  rho = 1e-9 [lb/in^3]\n")
+        sol = load(tmp_path / "beam.gpm").solve(verbosity=0)
+        F, E, L, N = 200, 1e7, 72, 8  # lbf, psi, in
+        x = L - np.linspace(0, L, N + 1)  # distance to the tip, from the wall
+        integral = (x[:-1] ** 3 - x[1:] ** 3) / 3
+        y_tip = np.sum(F * integral / (E * np.pi * mag(sol["r"]) ** 4 / 4))
+        assert mag(sol["y"])[-1] == pytest.approx(y_tip, rel=1e-4)
 
     def test_sp_to_gp_sweep(self, example):
         sol = example.sol
@@ -345,15 +344,6 @@ class TestExamples:
 
     def test_unbounded(self, example):
         assert example.sol.cost == pytest.approx(1e-30, rel=1e-2)
-
-    def test_beam(self, example):
-        b = example.Beam.default()
-        sol = b.solve(verbosity=0)
-        assert not np.isnan(sol["w"]).any()
-
-    def test_bemt_hover(self, example):
-        # Minimum induced power for a 5-bin BEMT rotor at 1e4 N vehicle weight
-        assert example.sol.cost.magnitude == pytest.approx(43582.47, rel=1e-2)
 
     def test_gp_textbook(self, example):
         # Five classical GP textbook problems; solves run directly on classes

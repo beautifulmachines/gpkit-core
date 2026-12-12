@@ -1,0 +1,100 @@
+# A pumped water line, sized by flow, pressure and bending: a wider bore costs
+# more steel but less pumping energy.
+#
+# Friction follows the smooth-pipe correlations of F. M. White, Fluid
+# Mechanics, 7th ed., ch. 6. The wall's minimum is the handling rule for
+# cement-mortar lined steel pipe in AWWA Manual M11, a bore/wall ratio of at
+# most 240. Minor losses from bends and fittings are left out,
+# hoop and bending stress add without an interaction rule, and costs are
+# undiscounted lifetime totals.
+
+const g = 9.81 [m/s^2] "gravitational acceleration"
+
+
+model Water "Water at about 20 C."
+  rho = 1000 [kg/m^3] "density"
+  mu = 1.0e-3 [Pa*s] "dynamic viscosity"
+
+
+model Pipe "The pipe: a thin wall of constant section along the run."
+  D [m] "inner diameter"
+  t [m] "wall thickness"
+  m [kg] "mass"
+  C [-] "installed cost"
+  L = 1000 [m] "run length"
+  dz = 10 [m] "rise from inlet to outlet"
+  rho_m = 7800 [kg/m^3] "wall material density"
+  sigma = 200 [MPa] "allowable stress"
+  Dt_max = 240 "largest bore/wall ratio for handling, cement-mortar lined"
+  c_mat = 6.0 [1/kg] "installed material cost"
+  A = pi/4*D^2
+
+  handling: t >= D/Dt_max
+  mass: m >= rho_m*pi*D*t*L
+  cost: C >= c_mat*m
+
+
+model Pump "The pump, rated for the hardest condition."
+  P_rated [kW] "rated power"
+  C [-] "capital cost"
+  eta = 0.7 "efficiency"
+  c_unit = 900 [1/kW] "capital cost per rated kW"
+
+  cost: C >= c_unit*P_rated
+
+
+model FlowPoint "Steady turbulent flow at one condition."
+  uses pipe "the pipe"
+  uses pump "the pump"
+  uses fluid "the fluid pumped"
+
+  Q [m^3/s] "flow demand"
+  hours [hr] "lifetime operating hours"
+  V [m/s] "bulk velocity"
+  Re [-] "Reynolds number"
+  f [-] "Darcy friction factor"
+  dp [Pa] "friction pressure drop"
+  p [Pa] "pump outlet pressure"
+  P [W] "pumping power"
+
+  continuity: Q <= V*pipe.A
+  reynolds: Re <= fluid.rho*V*pipe.D/fluid.mu
+  friction: f >= 0.184*Re^-0.2
+  loose fit_range:
+    Re >= 2e4
+    Re <= 1e6
+  pressure_drop: dp >= f*(pipe.L/pipe.D)*fluid.rho*V^2/2
+  pressure: p >= fluid.rho*g*pipe.dz + dp
+  power: P >= p*Q/pump.eta
+
+
+model Span "Bending of a full pipe, simply supported between supports."
+  uses pipe "the pipe"
+  uses fluid "the fluid it carries"
+
+  M [N*m] "midspan bending moment"
+  L_span = 12 [m] "support spacing"
+  w = (pipe.rho_m*pi*pipe.D*pipe.t + fluid.rho*pipe.A)*g
+
+  bending: M >= w*L_span^2/8
+
+
+model Pipeline "A pipe and pump sized for a duty cycle of flows, at least life-cycle cost."
+  C_nrg [-] "lifetime energy cost"
+  LCC [-] "life-cycle cost"
+  c_nrg = 0.10 [1/(kW*hr)] "energy price"
+  water = Water()
+  pipe = Pipe()
+  pump = Pump()
+  points(3) = FlowPoint(pipe = pipe, pump = pump, fluid = water,
+    Q = [0.10, 0.18, 0.30] [m^3/s], hours = [70000, 25000, 5000] [hr])
+  span = Span(pipe = pipe, fluid = water)
+
+  stress: pipe.sigma >= points.p*pipe.D/(2*pipe.t) + 4*span.M/(pi*pipe.D^2*pipe.t)
+  pump_rating: pump.P_rated >= points.P
+  energy: C_nrg >= c_nrg*sum(points.P*points.hours)
+  cost: LCC >= pipe.C + pump.C + C_nrg
+
+
+problem Pipeline
+  minimize LCC
