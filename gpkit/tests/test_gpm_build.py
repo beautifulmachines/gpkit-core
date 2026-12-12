@@ -254,6 +254,21 @@ class TestComputedValues:
         }
         assert set(formulas.values()) == {None}
 
+    @pytest.mark.parametrize("change", ["given", "freed"])
+    def test_its_formula_is_gone_once_it_no_longer_sets_the_value(
+        self, tmp_path, change
+    ):
+        model = build(tmp_path, HEATER)
+        dT = model.varkeys.resolve("dT")
+        if change == "given":
+            model.substitutions[dT] = 5
+        else:
+            model.free(dT)
+        report = model.report(fmt="dict")
+        entries = report["free_variables"] + report["fixed_variables"]
+        (entry,) = [e for e in entries if e["name"] == "dT"]
+        assert "formula" not in entry
+
     def test_one_computed_value_reads_another(self, tmp_path):
         "sqrt(dT*T_hot): dlog/dlog T_hot = (T_hot/dT + 1)/2 = 15.5"
         text = HEATER.replace(

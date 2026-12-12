@@ -201,13 +201,15 @@ def _entry_datum(values):
     return np.array([np.nan if v is None else v for v in values])
 
 
-def _formula(key, fixed, scope):
+def _formula(info, fixed, scope):
     """A computed variable's formula as str and latex, or None for any other.
 
-    Its inputs are named from scope, as a constraint's are, and found in fixed,
-    which holds every value a formula reads.
+    It is shown only while the problem computes the variable, not once a value
+    is given or it is freed. Its inputs are named from scope, as a constraint's
+    are, and found in fixed, which holds every value a formula reads.
     """
-    if not isinstance(key.value, Formula):
+    key = info.key
+    if set(info.kinds) != {VarKind.COMPUTED} or not isinstance(key.value, Formula):
         return None
     tree = key.value.ast
     variables = {node.ref: fixed.varset.resolve(node.ref) for node in varnodes(tree)}
@@ -229,7 +231,7 @@ def _make_var_entry(info, scope, fixed, source="") -> VarEntry:
         units=unitstr(info.key) or "-",
         label=info.key.label or "",
         source=source,
-        formula=_formula(info.key, fixed, scope),
+        formula=_formula(info, fixed, scope),
     )
 
 
