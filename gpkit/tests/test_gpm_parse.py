@@ -23,18 +23,25 @@ from gpkit.gpm.parse import (
 FIRST_LOOK = """\
 import "materials.gpm" as mat
 
-model SphericalTank "A thin-walled spherical pressure vessel."
+model SphericalTank "A spherical pressure vessel."
   uses V [m^3] "volume to hold"
   uses p [Pa] "internal pressure"
-  r [m] "radius"
+  r [m] "inner radius"
   t [m] "wall thickness"
+  r_m [m] "mean radius"
   m [kg] "mass"
   SF = 1.5 "safety factor on yield"
+  t_min = 1 [mm] "minimum gauge"
   wall = mat.Aluminum()
 
   volume: V <= 4/3*pi*r^3
-  stress: p*r/(2*t) <= wall.sigma/SF
-  mass: m >= 4*pi*r^2*t*wall.rho
+  stress: p*r/(2*t*wall.sigma/SF) + 0.1*p*SF/wall.sigma <= 1
+  loose asme_range:
+    t <= 0.356*r
+    p <= 0.665*wall.sigma/SF
+  gauge: t >= t_min
+  tight mean_radius: r_m >= r + t/2
+  mass: m >= wall.rho*(4*pi*r_m^2*t + pi*t^3/3)
 
 model AirStore "Compressed air and the tank that holds it."
   param Tank = SphericalTank
@@ -88,17 +95,19 @@ class TestFile:
         tank, store = f.models
         assert (tank.name, tank.description) == (
             "SphericalTank",
-            "A thin-walled spherical pressure vessel.",
+            "A spherical pressure vessel.",
         )
         assert [(type(s).__name__, s.name) for s in tank.body] == [
-            ("Use", "V"), ("Use", "p"), ("Var", "r"), ("Var", "t"), ("Var", "m"),
-            ("Assign", "SF"), ("Assign", "wall"),
-            ("Constraint", "volume"), ("Constraint", "stress"), ("Constraint", "mass"),
+            ("Use", "V"), ("Use", "p"), ("Var", "r"), ("Var", "t"), ("Var", "r_m"),
+            ("Var", "m"), ("Assign", "SF"), ("Assign", "t_min"), ("Assign", "wall"),
+            ("Constraint", "volume"), ("Constraint", "stress"), ("Group", "asme_range"),
+            ("Constraint", "gauge"), ("Constraint", "mean_radius"),
+            ("Constraint", "mass"),
         ]  # fmt: skip
         assert tank.body[0] == Use(
             "V", "m^3", None, line=4, description="volume to hold"
         )
-        assert show(tank.body[7].expr) == "V <= 4 / 3 * pi * r ** 3"
+        assert show(tank.body[9].expr) == "V <= 4 / 3 * pi * r ** 3"
         assert isinstance(store.body[0], Param)
         assert show(store.body[4].expr) == "(287 [J/(kg*K)])"
         assert show(store.body[7].expr) == "Tank(V=V, p=p)"

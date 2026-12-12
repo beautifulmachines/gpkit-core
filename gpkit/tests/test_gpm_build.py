@@ -34,7 +34,7 @@ def fixture_store(tmp_path):
 class TestFirstLook:
     def test_it_solves(self, store):
         "V = m_air/rho, a sphere holds V, and its wall carries p at SF."
-        assert cost(store) == pytest.approx(31.07, rel=1e-3)
+        assert cost(store) == pytest.approx(31.226, rel=1e-3)
 
     def test_refs_are_paths(self, store):
         ir = store.to_ir()
@@ -45,6 +45,10 @@ class TestFirstLook:
             "mass",
             "tank.volume",
             "tank.stress",
+            "tank.asme_range[0]",
+            "tank.asme_range[1]",
+            "tank.gauge",
+            "tank.mean_radius",
             "tank.mass",
         }
 
@@ -57,26 +61,25 @@ class TestFirstLook:
             "Aluminum",
         )
         report = store.report(fmt="dict")
-        assert report["children"][0]["description"] == (
-            "A thin-walled spherical pressure vessel."
-        )
+        assert report["children"][0]["description"] == "A spherical pressure vessel."
 
     def test_a_literal_is_a_constant_with_a_sensitivity(self, store):
         sol = store.solve(verbosity=0)
-        assert sol.sens.variables["tank.SF"] == pytest.approx(0.678, rel=1e-3)
-        assert sol.sens.variables["p"] == pytest.approx(0, abs=1e-6)
+        assert sol.sens.variables["tank.SF"] == pytest.approx(0.685, rel=1e-3)
+        # a thin wall's mass doesn't depend on pressure; the thick-wall term adds a little
+        assert 0 < sol.sens.variables["p"] < 0.01
 
 
 class TestValues:
     def test_a_problem_sets_a_value_inside_a_submodel(self, tmp_path):
         text = FIRST_LOOK + "  tank.SF = 3\n"
-        doubled = build(tmp_path, text, materials=MATERIALS)
-        assert cost(doubled) == pytest.approx(10 + 2 * 21.07, rel=1e-3)
+        stricter = build(tmp_path, text, materials=MATERIALS)
+        assert cost(stricter) == pytest.approx(52.77, rel=1e-3)
 
     def test_an_argument_sets_an_owned_variable(self, tmp_path):
         text = FIRST_LOOK.replace("Tank(V = V, p = p)", "Tank(V = V, p = p, SF = 3)")
         assert cost(build(tmp_path, text, materials=MATERIALS)) == pytest.approx(
-            10 + 2 * 21.07, rel=1e-3
+            52.77, rel=1e-3
         )
 
     def test_a_problem_chooses_a_model_param(self, tmp_path):

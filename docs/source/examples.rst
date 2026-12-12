@@ -13,15 +13,16 @@ Of course, the optimal value is 1. Output:
 .. literalinclude:: examples/x_greaterthan_1_output.txt
     :language: breakdowns
 
-Water Tank
-==========
-Say we had a fixed mass of water we wanted to contain within a tank, but also wanted to minimize the cost of the material we had to purchase (i.e. the surface area of the tank):
+Air Tank
+========
+A spherical tank for a set mass of compressed air, at whatever pressure makes it lightest. For a thin wall, the tank's mass doesn't depend on pressure, so the minimum gauge and thick-wall effects set the optimum:
 
-.. literalinclude:: examples/water_tank.py
+.. literalinclude:: examples/air_tank.gpm
+    :language: text
 
 The output is:
 
-.. literalinclude:: examples/water_tank_output.txt
+.. literalinclude:: examples/air_tank_output.txt
     :language: breakdowns
 
 Simple Wing

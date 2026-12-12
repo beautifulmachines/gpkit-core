@@ -1,0 +1,47 @@
+# A spherical tank for a set mass of compressed air, at whatever pressure makes
+# it lightest.
+#
+# For a thin wall, the tank's mass doesn't depend on pressure: the wall's mass
+# scales with pressure times volume, which the mass of air fixes. A high-pressure
+# small tank weighs about the same as a low-pressure large one, so the minimum
+# gauge and thick-wall effects set the optimum.
+#
+# The wall is sized by the ASME Boiler and Pressure Vessel Code, Section VIII,
+# Division 1, UG-27 formula for a sphere, t = P*R/(2*S*E - 0.2*P) on the inner
+# radius R, with joint efficiency E = 1. The formula holds for t <= 0.356*R and
+# P <= 0.665*S*E.
+
+
+model SphericalTank "A spherical pressure vessel."
+  uses V [m^3] "volume to hold"
+  uses p [Pa] "internal pressure"
+  r [m] "inner radius"
+  t [m] "wall thickness"
+  r_m [m] "mean radius"
+  m [kg] "mass"
+  SF = 1.5 "safety factor on yield"
+  t_min = 1 [mm] "minimum gauge"
+  sigma = 240 [MPa] "yield strength, 6061-T6 aluminum"
+  rho = 2700 [kg/m^3] "density, 6061-T6 aluminum"
+
+  volume: V <= 4/3*pi*r^3
+  stress: p*r/(2*t*sigma/SF) + 0.1*p*SF/sigma <= 1
+  loose asme_range:
+    t <= 0.356*r
+    p <= 0.665*sigma/SF
+  gauge: t >= t_min
+  tight mean_radius: r_m >= r + t/2
+  mass: m >= rho*(4*pi*r_m^2*t + pi*t^3/3)
+
+
+model AirTank "Compressed air and the tank that holds it."
+  m_air = 1 [kg] "mass of air to store"
+  p [MPa] "storage pressure"
+  T = 293 [K] "storage temperature"
+  R_air = 287 [J/(kg*K)] "gas constant of air"
+  V = m_air*R_air*T/p
+  tank = SphericalTank(V = V, p = p)
+
+
+problem AirTank
+  minimize tank.m

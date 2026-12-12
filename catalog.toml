@@ -8,9 +8,8 @@ id = "minimal"
 gpm = "gpkit/examples/minimal.gpm"
 
 [[models]]
-id = "water_tank"
-module = "gpkit.examples.water_tank"
-class = "WaterTank"
+id = "air_tank"
+gpm = "gpkit/examples/air_tank.gpm"
 
 [[models]]
 id = "beam"

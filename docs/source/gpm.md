@@ -22,18 +22,25 @@ stays in Python, which writes its result as GPM text.
 ```text
 import "materials.gpm" as mat
 
-model SphericalTank "A thin-walled spherical pressure vessel."
+model SphericalTank "A spherical pressure vessel."
   uses V [m^3] "volume to hold"
   uses p [Pa] "internal pressure"
-  r [m] "radius"
+  r [m] "inner radius"
   t [m] "wall thickness"
+  r_m [m] "mean radius"
   m [kg] "mass"
   SF = 1.5 "safety factor on yield"
+  t_min = 1 [mm] "minimum gauge"
   wall = mat.Aluminum()
 
   volume: V <= 4/3*pi*r^3
-  stress: p*r/(2*t) <= wall.sigma/SF
-  mass: m >= 4*pi*r^2*t*wall.rho
+  stress: p*r/(2*t*wall.sigma/SF) + 0.1*p*SF/wall.sigma <= 1
+  loose asme_range:
+    t <= 0.356*r
+    p <= 0.665*wall.sigma/SF
+  gauge: t >= t_min
+  tight mean_radius: r_m >= r + t/2
+  mass: m >= wall.rho*(4*pi*r_m^2*t + pi*t^3/3)
 
 model AirStore "Compressed air and the tank that holds it."
   param Tank = SphericalTank
@@ -228,7 +235,7 @@ Name a model param by its role: two pumps chosen separately are two params, `par
 model WeldedTank extends SphericalTank "A spherical tank whose welds are weaker than its wall."
   e_weld = 0.8 "weld efficiency"
 
-  override stress: p*r/(2*t*e_weld) <= wall.sigma/SF
+  override stress: p*r/(2*t*e_weld*wall.sigma/SF) + 0.1*p*SF/(e_weld*wall.sigma) <= 1
 ```
 
 A model that `extends` another inherits every declaration and constraint, merged by name before
