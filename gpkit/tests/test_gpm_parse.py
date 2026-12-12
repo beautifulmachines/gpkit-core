@@ -161,8 +161,8 @@ class TestDeclarations:
 
     def test_assignments(self):
         sub, array, value, element = body(
-            "pipe = Pipe(Q = 2*Q_in)\npoints[N] = Point(Q = [2, 5] [L/s])\ntank.SF = 2"
-            "\nM[-1] = 0 [N m]"
+            "pipe = Pipe(Q = 2*Q_in)\npoints(N) = Point(Q = [2, 5] [L/s])\ntank.SF = 2"
+            "\nM[-1] = sum(c)"
         )
         assert sub.count is None
         assert show(array.count) == "N"

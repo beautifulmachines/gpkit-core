@@ -86,7 +86,7 @@ model Pipeline "A pipe and pump sized for a duty cycle of flows, at least life-c
   water = Water()
   pipe = Pipe()
   pump = Pump()
-  points[3] = FlowPoint(pipe = pipe, pump = pump, fluid = water,
+  points(3) = FlowPoint(pipe = pipe, pump = pump, fluid = water,
     Q = [0.10, 0.18, 0.30] [m^3/s], hours = [70000, 25000, 5000] [hr])
   span = Span(pipe = pipe, fluid = water)
 

@@ -82,7 +82,8 @@ dimensionless use is written `uses eta [-]`.
 
 In an expression, units attach to the number, list of numbers or parenthesized numeric expression
 just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is `0.5 [m]` or
-`(1/2) [m]`. A bracket written straight after a name, `T[1]`, is an index.
+`(1/2) [m]`. A bracket written straight after a name, `T[1]`, is an index; a parenthesis
+written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 
 | form | what it is |
 |---|---|
@@ -97,7 +98,7 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 | `param N = 5` | an integer param, fixed before building |
 | `param Tank = SphericalTank` | a model param: a choice of model, with a default |
 | `tank = Tank(V = V, p = p)` | a submodel: a scope built from a model |
-| `points[3] = Point(Q = [2, 5, 8] [L/s])` | an array of submodels, with a value for each |
+| `points(3) = Point(Q = [2, 5, 8] [L/s])` | an array of submodels, with a value for each |
 | `mass: m >= ...` | a labeled constraint |
 | `tight power: P >= Q*dp/eta` | a constraint that should be active at the solution |
 | `loose stress: sigma <= sigma_max` | a constraint that shouldn't be active at the solution |
@@ -135,7 +136,8 @@ Every use must be bound; a model with unbound uses runs only as the root of a pr
 
 ### Arrays and vectors
 
-`name[N] = Model(...)` places an array of N submodels, `name[0]` to `name[N-1]`. An argument
+`name(N) = Model(...)` places an array of N submodels, `name[0]` to `name[N-1]`, sized as a
+vector is. An argument
 broadcasts over the array as numpy does, the array's axis first: one shaped as its declaration is
 the same for every element, and one with an extra leading axis of length N has a value per
 element. A vector across an array has the array's axis first too: `points.x[i]` is
@@ -146,9 +148,9 @@ and summed in constraints. Arrays are submodels repeated with different data, su
 points or stages. Both become the same scalar constraints.
 
 Neighboring elements couple through a vector owned above, bound per element:
-`segments[N] = Segment(T_in = T[:-1], T_out = T[1:])`. A parent can size a vector from its
+`segments(N) = Segment(T_in = T[:-1], T_out = T[1:])`. A parent can size a vector from its
 submodels' params, `E(charge.N + discharge.N + 1) [J]`, and an array's length may be another
-submodel's param, `cells[pack.Ns]`. Params are fixed when the model is built, before any solve,
+submodel's param, `cells(pack.Ns)`. Params are fixed when the model is built, before any solve,
 so a free variable can't size a vector or an array.
 
 `linspace(start, stop, N)` makes a vector of numbers when the model is built, as param arithmetic
@@ -278,7 +280,7 @@ not how: sweeping a value is done on the compiled model, as for any gpkit model.
 - **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
   an enclosing model or the problem. That fixes a free variable, or replaces a default. Computed
   values and named expressions can't be set. A value of zero drops the terms it multiplies, as
-  at a boundary.
+  at a boundary. A vector takes values whole or by element, not both.
 
 ## Checks
 

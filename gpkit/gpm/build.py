@@ -422,7 +422,7 @@ class _Scope:
             if isinstance(func, _Def):
                 return self.place(s, func)
         if s.count is not None:
-            raise self.error("an array places a model: name[N] = Model(...)", s)
+            raise self.error("an array places a model: name(N) = Model(...)", s)
         if isinstance(s.expr, ast.Constant | Quantity):
             magnitude, units = _literal(s.expr)
             return self.variable(s, units, np.shape(magnitude) or None, magnitude)
@@ -510,7 +510,12 @@ class _Scope:
             raise self.error(f"{target.key.name} is computed: set its inputs", s)
         if getattr(value, "vks", None) or isinstance(value, _Scope | _Def | _Module):
             raise self.error(f"{target.key.name} takes a fixed value, not {value}", s)
-        self.values[target.key] = getattr(value, "value", value)
+        key = target.key
+        if key.veckey in self.values or any(k.veckey == key for k in self.values):
+            raise self.error(
+                f"{key.name} takes values whole or by element, not both", s
+            )
+        self.values[key] = getattr(value, "value", value)
 
     def place(self, s, definition):
         """A submodel this scope places, or an array of them, its arguments read here.

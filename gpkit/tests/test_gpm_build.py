@@ -148,6 +148,26 @@ class TestDeclarations:
         )
         assert cost(model) == pytest.approx(3, rel=1e-4)
 
+    def test_an_element_value_may_call_a_built_in(self, tmp_path):
+        "A call on the right of x[i] = sets a value; only name(N) = places an array."
+        text = "model M\n  x(2) [m]\n  x[0] = sum([1, 2] [m])\n"
+        text += "  floor: x >= 1 [m]\nproblem M\n  minimize sum(x)\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(4, rel=1e-4)
+
+    def test_a_vector_takes_values_whole_or_by_element_not_both(self, tmp_path):
+        text = """\
+            model Chain
+              x(3) [m]
+              y(3) [m]
+              x[0] = 1 [m]
+              step: y >= x + 1 [m]
+            problem Chain
+              x = [5, 5, 5] [m]
+              minimize sum(y)
+            """
+        with pytest.raises(GPMError, match="x takes values whole or by element"):
+            build(tmp_path, text)
+
     def test_groups_key_members_by_label_or_position(self, tmp_path):
         model = build(
             tmp_path,
@@ -382,7 +402,7 @@ class TestPaths:
         assert cost(build(tmp_path, text)) == pytest.approx(3)
 
     def test_a_param_is_set_by_the_path_it_is_placed_at(self, tmp_path):
-        text = LAYERS.replace("rod = Rod()", "rods[2] = Rod()\n  rod = rods[1]")
+        text = LAYERS.replace("rod = Rod()", "rods(2) = Rod()\n  rod = rods[1]")
         with pytest.raises(
             GPMError, match=r"set param N by its path: store\.rods\[1\]\.N"
         ):
@@ -441,7 +461,7 @@ model Point
   power: P >= k*Q
 model Pumps
   param N = 3
-  points[N] = Point(Q = [2, 5, 8] [m^3/s])
+  points(N) = Point(Q = [2, 5, 8] [m^3/s])
   total [W]
   sum: total >= sum(points.P)
 problem Pumps
@@ -482,7 +502,7 @@ class TestArrays:
             model Chain
               param N = 3
               T(N + 1) [K]
-              segments[N] = Segment(T_in = T[:-1], T_out = T[1:])
+              segments(N) = Segment(T_in = T[:-1], T_out = T[1:])
               start: T[0] >= 300 [K]
             problem Chain
               minimize T[3]
@@ -501,7 +521,7 @@ class TestArrays:
               each: x >= 1 [kg]
             model Battery
               pack = Pack()
-              cells[pack.N] = Cell()
+              cells(pack.N) = Cell()
               total [kg]
               sum: total >= sum(cells.x)
             problem Battery
@@ -514,7 +534,7 @@ class TestArrays:
         ("old", "new", "match"),
         [
             ("[2, 5, 8] [m^3/s]", "[2, 5] [m^3/s]", "3 elements, but Q has 2 values"),
-            ("points[N]", "points[1.5]", "points needs a whole number of elements"),
+            ("points(N)", "points(1.5)", "points needs a whole number of elements"),
             ("uses Q [m^3/s]", "uses Q(2) [m^3/s]", r"Q has shape \(2,\), but is"),
         ],
     )
@@ -716,7 +736,7 @@ class TestErrors:
             ("computed d = x - 1 [s]\n  c: x >= d", "Cannot convert", 3),
             ("n = linspace(0, 1 [m], 3)", "linspace takes numbers", 3),
             ("p[3] = 2 [m]", "p isn't defined", 3),
-            ("p[3] = sum(x)", "an array places a model", 3),
+            ("p(3) = sum(x)", "an array places a model", 3),
             ("tight c: x == 2 [m]", "tight on an equality checks nothing", 3),
             ("loose g:\n    tight x >= 1 [m]", "tight or loose, not both", 4),
             ("y [m]\n  c: x + y >= 1 [m]", "a signomial inequality needs a guess", 4),
