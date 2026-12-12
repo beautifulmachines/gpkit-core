@@ -384,6 +384,12 @@ class _Scope:
             self.resolving.pop()
         return self.resolved[name]
 
+    def param_value(self, expr, s, name):
+        "A param's value. Its own name there means the model of that name in s's file."
+        if isinstance(expr, ast.Name) and expr.id == name:
+            return self.files.get(id(s), self.module)[name]
+        return self.eval(expr, s)
+
     def resolve(self, s):
         "The value a declaration gives its name."
         if isinstance(s, Constraint | Group):
@@ -392,10 +398,10 @@ class _Scope:
             setter = self.chosen.get((*self.path, s.name))
             if setter is not None:  # chosen by path from above
                 scope, chosen = setter
-                return scope.eval(chosen.expr, chosen)
+                return scope.param_value(chosen.expr, chosen, s.name)
             if s.name in self.args:
                 return self.args[s.name]
-            return self.eval(s.default, s)
+            return self.param_value(s.default, s, s.name)
         if isinstance(s, Var) or (isinstance(s, Use) and not self.path):
             if s.units is None:
                 raise self.error("a given submodel can't be a problem's root", s)

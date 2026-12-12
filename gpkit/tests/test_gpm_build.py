@@ -622,6 +622,18 @@ class TestExtends:
         with pytest.raises(GPMError, match="expected one problem Store, found 2"):
             load(path, problem="Store")
 
+    def test_a_model_param_may_share_its_models_name(self, tmp_path):
+        "as a default, and as a problem's choice of its own file's model"
+        store = TANKS + "model Store\n  param Tank = Tank\n  tank = Tank()\n"
+        main = 'import "tanks.gpm" as tanks\nproblem tanks.Store\n  minimize tank.m\n'
+        assert cost(build(tmp_path, main, tanks=store)) == pytest.approx(self.plain)
+        main = (
+            'import "tanks.gpm" as tanks\n'
+            "model Tank extends tanks.Tank\n  override rho = 4000 [kg/m^3]\n"
+            "problem tanks.Store\n  minimize tank.m\n  Tank = Tank\n"
+        )
+        assert cost(build(tmp_path, main, tanks=store)) == pytest.approx(self.plain / 2)
+
     def test_a_free_variable_may_get_a_value(self, tmp_path):
         child = "model Welded extends tanks.Tank\n  override r = 2 [m]\n"
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)

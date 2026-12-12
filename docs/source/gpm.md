@@ -232,7 +232,8 @@ are allowed; anywhere else they aren't GP-compatible.
 an argument or by path from anywhere above: `store.Tank = CylindricalTank`. The chosen model must
 accept the arguments the owner passes and have every path the owner reads through the submodel.
 Name a model param by its role: two pumps chosen separately are two params, `param FeedPump` and
-`param ReturnPump`.
+`param ReturnPump`. A param may share its model's name, `param Wing = Wing`: a param's own name as
+its value means the model of that name in the file the line is written in.
 
 ```text
 model WeldedTank extends SphericalTank "A spherical tank whose welds are weaker than its wall."
