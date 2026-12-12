@@ -60,11 +60,7 @@ def load(path, problem=None) -> Model:
     problem names the problem's root model, when the file has more than one.
     """
     module = _Module(Path(path), {}, {})
-    found = [
-        p
-        for p in module.file.problems
-        if problem in (None, p.model and p.model.rsplit(".", 1)[-1])
-    ]
+    found = [p for p in module.file.problems if problem is None or problem in p.names]
     if len(found) != 1:
         which = "problem" if problem is None else f"problem {problem}"
         raise GPMError(f"expected one {which}, found {len(found)}", str(path))
