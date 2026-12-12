@@ -34,8 +34,3 @@ module = "gpkit.examples.growth_allowance"
 class = "GrowthAllowance"
 budget_vars = ["m"]
 
-[[models]]
-id = "bemt_hover"
-module = "gpkit.examples.bemt_hover"
-class = "BEMTHover"
-

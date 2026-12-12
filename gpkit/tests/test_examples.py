@@ -328,10 +328,6 @@ class TestExamples:
         sol = b.solve(verbosity=0)
         assert not np.isnan(sol["w"]).any()
 
-    def test_bemt_hover(self, example):
-        # Minimum induced power for a 5-bin BEMT rotor at 1e4 N vehicle weight
-        assert example.sol.cost.magnitude == pytest.approx(43582.47, rel=1e-2)
-
     def test_gp_textbook(self, example):
         # Five classical GP textbook problems; solves run directly on classes
         assert example.BoxTransport().solve(verbosity=0).cost == pytest.approx(

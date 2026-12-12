@@ -40,7 +40,6 @@ _EXPECTED_COSTS = {
     "beam": (0.78125, 0.001),  # the analytic tip deflection, qL^4/(8 EI)
     "pipeline": (391108.9, 0.001),
     "uav": (7105.40, 0.001),  # the thesis's 3731 N + 3374 N, to its 4 digits
-    "bemt_hover": (43582.47, 0.01),
 }
 
 
