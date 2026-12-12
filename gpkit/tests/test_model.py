@@ -1209,15 +1209,10 @@ def test_verbose_solve_percentages_read_as_percentages(capsys):
 
 
 _PRINT_SOLVER_INPUT = """
-from pathlib import Path
+from gpkit.tests.conftest import load_example
 
-import gpkit.examples
-from gpkit.examples.pipeline import Pipeline
-from gpkit.gpm import load
-
-uav = Path(gpkit.examples.__file__).with_name("uav.gpm")
-for model in (Pipeline.default(), load(uav)):
-    gp = model.gp()
+for name in ("pipeline", "uav"):
+    gp = load_example(name).gp()
     print([vk.ref for vk in gp.vars], list(gp.data.c))
     print(sorted(zip(gp.data.A.row, gp.data.A.col, gp.data.A.data)))
 """

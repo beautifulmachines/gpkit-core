@@ -10,10 +10,9 @@ import pytest
 
 import gpkit.util.globals as globals_module
 from gpkit import Model, NamedVariables, SignomialsEnabled, Variable, Vectorize
-from gpkit.examples.pipeline import Pipeline
 from gpkit.nomials.math import SignomialInequality
 from gpkit.solvers.cvxopt import optimize as cvxopt_optimize
-from gpkit.tests.conftest import run_threads
+from gpkit.tests.conftest import load_example, run_threads
 from gpkit.util.globals import load_settings
 
 
@@ -89,7 +88,7 @@ def test_concurrent_build_and_solve():
 
     def build_and_solve(tid):
         barrier.wait(timeout=30)
-        model = Pipeline.default()
+        model = load_example("uav")
         ir = json.dumps(model.to_ir(), sort_keys=True, default=str)
         results[tid] = (ir, model.solve(verbosity=0).cost.magnitude)
 

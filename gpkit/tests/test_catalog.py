@@ -38,7 +38,7 @@ _EXPECTED_COSTS = {
     "minimal": (1, 1e-6),
     "water_tank": (1.293, 0.01),
     "beam": (0.78125, 0.001),  # the analytic tip deflection, qL^4/(8 EI)
-    "pipeline": (234504.0, 0.01),
+    "pipeline": (391108.9, 0.001),
     "uav": (7105.40, 0.001),  # the thesis's 3731 N + 3374 N, to its 4 digits
     "bemt_hover": (43582.47, 0.01),
 }
@@ -256,6 +256,12 @@ def test_catalog_to_ir(model_entry):
     run_catalog_to_ir(model_entry)
 
 
-@pytest.mark.parametrize("model_entry", catalog_params(_CATALOG))
+@pytest.mark.parametrize(
+    "model_entry",
+    catalog_params(
+        _CATALOG,
+        xfail={"pipeline": "TOML can't name an array of submodels; removed in #447"},
+    ),
+)
 def test_catalog_toml_roundtrip(model_entry):
     run_catalog_toml_roundtrip(model_entry)

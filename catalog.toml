@@ -19,8 +19,7 @@ class = "Beam"
 
 [[models]]
 id = "pipeline"
-module = "gpkit.examples.pipeline"
-class = "Pipeline"
+gpm = "gpkit/examples/pipeline.gpm"
 budget_vars = ["LCC"]
 
 [[models]]

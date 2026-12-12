@@ -1,70 +1,132 @@
 [Pipeline]
   free  C_nrg
   free  LCC
-  free  Pipe.C
-  free  Pump.C
+  free  pipe.C
+  free  pump.C
   free  D
   free  M
-  free  P[:]
+  free  points[0].P
+  free  points[0].p
+  free  points[1].P
+  free  points[1].p
+  free  points[2].P
+  free  points[2].p
   free  P_rated
   free  t
   fixed c_nrg
-  fixed p_sys
-  fixed hours[:]
+  fixed points[0].hours
+  fixed points[1].hours
+  fixed points[2].hours
   fixed sigma
-  cons  sigma ≥ p_sys⋅D/(2⋅t) + 4⋅M/(3.142⋅D²⋅t)
-  cons  P[:] ≤ P_rated
-  cons  C_nrg ≥ c_nrg⋅(P[:]⋅hours[:]).sum()
-  cons  LCC ≥ Pipe.C + Pump.C + C_nrg
-[Pipeline.Fluid]
+  cons  sigma ≥ points[0].p⋅D/(2⋅t) + 4⋅M/(π⋅D²⋅t)
+  cons  sigma ≥ points[1].p⋅D/(2⋅t) + 4⋅M/(π⋅D²⋅t)
+  cons  sigma ≥ points[2].p⋅D/(2⋅t) + 4⋅M/(π⋅D²⋅t)
+  cons  points[0].P ≤ P_rated
+  cons  points[1].P ≤ P_rated
+  cons  points[2].P ≤ P_rated
+  cons  C_nrg ≥ 0.001⋅c_nrg⋅points[0].P⋅points[0].hours + 0.001⋅c_nrg⋅points[1].P⋅points[1].hours + 0.001⋅c_nrg⋅points[2].P⋅points[2].hours
+  cons  LCC ≥ pipe.C + pump.C + C_nrg
+[water]
   fixed mu
   fixed rho
-[Pipeline.Pipe]
-  free  A
+[pipe]
   free  C
   free  D
+  free  m
   free  t
-  free  W
   fixed c_mat
+  fixed Dt_max
+  fixed dz
   fixed L
   fixed rho_m
   fixed sigma
-  fixed t_min
-  cons (Geometry)  A = 0.7854⋅D²
-  cons (Geometry)  t ≥ t_min
-  cons (Mass)  W ≥ rho_m⋅3.142⋅D⋅t⋅L
-  cons (Cost)  C ≥ c_mat⋅W
-[Pipeline.Pump]
+  cons  t ≥ D/Dt_max
+  cons  m ≥ rho_m⋅π⋅D⋅t⋅L
+  cons  C ≥ c_mat⋅m
+[pump]
   free  C
   free  P_rated
   fixed c_unit
   fixed eta
-  cons (Cost)  C ≥ c_unit⋅P_rated
-[Pipeline.PipeFlow]
-  free  dp[:]
-  free  f[:]
-  free  P[:]
-  free  Re[:]
-  free  V[:]
-  free  A  [Pipeline.Pipe]
-  free  D  [Pipeline.Pipe]
-  fixed hours[:]
-  fixed Q[:]
-  fixed eta  [Pipeline.Pump]
-  fixed L  [Pipeline.Pipe]
-  fixed mu  [Pipeline.Fluid]
-  fixed rho  [Pipeline.Fluid]
-  cons (Continuity)  Q[:] ≤ V[:]⋅A
-  cons (Friction)  Re[:] ≤ rho⋅V[:]⋅D/mu
-  cons (Friction)  f[:] ≥ 0.184⋅Re[:]^-0.2
-  cons (Pressure drop)  dp[:] ≥ f[:]⋅L/D⋅rho⋅V[:]²/2
-  cons (Pressure drop)  P[:] ≥ dp[:]⋅Q[:]/eta
-[Pipeline.SpanLoading]
+  cons  C ≥ c_unit⋅P_rated
+[points[0]]
+  free  dp
+  free  f
+  free  P
+  free  p
+  free  Re
+  free  V
+  free  D  [pipe]
+  fixed hours
+  fixed Q
+  fixed dz  [pipe]
+  fixed eta  [pump]
+  fixed g
+  fixed L  [pipe]
+  fixed mu  [water]
+  fixed rho  [water]
+  cons  Q ≤ V⋅π/4⋅D²
+  cons  Re ≤ rho⋅V⋅D/mu
+  cons  f ≥ 0.184⋅Re^-0.2
+  cons  dp ≥ f⋅L/D⋅rho⋅V²/2
+  cons  p ≥ rho⋅g⋅dz + dp
+  cons  P ≥ p⋅Q/eta
+  cons (fit_range)  Re ≥ 2e+04
+  cons (fit_range)  Re ≤ 1e+06
+[points[1]]
+  free  dp
+  free  f
+  free  P
+  free  p
+  free  Re
+  free  V
+  free  D  [pipe]
+  fixed hours
+  fixed Q
+  fixed dz  [pipe]
+  fixed eta  [pump]
+  fixed g
+  fixed L  [pipe]
+  fixed mu  [water]
+  fixed rho  [water]
+  cons  Q ≤ V⋅π/4⋅D²
+  cons  Re ≤ rho⋅V⋅D/mu
+  cons  f ≥ 0.184⋅Re^-0.2
+  cons  dp ≥ f⋅L/D⋅rho⋅V²/2
+  cons  p ≥ rho⋅g⋅dz + dp
+  cons  P ≥ p⋅Q/eta
+  cons (fit_range)  Re ≥ 2e+04
+  cons (fit_range)  Re ≤ 1e+06
+[points[2]]
+  free  dp
+  free  f
+  free  P
+  free  p
+  free  Re
+  free  V
+  free  D  [pipe]
+  fixed hours
+  fixed Q
+  fixed dz  [pipe]
+  fixed eta  [pump]
+  fixed g
+  fixed L  [pipe]
+  fixed mu  [water]
+  fixed rho  [water]
+  cons  Q ≤ V⋅π/4⋅D²
+  cons  Re ≤ rho⋅V⋅D/mu
+  cons  f ≥ 0.184⋅Re^-0.2
+  cons  dp ≥ f⋅L/D⋅rho⋅V²/2
+  cons  p ≥ rho⋅g⋅dz + dp
+  cons  P ≥ p⋅Q/eta
+  cons (fit_range)  Re ≥ 2e+04
+  cons (fit_range)  Re ≤ 1e+06
+[span]
   free  M
-  free  A  [Pipeline.Pipe]
-  free  D  [Pipeline.Pipe]
-  free  t  [Pipeline.Pipe]
+  free  D  [pipe]
+  free  t  [pipe]
   fixed L_span
-  fixed rho  [Pipeline.Fluid]
-  fixed rho_m  [Pipeline.Pipe]
-  cons  M ≥ (rho_m⋅3.142⋅D⋅t⋅9.81⋅[m/s²] + rho⋅A⋅9.81⋅[m/s²])⋅L_span²/8
+  fixed g
+  fixed rho  [water]
+  fixed rho_m  [pipe]
+  cons  M ≥ (rho_m⋅π⋅D⋅t + rho⋅π/4⋅D²)⋅g⋅L_span²/8

@@ -1,10 +1,9 @@
 """Tests for Model graph: _children, submodels, walk(), and get_var()."""
 
-from pathlib import Path
+from functools import partial
 
 import pytest
 
-import gpkit.examples
 from gpkit import Model, SignomialEquality, SignomialsEnabled, Var, Variable
 from gpkit.constraints.bounded import Bounded
 from gpkit.constraints.loose import Loose
@@ -15,15 +14,12 @@ from gpkit.constraints.set import (
     written_keyed_constraints,
 )
 from gpkit.constraints.tight import Tight
-from gpkit.examples.pipeline import Pipeline
 from gpkit.exceptions import AmbiguousVariable, VariableNotFound
-from gpkit.gpm import load
 from gpkit.model_view import model_view
+from gpkit.tests.conftest import load_example
 
-
-def _uav():
-    "The catalog's multi-model UAV."
-    return load(Path(gpkit.examples.__file__).with_name("uav.gpm"))
+_uav = partial(load_example, "uav")
+_pipeline = partial(load_example, "pipeline")
 
 
 class TestModelGraph:
@@ -502,25 +498,28 @@ class TestConstraintWalk:
         assert len(shown) == len(list(m.flat()))
         assert all(any(c is s for s in shown) for c in m.flat())
 
-    @pytest.mark.parametrize("build", [_uav, _WrappedTop, Pipeline])
+    @pytest.mark.parametrize("build", [_uav, _WrappedTop, _pipeline])
     def test_report_and_model_tree_name_the_same_constraints(self, build):
         """A node's report constraints are the ones its model_tree node lists.
 
         Both come from one walk, so node by node they must name the same
-        constraints, by the same refs, in the same written order.
+        constraints, by the same refs, in the same written order. A vector
+        constraint with no written form is reported as its elements, so the
+        report's rows are compared by the constraint each belongs to.
         """
         m = build()
         tree = build_model_tree(m)
 
         def check(node, model):
             groups = model_view(model).constraint_groups
-            assert [k.ref for cg in groups for k in cg.keys] == node["constraints"]
+            rows = [k.veckey or k for cg in groups for k in cg.keys]
+            assert [k.ref for k in dict.fromkeys(rows)] == node["constraints"]
             for child_node, child in zip(node["children"], model.submodels):
                 check(child_node, child)
 
         check(tree, m)
 
-    @pytest.mark.parametrize("build", [_uav, _WrappedTop, Pipeline])
+    @pytest.mark.parametrize("build", [_uav, _WrappedTop, _pipeline])
     def test_every_constraint_is_owned_exactly_once(self, build):
         "The walk partitions the written constraints across the model tree."
         m = build()
@@ -537,7 +536,7 @@ class TestConstraintWalk:
         assert sorted(seen) == sorted(written)
         assert len(seen) == len(set(seen))
 
-    @pytest.mark.parametrize("build", [_uav, _WrappedTop, Pipeline])
+    @pytest.mark.parametrize("build", [_uav, _WrappedTop, _pipeline])
     def test_flat_and_walk_owned_stay_in_step(self, build):
         """.flat() and walk_owned reach the same relations in the same order.
 

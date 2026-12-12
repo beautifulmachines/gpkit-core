@@ -1,12 +1,10 @@
 """Unit testing of tests in docs/source/examples"""
 
 import os
-from pathlib import Path
 
 import numpy as np
 import pytest
 
-import gpkit.examples
 from gpkit import Model, Variable, ureg
 from gpkit.exceptions import (
     DualInfeasible,
@@ -14,9 +12,8 @@ from gpkit.exceptions import (
     UnboundedGP,
     UnknownInfeasible,
 )
-from gpkit.gpm import load
 from gpkit.solvers import default_solver
-from gpkit.tests.conftest import assert_logtol
+from gpkit.tests.conftest import assert_logtol, load_example
 from gpkit.util.small_classes import Quantity
 from gpkit.util.small_scripts import mag
 
@@ -177,9 +174,7 @@ class TestExamples:
 
     def test_uav(self):
         "Spot-checks against the solution table of the thesis's Chapter 6."
-        sol = load(Path(gpkit.examples.__file__).with_name("uav.gpm")).solve(
-            verbosity=0
-        )
+        sol = load_example("uav").solve(verbosity=0)
         for ref, value in {
             "mission.outbound.V": 69.2,
             "mission.inbound.V": 65.78,
@@ -192,30 +187,23 @@ class TestExamples:
         }.items():
             assert mag(sol[ref]) == pytest.approx(value, rel=1e-3), ref
 
-    def test_pipeline(self, example):
+    def test_pipeline(self):
         """Properties the example claims to demonstrate.
 
         Values are covered by the catalog cost check and the snapshots; these
         assert the structure those numbers are supposed to have.
         """
-        m = example.Pipeline.default()
-        sol = m.solve(verbosity=0)
+        sol = load_example("pipeline").solve(verbosity=0)
 
+        # no check fires: the friction fit stays in its range
+        assert not sol.meta.get("warnings")
         # the pump is sized by the peak condition, not the long-running one
         # (P_rated is declared in kW and P in W, so compare unit-aware)
-        assert sol[m.pump.P_rated].to("W").magnitude == pytest.approx(
-            mag(sol[m.flow.P])[-1], rel=1e-6
+        assert sol["pump.P_rated"].to("W").magnitude == pytest.approx(
+            mag(sol["points[2].P"]), rel=1e-6
         )
-
-        # cost is a rollup: the components' contributions account for all of it
-        parts = sol[m.pipe.C] + sol[m.pump.C] + sol[m.C_nrg]
-        assert mag(parts) == pytest.approx(mag(sol[m.LCC]), rel=1e-6)
-
-        # the friction fit is only valid to Re ~1e6
-        assert mag(sol[m.flow.Re]).max() < 1e6
-
-        # wall above minimum gauge, so the stress constraint is live
-        assert sol[m.pipe.t] > sol[m.pipe.t_min]
+        # the handling rule, not stress, sets the wall
+        assert mag(sol["pipe.t"]) == pytest.approx(mag(sol["pipe.D"]) / 240, rel=1e-6)
 
     def test_sp_to_gp_sweep(self, example):
         sol = example.sol

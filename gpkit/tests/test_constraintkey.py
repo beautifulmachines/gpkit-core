@@ -2,10 +2,9 @@
 
 import pytest
 
-from gpkit import Model, Var, Variable, VectorVariable
+from gpkit import Model, Var, Variable, Vectorize, VectorVariable
 from gpkit.constraintkey import ConstraintKey
 from gpkit.constraints.set import keyed_constraints, walk_owned
-from gpkit.examples.pipeline import Pipeline
 from gpkit.tests.test_catalog import catalog_ids, catalog_model, load_catalog
 
 _CATALOG = load_catalog(__file__)
@@ -46,6 +45,23 @@ class _VecTop(Model):
         self.c = VectorVariable(3, "c", "m", value=[1, 2, 3])
         W_max = Variable("W_max", "m", value=100)
         return [self.W >= self.q.sum(), self.q >= self.c, self.W <= W_max]
+
+
+class _Point(Model):
+    "Two relations in one named group, written once per operating point."
+
+    Re = Var("-")
+    f = Var("-")
+
+    def setup(self):
+        return {"Friction": [self.Re <= 1e6, self.f >= 0.184 * self.Re**-0.2]}
+
+
+class _Points(Model):
+    def setup(self):
+        with Vectorize(3):
+            self.point = _Point()
+        return [self.point]
 
 
 class TestConstraintKey:
@@ -203,9 +219,9 @@ class TestKeyedConstraints:
 
     def test_vectorize_keys_each_relation_at_each_point(self):
         "Two relations written in Friction, at three operating points (#345)."
-        refs = [k.ref for k, _ in keyed_constraints(Pipeline()) if "Friction" in k.ref]
+        refs = [k.ref for k, _ in keyed_constraints(_Points())]
         assert refs == [
-            f"Pipeline.PipeFlow.Friction[{i}][{j}]#3" for i in (0, 1) for j in range(3)
+            f"_Points._Point.Friction[{i}][{j}]#3" for i in (0, 1) for j in range(3)
         ]
 
     @pytest.mark.parametrize("entry", _CATALOG, ids=_IDS)
