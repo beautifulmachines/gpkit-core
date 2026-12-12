@@ -128,9 +128,12 @@ def run_catalog_test(model_entry):
 
 
 def catalog_model(model_entry):
-    "The built model for a catalog entry: its GPM file's problem, or its class."
+    """The built model for a catalog entry: its GPM file's problem, or its class.
+
+    A file with several problems needs the entry to name one, as `problem`.
+    """
     if "gpm" in model_entry:
-        return gpm.load(model_entry["gpm"])
+        return gpm.load(model_entry["gpm"], problem=model_entry.get("problem"))
     mod = importlib.import_module(model_entry["module"])
     return getattr(mod, model_entry["class"]).default()
 
@@ -236,6 +239,17 @@ try:
     _CATALOG = load_catalog(__file__)
 except FileNotFoundError:
     _CATALOG = []
+
+
+def test_an_entry_names_one_of_its_files_problems(tmp_path):
+    path = tmp_path / "two.gpm"
+    path.write_text(
+        "model Small\n  x [m]\n  c: x >= 1 [m]\n"
+        "model Big\n  x [m]\n  c: x >= 2 [m]\n"
+        "problem Small\n  minimize x\nproblem Big\n  minimize x\n"
+    )
+    model = catalog_model({"gpm": path, "problem": "Big"})
+    assert mag(_solve(model).cost) == pytest.approx(2)
 
 
 @pytest.mark.parametrize("model_entry", _CATALOG, ids=catalog_ids(_CATALOG))
