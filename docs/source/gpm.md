@@ -103,6 +103,7 @@ just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is
 | `loose stress: sigma <= sigma_max` | a constraint that shouldn't be active at the solution |
 | `geometry:` and indented constraints | a group of constraints, labeled or not |
 | `tank.SF = 2` | a value set on a variable inside a submodel |
+| `M[-1] = 0 [N*m]` | a value set on one element of a vector |
 
 ### Names and paths
 
@@ -276,7 +277,8 @@ not how: sweeping a value is done on the compiled model, as for any gpkit model.
   ```
 - **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
   an enclosing model or the problem. That fixes a free variable, or replaces a default. Computed
-  values and named expressions can't be set.
+  values and named expressions can't be set. A value of zero drops the terms it multiplies, as
+  at a boundary.
 
 ## Checks
 

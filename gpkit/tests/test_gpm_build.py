@@ -133,6 +133,21 @@ class TestDeclarations:
         )
         assert cost(model) == pytest.approx(6, rel=1e-4)
 
+    def test_one_element_given_a_value_and_a_zero_drops_its_terms(self, tmp_path):
+        "A boundary value: the chain starts from x[0] = 0, so x[3] is 3 steps."
+        model = build(
+            tmp_path,
+            """\
+            model Chain
+              x(4) [m]
+              x[0] = 0 [m]
+              step: x[1:] >= x[:-1] + 1 [m]
+            problem Chain
+              minimize x[-1]
+            """,
+        )
+        assert cost(model) == pytest.approx(3, rel=1e-4)
+
     def test_groups_key_members_by_label_or_position(self, tmp_path):
         model = build(
             tmp_path,
@@ -700,7 +715,8 @@ class TestErrors:
             ("y [m]\n  computed d = x - y\n  c: x >= d", "d is computed from x,", 4),
             ("computed d = x - 1 [s]\n  c: x >= d", "Cannot convert", 3),
             ("n = linspace(0, 1 [m], 3)", "linspace takes numbers", 3),
-            ("p[3] = 2 [m]", "an array places a model", 3),
+            ("p[3] = 2 [m]", "p isn't defined", 3),
+            ("p[3] = sum(x)", "an array places a model", 3),
             ("tight c: x == 2 [m]", "tight on an equality checks nothing", 3),
             ("loose g:\n    tight x >= 1 [m]", "tight or loose, not both", 4),
             ("y [m]\n  c: x + y >= 1 [m]", "a signomial inequality needs a guess", 4),

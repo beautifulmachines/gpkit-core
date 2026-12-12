@@ -404,11 +404,12 @@ class _Parser:
     maximize_statement = minimize_statement
 
     def assignment(self, lhs, rhs, common):
-        "name = expr, name[count] = Model(...), or path = expr."
+        "name = expr, name[count] = Model(...), or path = expr, such as x[0] = 1."
         line, expr = common["line"], self.expr(rhs, common["line"])
         if len(lhs) == 1:
             return Assign(self.name(lhs[0]), expr, **common)
-        if lhs[1].string == "[" and _closing(lhs, 1) == len(lhs) - 1:
+        array = isinstance(expr, ast.Call)
+        if array and lhs[1].string == "[" and _closing(lhs, 1) == len(lhs) - 1:
             count = self.expr(lhs[2:-1], line)
             return Assign(self.name(lhs[0]), expr, count, **common)
         if common["override"]:

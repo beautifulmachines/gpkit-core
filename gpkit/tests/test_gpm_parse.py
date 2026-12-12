@@ -160,14 +160,17 @@ class TestDeclarations:
         assert pipe.description == "the pipe"
 
     def test_assignments(self):
-        sub, array, value = body(
+        sub, array, value, element = body(
             "pipe = Pipe(Q = 2*Q_in)\npoints[N] = Point(Q = [2, 5] [L/s])\ntank.SF = 2"
+            "\nM[-1] = 0 [N m]"
         )
         assert sub.count is None
         assert show(array.count) == "N"
         assert show(array.expr) == "Point(Q=([2, 5] [L/s]))"
         assert isinstance(value, Set)
         assert show(value.target) == "tank.SF"
+        assert isinstance(element, Set)
+        assert show(element.target) == "M[-1]"
 
 
 class TestConstraints:
