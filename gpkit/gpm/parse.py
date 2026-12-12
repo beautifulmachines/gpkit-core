@@ -155,6 +155,13 @@ class ProblemDef(Statement):
     model: str | None
     body: tuple
 
+    @property
+    def names(self):
+        "What the problem is called: its root's name, whole or its last part."
+        if self.model is None:
+            return set()
+        return {self.model, self.model.rpartition(".")[2]}
+
 
 @dataclass(frozen=True)
 class File:
