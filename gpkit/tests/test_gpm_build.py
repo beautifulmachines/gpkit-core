@@ -622,6 +622,30 @@ class TestExtends:
         with pytest.raises(GPMError, match="expected one problem Store, found 2"):
             load(path, problem="Store")
 
+    def test_a_model_param_may_share_its_models_name(self, tmp_path):
+        "as a default, and as a problem's choice of its own file's model"
+        store = TANKS + "model Store\n  param Tank = Tank\n  tank = Tank()\n"
+        main = 'import "tanks.gpm" as tanks\nproblem tanks.Store\n  minimize tank.m\n'
+        assert cost(build(tmp_path, main, tanks=store)) == pytest.approx(self.plain)
+        main = (
+            'import "tanks.gpm" as tanks\n'
+            "model Tank extends tanks.Tank\n  override rho = 4000 [kg/m^3]\n"
+            "problem tanks.Store\n  minimize tank.m\n  Tank = Tank\n"
+        )
+        assert cost(build(tmp_path, main, tanks=store)) == pytest.approx(self.plain / 2)
+
+    def test_a_model_passes_its_param_down_under_the_same_name(self, tmp_path):
+        "the name means the setter's param, not the file's model"
+        store = TANKS + "model Store\n  param Tank = Tank\n  tank = Tank()\n"
+        main = (
+            'import "tanks.gpm" as tanks\n'
+            "model Heavy extends tanks.Tank\n  override rho = 16000 [kg/m^3]\n"
+            "model Plant\n  param Tank = Heavy\n  store = tanks.Store()\n"
+            "  store.Tank = Tank\n"
+            "problem Plant\n  minimize store.tank.m\n"
+        )
+        assert cost(build(tmp_path, main, tanks=store)) == pytest.approx(self.plain * 2)
+
     def test_a_free_variable_may_get_a_value(self, tmp_path):
         child = "model Welded extends tanks.Tank\n  override r = 2 [m]\n"
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
@@ -769,6 +793,7 @@ class TestErrors:
             ("y [m]\n  c: x + y >= 1 [m]", "a signomial inequality needs a guess", 4),
             ("y [m]\n  c: x + y == 1 [m]", "signomial equalities aren't supported", 4),
             ("c: x >= foo(x)", "foo isn't a GPM function", 3),
+            ("param Foo = Foo", "Foo isn't defined", 3),
         ],
     )
     def test_build_errors_name_their_line(self, tmp_path, body, match, line):

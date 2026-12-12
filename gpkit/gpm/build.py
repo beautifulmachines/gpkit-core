@@ -384,18 +384,30 @@ class _Scope:
             self.resolving.pop()
         return self.resolved[name]
 
+    def param(self, s):
+        """A param's value: set by path from above, an argument, or its default.
+
+        A default that is the param's own name means the model of that name in
+        its file, as in param Wing = Wing.
+        """
+        if (setter := self.chosen.get((*self.path, s.name))) is not None:
+            scope, line = setter
+            return scope.eval(line.expr, line)
+        if s.name in self.args:
+            return self.args[s.name]
+        if isinstance(s.default, ast.Name) and s.default.id == s.name:
+            try:
+                return self.files.get(id(s), self.module)[s.name]
+            except ValueError as e:
+                raise self.error(str(e), s) from None
+        return self.eval(s.default, s)
+
     def resolve(self, s):
         "The value a declaration gives its name."
         if isinstance(s, Constraint | Group):
             raise self.error(f"{s.name} is a constraint, not a value", s)
         if isinstance(s, Param):
-            setter = self.chosen.get((*self.path, s.name))
-            if setter is not None:  # chosen by path from above
-                scope, chosen = setter
-                return scope.eval(chosen.expr, chosen)
-            if s.name in self.args:
-                return self.args[s.name]
-            return self.eval(s.default, s)
+            return self.param(s)
         if isinstance(s, Var) or (isinstance(s, Use) and not self.path):
             if s.units is None:
                 raise self.error("a given submodel can't be a problem's root", s)

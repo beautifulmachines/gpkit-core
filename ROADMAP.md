@@ -13,13 +13,15 @@ solutions, and the identifiers that connect them), each with a definition that f
 and code, documentation and file formats that all agree with that definition.
 
 This is the theme because GPkit's bugs and awkward corners keep tracing back to a concept that was
-never pinned down. `Model` is both an optimization problem and a reusable set of constraints, so
-components carry a meaningless cost (#252). A variable's identifier says where its model falls in a
-sequence rather than what the variable is, so inserting a submodel renumbers its neighbors (#368),
-and identifiers don't survive saving and reloading a model (#298). Fixing each alone treats a
-symptom. We would rather decide what each thing is, once, and let the code follow.
+never pinned down. `Model` was both an optimization problem and a reusable set of constraints
+(#252), and an identifier said where its model fell in a sequence, not what the variable is (#368).
+GPM now gives one written form, compiled to an ordinary gpkit model, in which a problem holds the
+objective and an identifier is a path of names. We would rather decide what each thing is, once,
+and let the code follow.
 
 ## What that looks like
+
+**A model is written once, as text** an engineer can read, and every tool reads that same form.
 
 **Results can be trusted.** GPkit should never be quietly wrong: if it can't give the right answer,
 it should say so. Engineers refine a design by re-solving many times, and
