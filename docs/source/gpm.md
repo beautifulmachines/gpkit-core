@@ -4,8 +4,8 @@ GPM ("gpkit model") is a text language for writing gpkit models. A GPM program c
 ordinary gpkit `Model`, so solvers, solutions, sensitivities and sweeps work as they do for any
 other model.
 
-This page specifies the language. GPM is not yet in a gpkit release; models are written with
-`Model.setup()` today.
+This page specifies the language. GPM is new in gpkit 0.11. Until #447 removes `setup()`, models
+can also be written with `Model.setup()`.
 
 A GPM model declares variables with units, the constraints between them, and the submodels it is
 built from. Every variable has a path through the submodels that contain it, such as
