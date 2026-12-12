@@ -60,7 +60,11 @@ def load(path, problem=None) -> Model:
     problem names the problem's root model, when the file has more than one.
     """
     module = _Module(Path(path), {}, {})
-    found = [p for p in module.file.problems if problem in (None, p.model)]
+    found = [
+        p
+        for p in module.file.problems
+        if problem in (None, p.model and p.model.rsplit(".", 1)[-1])
+    ]
     if len(found) != 1:
         which = "problem" if problem is None else f"problem {problem}"
         raise GPMError(f"expected one {which}, found {len(found)}", str(path))
@@ -84,16 +88,10 @@ class _Def:
 
     def parent(self):
         "The definition this one extends."
-        first, *rest = self.model.extends.split(".")
         try:
-            parent = self.module[first]
-            for name in rest:
-                parent = parent[name]
-        except ValueError as e:
+            return self.module.definition(self.model.extends)
+        except (ValueError, TypeError) as e:
             raise self.error(str(e), self.model) from None
-        if not isinstance(parent, _Def):
-            raise self.error(f"{self.model.extends} isn't a model", self.model)
-        return parent
 
     def body(self, chain=()):
         "(lines, files): this model's lines, its parent's merged in, and their files."
@@ -235,6 +233,16 @@ class _Module:
             if self.names.get(name, value) is not value:
                 raise GPMError(f"{name} is defined twice", str(self.path), line)
             self.names[name] = value
+
+    def definition(self, qualified):
+        "The model a name such as Tank or lib.Tank names."
+        first, *rest = qualified.split(".")
+        value = self[first]
+        for name in rest:
+            value = value[name]
+        if not isinstance(value, _Def):
+            raise TypeError(f"{qualified} isn't a model")
+        return value
 
     def __getitem__(self, name):
         "A name this file defines or imports, then a built-in."
@@ -616,9 +624,10 @@ def _problem(module, pdef):
         body = tuple(s for s in pdef.body if not isinstance(s, Objective | Set))
         root_def, args = _Def(ModelDef("", None, body, line=pdef.line), module), {}
     else:
-        root_def = module[pdef.model]
-        if not isinstance(root_def, _Def):
-            raise GPMError(f"{pdef.model} isn't a model", str(module.path), pdef.line)
+        try:
+            root_def = module.definition(pdef.model)
+        except (ValueError, TypeError) as e:
+            raise GPMError(str(e), str(module.path), pdef.line) from None
         try:
             args = {
                 s.name: _Eval(module).visit(s.expr)

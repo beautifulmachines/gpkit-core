@@ -595,6 +595,18 @@ class TestExtends:
         )
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain)
 
+    def test_a_problem_may_root_on_an_imported_model(self, tmp_path):
+        "and choose a model param there, by the root's own name"
+        store = TANKS + "model Store\n  param T = Tank\n  tank = T()\n"
+        main = (
+            'import "tanks.gpm" as tanks\n'
+            "model Welded extends tanks.Tank\n  override rho = 4000 [kg/m^3]\n"
+            "problem tanks.Store\n  minimize tank.m\n  T = Welded\n"
+        )
+        build(tmp_path, main, tanks=store)
+        model = load(tmp_path / "main.gpm", problem="Store")
+        assert cost(model) == pytest.approx(self.plain / 2)
+
     def test_a_free_variable_may_get_a_value(self, tmp_path):
         child = "model Welded extends tanks.Tank\n  override r = 2 [m]\n"
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)

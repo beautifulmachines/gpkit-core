@@ -265,6 +265,8 @@ not how: sweeping a value is done on the compiled model, as for any gpkit model.
 
 - **The objective** is a posynomial to minimize or a monomial to maximize. It belongs to the
   problem, not to a model.
+- **The root may be imported,** `problem lib.Aircraft`. A problem is named by its root model's
+  name.
 - **The root model's uses become the problem's variables,** so any model runs alone as the root of
   a problem.
 - **A problem with no root model is the root itself:** its body places submodels, and may declare
