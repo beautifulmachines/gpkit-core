@@ -243,6 +243,17 @@ class TestComputedValues:
         dT = model.to_ir()["variables"]["dT"]
         assert (dT["kind"], dT["formula"]["op"]) == ("computed", "sub")
 
+    def test_its_report_entry_shows_its_formula(self, tmp_path):
+        "naming its inputs as their own entries do; no other entry has one"
+        entries = build(tmp_path, HEATER).report(fmt="dict")["fixed_variables"]
+        latex = {e["name"]: e["latex"] for e in entries}
+        formulas = {e["name"]: e.get("formula") for e in entries}
+        assert formulas.pop("dT") == {
+            "str": "T_hot - T_cold",
+            "latex": f"{latex['T_hot']} - {latex['T_cold']}",
+        }
+        assert set(formulas.values()) == {None}
+
     def test_one_computed_value_reads_another(self, tmp_path):
         "sqrt(dT*T_hot): dlog/dlog T_hot = (T_hot/dT + 1)/2 = 15.5"
         text = HEATER.replace(
