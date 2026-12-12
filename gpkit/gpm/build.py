@@ -387,20 +387,20 @@ class _Scope:
     def param(self, s):
         """A param's value: set by path from above, an argument, or its default.
 
-        Its own name, written in its own scope, means the model of that name in
-        the line's file, as in param Wing = Wing.
+        A default that is the param's own name means the model of that name in
+        its file, as in param Wing = Wing.
         """
-        setter = self.chosen.get((*self.path, s.name))
-        if setter is None and s.name in self.args:
+        if (setter := self.chosen.get((*self.path, s.name))) is not None:
+            scope, line = setter
+            return scope.eval(line.expr, line)
+        if s.name in self.args:
             return self.args[s.name]
-        scope, line = setter or (self, s)
-        expr = s.default if setter is None else line.expr
-        if scope is self and isinstance(expr, ast.Name) and expr.id == s.name:
+        if isinstance(s.default, ast.Name) and s.default.id == s.name:
             try:
-                return self.files.get(id(line), self.module)[s.name]
+                return self.files.get(id(s), self.module)[s.name]
             except ValueError as e:
-                raise self.error(str(e), line) from None
-        return scope.eval(expr, line)
+                raise self.error(str(e), s) from None
+        return self.eval(s.default, s)
 
     def resolve(self, s):
         "The value a declaration gives its name."

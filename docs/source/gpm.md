@@ -233,7 +233,7 @@ an argument or by path from anywhere above: `store.Tank = CylindricalTank`. The 
 accept the arguments the owner passes and have every path the owner reads through the submodel.
 Name a model param by its role: two pumps chosen separately are two params, `param FeedPump` and
 `param ReturnPump`. A param may share its model's name, `param Wing = Wing`: a param's own name as
-its value means the model of that name in the file the line is written in.
+its default means the model of that name in the file the line is written in.
 
 ```text
 model WeldedTank extends SphericalTank "A spherical tank whose welds are weaker than its wall."
