@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 
+from .ast_nodes import Formula, varnodes
 from .constraints.set import (
     constraint_varkeys,
     fixed_values,
@@ -20,7 +21,7 @@ from .constraints.set import (
     solver_constraints,
 )
 from .display import DisplayScope
-from .display.render import LATEX, TEXT, render
+from .display.render import LATEX, TEXT, names_of, render, render_ast
 from .display.spelling import unitstr
 from .nomials.constraints import ArrayConstraint
 from .util.small_classes import Quantity
@@ -46,10 +47,11 @@ class VarEntry:
     units: str  # unit string
     label: str  # human label (from VarKey.label or "")
     source: str = ""  # lineagestr() for cross-model referenced vars; "" for local
+    formula: dict | None = None  # a computed variable's {"str", "latex"}; else None
 
     def to_dict(self) -> dict:
         """JSON-serializable dict."""
-        return {
+        out = {
             "ref": self.key.ref,
             "name": self.name,
             "latex": self.latex,
@@ -59,6 +61,9 @@ class VarEntry:
             "label": self.label,
             "source": self.source,
         }
+        if self.formula is not None:
+            out["formula"] = self.formula
+        return out
 
 
 @dataclass
@@ -196,7 +201,26 @@ def _entry_datum(values):
     return np.array([np.nan if v is None else v for v in values])
 
 
-def _make_var_entry(info, scope, source="") -> VarEntry:
+def _formula(info, fixed, scope):
+    """A computed variable's formula as str and latex, or None for any other.
+
+    It is shown only while the problem computes the variable, not once a value
+    is given or it is freed. Its inputs are named from scope, as a constraint's
+    are, and found in fixed, which holds every value a formula reads.
+    """
+    key = info.key
+    if set(info.kinds) != {VarKind.COMPUTED} or not isinstance(key.value, Formula):
+        return None
+    tree = key.value.ast
+    variables = {node.ref: fixed.varset.resolve(node.ref) for node in varnodes(tree)}
+    scope = scope.also_excluding("units")
+    return {
+        "str": render_ast(tree, TEXT, names_of(variables, TEXT, scope)),
+        "latex": render_ast(tree, LATEX, names_of(variables, LATEX, scope)),
+    }
+
+
+def _make_var_entry(info, scope, fixed, source="") -> VarEntry:
     "Render a VarInfo against scope, keeping the key it was built from."
     return VarEntry(
         key=info.key,
@@ -207,6 +231,7 @@ def _make_var_entry(info, scope, source="") -> VarEntry:
         units=unitstr(info.key) or "-",
         label=info.key.label or "",
         source=source,
+        formula=_formula(info, fixed, scope),
     )
 
 
@@ -235,7 +260,7 @@ def _build_split_var_entries(
             # same keys legend() covers. A variable at or below this model shows
             # its path already, so a source column would only repeat it.
             source = "" if scope.owns(info.key) else info.key.lineagestr()
-            entry = _make_var_entry(info, scope, source)
+            entry = _make_var_entry(info, scope, fixed, source)
             if VarKind.FREE not in info.kinds:
                 fixed_entries.append(entry)
                 continue
@@ -244,7 +269,7 @@ def _build_split_var_entries(
                 vk, kind, value, sens = element
                 if kind is not VarKind.FREE:  # a fixed element of a free vector
                     elem = VarInfo(vk, (vk,), (kind,), (value,), (sens,))
-                    fixed_entries.append(_make_var_entry(elem, scope, source))
+                    fixed_entries.append(_make_var_entry(elem, scope, fixed, source))
 
     collect(model.own_varkeys)
     if extra_vks:
