@@ -36,19 +36,14 @@ The output is:
 .. literalinclude:: examples/simpleflight_output.txt
     :language: breakdowns
 
-Simple Beam
-===========
-In this example we consider a beam subjected to a uniformly distributed transverse force along its length. The beam has fixed geometry so we are not optimizing its shape, rather we are simply solving a discretization of the Euler-Bernoulli beam bending equations using GP.
+Beam
+====
+A 6 ft aluminum cantilever holding 200 lb at its tip, made of solid round segments, each with its own radius, and carrying its own weight. The lightest beam that sags at most 1 in is sized by stiffness: its stress stays well under the allowable.
 
-.. literalinclude:: examples/beam.py
+.. literalinclude:: examples/beam.gpm
+    :language: text
 
 The output is:
 
 .. literalinclude:: examples/beam_output.txt
     :language: breakdowns
-
-By plotting the deflection, we can see that the agreement between the analytical solution and the GP solution is good.
-
-.. figure:: examples/beam.svg
-   :width: 500 px
-   :align: center

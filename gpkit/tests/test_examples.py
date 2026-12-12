@@ -1,10 +1,12 @@
 """Unit testing of tests in docs/source/examples"""
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
 
+import gpkit.examples
 from gpkit import Model, Variable, ureg
 from gpkit.exceptions import (
     DualInfeasible,
@@ -12,6 +14,7 @@ from gpkit.exceptions import (
     UnboundedGP,
     UnknownInfeasible,
 )
+from gpkit.gpm import load
 from gpkit.solvers import default_solver
 from gpkit.tests.conftest import assert_logtol, load_example
 from gpkit.util.small_classes import Quantity
@@ -205,6 +208,25 @@ class TestExamples:
         # the handling rule, not stress, sets the wall
         assert mag(sol["pipe.t"]) == pytest.approx(mag(sol["pipe.D"]) / 240, rel=1e-6)
 
+    def test_beam(self, tmp_path):
+        "Stiffness, not strength, sizes it, and each deflection step is exact."
+        sol = load_example("beam").solve(verbosity=0)
+        assert not sol.meta.get("warnings")  # the tip load row is tight
+        assert sol.sens.variables["y_max"] < -0.5
+        assert abs(sol.sens.variables["sigma"]) < 1e-6
+
+        # Weightless, the moment is linear along each segment, so the GP's tip
+        # deflection is the closed form for its radii: the sum over segments of
+        # F/(E*I) times the integral of (L - x)^2.
+        text = Path(gpkit.examples.__file__).with_name("beam.gpm").read_text()
+        (tmp_path / "beam.gpm").write_text(text + "  rho = 1e-9 [lb/in^3]\n")
+        sol = load(tmp_path / "beam.gpm").solve(verbosity=0)
+        F, E, L, N = 200, 1e7, 72, 8  # lbf, psi, in
+        x = L - np.linspace(0, L, N + 1)  # distance to the tip, from the wall
+        integral = (x[:-1] ** 3 - x[1:] ** 3) / 3
+        y_tip = np.sum(F * integral / (E * np.pi * mag(sol["r"]) ** 4 / 4))
+        assert mag(sol["y"])[-1] == pytest.approx(y_tip, rel=1e-4)
+
     def test_sp_to_gp_sweep(self, example):
         sol = example.sol
         assert sol[0].cost.magnitude == pytest.approx(4628.21, abs=0.01)
@@ -322,11 +344,6 @@ class TestExamples:
 
     def test_unbounded(self, example):
         assert example.sol.cost == pytest.approx(1e-30, rel=1e-2)
-
-    def test_beam(self, example):
-        b = example.Beam.default()
-        sol = b.solve(verbosity=0)
-        assert not np.isnan(sol["w"]).any()
 
     def test_gp_textbook(self, example):
         # Five classical GP textbook problems; solves run directly on classes

@@ -37,7 +37,7 @@ from gpkit.util.small_scripts import mag
 _EXPECTED_COSTS = {
     "minimal": (1, 1e-6),
     "air_tank": (2.1388, 1e-3),  # just above the thin wall's 1.5*pV*rho*SF/sigma
-    "beam": (0.78125, 0.001),  # the analytic tip deflection, qL^4/(8 EI)
+    "beam": (32.633, 1e-3),
     "pipeline": (391108.9, 0.001),
     "uav": (7105.40, 0.001),  # the thesis's 3731 N + 3374 N, to its 4 digits
 }

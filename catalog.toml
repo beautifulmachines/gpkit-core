@@ -13,8 +13,7 @@ gpm = "gpkit/examples/air_tank.gpm"
 
 [[models]]
 id = "beam"
-module = "gpkit.examples.beam"
-class = "Beam"
+gpm = "gpkit/examples/beam.gpm"
 
 [[models]]
 id = "pipeline"

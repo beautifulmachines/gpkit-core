@@ -1,18 +1,25 @@
 [Beam]
-  free  dx
   free  M[:]
-  free  th[:]
+  free  m
+  free  r[:]
+  free  theta[:]
   free  V[:]
-  free  w[:]
-  fixed EI
+  free  y[:]
+  fixed E
+  fixed F
   fixed L
-  fixed M[3]
-  fixed q[:]
-  fixed th[0]
-  fixed V[3]
-  fixed w[0]
-  cons (definition of dx)  L = 3⋅dx
-  cons (shear integration)  V[:-1] ≥ V[1:] + 0.5⋅dx⋅(q[:-1] + q[1:])
-  cons (moment integration)  M[:-1] ≥ M[1:] + 0.5⋅dx⋅(V[:-1] + V[1:])
-  cons (theta integration)  th[1:] ≥ th[:-1] + 0.5⋅dx⋅(M[1:] + M[:-1])/EI
-  cons (displacement integration)  w[1:] ≥ w[:-1] + 0.5⋅dx⋅(th[1:] + th[:-1])
+  fixed M[8]
+  fixed rho
+  fixed sigma
+  fixed theta[0]
+  fixed y[0]
+  fixed y_max
+  fixed g
+  cons  V[8] ≥ F
+  cons  V[:-1] ≥ V[1:] + rho⋅g⋅π⋅r[:]²⋅L/8
+  cons  M[:-1] ≥ M[1:] + L/8⋅(V[:-1] + V[1:])/2
+  cons  M[:-1]⋅r[:]/(π⋅r[:]⁴/4) ≤ sigma
+  cons  theta[1:] ≥ theta[:-1] + L/8⋅(M[:-2] + M[1:-1])/(2⋅E⋅(π⋅r[:]⁴/4)[:-1])
+  cons  y[1:] ≥ y[:-1] + L/8⋅theta[:] + (L/8)²⋅(2⋅M[:-1] + M[1:])/(6⋅E⋅π⋅r[:]⁴/4)
+  cons  y[8] ≤ y_max
+  cons  m ≥ rho⋅L/8⋅(π⋅r[:]²).sum()
