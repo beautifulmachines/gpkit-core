@@ -29,6 +29,8 @@ def _catalog_examples():
     """Deduplicated example stems in catalog.toml, each with the command to run.
 
     A script runs as itself; a GPM file is loaded, solved and its table printed.
+    An entry naming one of its file's problems is named after it too, as
+    {stem}_{problem}, so two problems in one file don't share an output.
     """
     with open(CATALOG_PATH, "rb") as f:
         data = tomllib.load(f)
@@ -36,7 +38,9 @@ def _catalog_examples():
     for entry in data.get("models", []):
         if "gpm" in entry:
             path = REPO_ROOT / entry["gpm"]
-            examples[path.stem] = [sys.executable, "-c", _GPM_RUN, str(path)]
+            problem = entry.get("problem", "")
+            name = f"{path.stem}_{problem}" if problem else path.stem
+            examples[name] = [sys.executable, "-c", _GPM_RUN, problem, str(path)]
         elif entry.get("module", "").startswith(_EXAMPLES_PREFIX):
             stem = entry["module"][len(_EXAMPLES_PREFIX) :]
             examples[stem] = [sys.executable, str(EXAMPLES_DIR / f"{stem}.py")]
@@ -46,7 +50,7 @@ def _catalog_examples():
 _GPM_RUN = """\
 import sys
 from gpkit.gpm import load
-m = load(sys.argv[1])
+m = load(sys.argv[2], problem=sys.argv[1] or None)
 print(m.table(m.solve(verbosity=0)))
 """
 
