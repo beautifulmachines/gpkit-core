@@ -1276,6 +1276,24 @@ class TestSolutionIR:
         cost_terms = sol.to_ir()["sensitivities"]["cost_terms"]
         assert sum(cost_terms) == pytest.approx(1.0)
 
+    def test_a_computed_value_carries_its_log_derivatives(self):
+        "z's sensitivity is its own part, 1, plus y's, 1, times dlog y / dlog z = 2."
+        x, y = Variable("x"), Variable("y")
+        z = Variable("z", value=3.0)
+        m = Model(x, [x >= y * z], substitutions={y: lambda c: c[z] ** 2})
+        sens = m.solve(verbosity=0).to_ir()["sensitivities"]
+        y_sens = sens["computed"]["y"]
+        assert y_sens["sensitivity"] == pytest.approx(1.0)
+        assert y_sens["derivatives"] == {"z": pytest.approx(2.0)}
+        assert sens["variables"]["z"] == pytest.approx(
+            1 + y_sens["sensitivity"] * y_sens["derivatives"]["z"]
+        )
+        assert "y" not in sens["variables"]
+
+    def test_a_solution_without_computed_values_omits_them(self):
+        _, sol = _solved()
+        assert "computed" not in sol.to_ir()["sensitivities"]
+
     def test_the_solution_ir_is_json_serializable_with_terms(self):
         _, sol = _solved()
         ir = sol.to_ir()

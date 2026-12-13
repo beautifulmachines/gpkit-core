@@ -515,8 +515,9 @@ class GeometricProgram:
                 constraint_terms[c] = c_terms
 
         # A computed value's sensitivity passes to its inputs
+        computed_senss = {}
         for v in [v for v in gpv_ss if self.computed_derivs.get(v)]:
-            dlogcost_dlogv = gpv_ss.pop(v)
+            dlogcost_dlogv = computed_senss[v] = gpv_ss.pop(v)
             dlogcost_dlogabsv = absv_ss.pop(v)
             for c, dlogv_dlogc in self.computed_derivs[v].items():
                 gpv_ss[c] = gpv_ss.get(c, 0) + dlogcost_dlogv * dlogv_dlogc
@@ -533,6 +534,11 @@ class GeometricProgram:
             models=_senss_by_model(self.model, constraint_senss),
             variables=VarMap(gpv_ss),
             variablerisk=VarMap(absv_ss),
+            computed={
+                v: (computed_senss.get(v, 0.0), dict(d))
+                for v, d in self.computed_derivs.items()
+                if d
+            },
         )
 
     def _compute_free_var_adjoints(self, nu, free_varkeys):
