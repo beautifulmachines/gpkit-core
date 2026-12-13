@@ -57,6 +57,7 @@ class Sensitivities:
     models: dict
     variables: VarMap
     variablerisk: VarMap  # only used for breakdowns
+    computed: dict  # {value: (its sensitivity, {constant: dlog value / dlog constant})}
 
     def __getitem__(self, key: VarKey) -> float:
         return self.variables[key]
@@ -234,6 +235,12 @@ class Solution:
         term's share of its constraint is nu/that sum. A constraint is absent from
         `terms` when its written terms have no duals, as a condensed signomial's
         do not.
+
+        `sensitivities.computed` holds each computed value's sensitivity and its
+        log-derivative with respect to each constant it reads; `variables` omits
+        it, since its inputs' sensitivities already include its share. A
+        constant's sensitivity is its own part plus, for each computed value it
+        feeds, that value's sensitivity times the derivative.
         """
         ir = {
             "gpkit_ir_version": IR_VERSION,
@@ -261,6 +268,14 @@ class Solution:
         }
         if self.constants:
             ir["constants"] = _varmap_ir(self.constants)
+        if self.sens.computed:
+            ir["sensitivities"]["computed"] = {
+                v.ref: {
+                    "sensitivity": float(sens),
+                    "derivatives": {c.ref: float(d) for c, d in derivs.items()},
+                }
+                for v, (sens, derivs) in self.sens.computed.items()
+            }
         if self.derived is not None:
             ir["derived"] = self.derived.to_ir()
         return ir
