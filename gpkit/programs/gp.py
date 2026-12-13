@@ -522,10 +522,6 @@ class GeometricProgram:
             for c, dlogv_dlogc in self.computed_derivs[v].items():
                 gpv_ss[c] = gpv_ss.get(c, 0) + dlogcost_dlogv * dlogv_dlogc
                 absv_ss[c] = absv_ss.get(c, 0) + abs(dlogcost_dlogabsv * dlogv_dlogc)
-                if v in cost_senss and c in self.cost.vks:  # TODO: seems unnecessary
-                    dlogcost_dlogv = cost_senss.pop(v)
-                    before = cost_senss.get(c, 0)
-                    cost_senss[c] = before + dlogcost_dlogv * dlogv_dlogc
 
         return Sensitivities(
             constraints_by_key=_senss_by_key(self.model, constraint_senss),

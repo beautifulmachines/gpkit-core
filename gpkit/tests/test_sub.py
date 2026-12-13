@@ -70,6 +70,22 @@ class TestNomialSubs:
         # dlog(24 - a)/dlog a + dlog exp(a/8)/dlog a, at a = 8: -8/16 + 1
         assert sol.sens.variables[a] == pytest.approx(0.5, rel=1e-6)
 
+    def test_computed_sensitivities_with_inputs_in_cost(self):
+        "A computed value and its inputs may all appear in the cost"
+        x = Variable("x")
+        z, w = Variable("z", value=3), Variable("w", value=2)
+        y = Variable("y", value=lambda c: c[z] * c[w])
+        m = Model(x + y * w + z, [x >= y * z**0.5 * 10])
+        sol = m.solve(verbosity=0)
+        # cost = 10 z^1.5 w + z w^2 + z once x and y are eliminated
+        zv, wv = 3, 2
+        cost = 10 * zv**1.5 * wv + zv * wv**2 + zv
+        assert sol.cost == pytest.approx(cost, rel=1e-6)
+        dz = (15 * zv**1.5 * wv + zv * wv**2 + zv) / cost
+        dw = (10 * zv**1.5 * wv + 2 * zv * wv**2) / cost
+        assert sol.sens.variables[z] == pytest.approx(dz, rel=1e-6)
+        assert sol.sens.variables[w] == pytest.approx(dw, rel=1e-6)
+
     def test_numeric(self):
         """Basic substitution of numeric value"""
         x = Variable("x")
