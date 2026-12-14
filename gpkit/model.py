@@ -1,5 +1,6 @@
 "Implements Model"
 
+import json
 from time import time
 
 import numpy as np
@@ -68,6 +69,9 @@ class Model(CostedConstraintSet):
     solution = None
     computed = None  # dict of {VarKey: fn(solution) -> value} for post-solve
     margin_objective = None
+    # A root built from GPM: its IR's gpm section and each tree node's additions,
+    # as JSON text, so the stored form can't be edited and is valid JSON
+    _gpm_source = None
     _is_model_subclass = False  # True for any subclass; False for bare Model
 
     def __init_subclass__(cls, **kwargs):
@@ -392,7 +396,10 @@ class Model(CostedConstraintSet):
             ir["substitutions"] = subs_ir
 
         # Phase 5: structural metadata for nested/composable models
-        ir["model_tree"] = build_model_tree(self)
+        additions = {}
+        if self._gpm_source is not None:  # read anew: each document its own
+            ir["gpm"], additions = json.loads(self._gpm_source)
+        ir["model_tree"] = build_model_tree(self, additions)
 
         if self.margin_objective is not None:
             mo = self.margin_objective

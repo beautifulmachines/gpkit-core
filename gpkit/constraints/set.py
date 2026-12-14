@@ -444,7 +444,7 @@ class ConstraintSet(list, ReprMixin):
         return "\n".join(lines)
 
 
-def build_model_tree(model):
+def build_model_tree(model, additions=None):
     """Build model_tree structure from a Model's explicit _children graph.
 
     Uses model._children (populated during __init__) as the authoritative
@@ -456,6 +456,8 @@ def build_model_tree(model):
     ----------
     model : ConstraintSet
         The top-level constraint set (typically a Model).
+    additions : dict, optional
+        Fields to add to each node, by instance_id: what GPM wrote it from.
 
     Returns
     -------
@@ -483,6 +485,7 @@ def build_model_tree(model):
         return {
             "class": type(cset).__name__,
             "instance_id": instance_id,
+            **(additions or {}).get(instance_id, {}),
             "variables": owned_vars,
             "constraints": written.get(id(cset), []),
             "children": [_walk(child) for child in getattr(cset, "_children", ())],

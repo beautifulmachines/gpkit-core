@@ -828,6 +828,29 @@ class TestErrors:
             build(tmp_path, text)
         assert err.value.line == line
 
+    @pytest.mark.parametrize(
+        ("unused", "match", "line"),
+        [
+            ("model U\n  v [m^^3]", r"\[m\^\^3\] isn't units", 2),
+            ("model U\n  v [m**]", r"\[m\*\*\] isn't units", 2),
+            ("model U\n  v = 3 [3 m]", r"\[3 m\] isn't units", 2),
+            ("model U\n  uses v [flurbs]", r"\[flurbs\] isn't units", 2),
+            ("model U\n  c: v >= 1 [m^x]", r"\[m\^x\] isn't units", 2),
+            ("model U extends Nowhere", "Nowhere isn't defined", 1),
+            ("model U extends M\n  x [m]", "x is declared in M", 2),
+        ],
+    )
+    def test_a_model_nobody_uses_is_still_well_formed(
+        self, tmp_path, unused, match, line
+    ):
+        "Its units read and its structure holds, as a Python class's does on import."
+        text = (
+            f"{unused}\nmodel M\n  x [m]\n  lo: x >= 1 [m]\nproblem M\n  minimize x\n"
+        )
+        with pytest.raises(GPMError, match=match) as err:
+            build(tmp_path, text)
+        assert err.value.line == line
+
     def test_a_problem_on_a_model_holds_values_and_an_objective(self, tmp_path):
         text = "model M\n  x [m]\nproblem M\n  c: x >= 1 [m]\n  minimize x\n"
         with pytest.raises(GPMError, match="a problem on a model holds values"):

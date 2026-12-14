@@ -1,0 +1,292 @@
+"What a GPM model's IR says about its source: definitions, choices and positions."
+
+import json
+
+import pytest
+
+from gpkit import Model, Var, units
+from gpkit.gpm import load
+from gpkit.tests.test_catalog import load_catalog
+from gpkit.tests.test_gpm_build import MATERIALS, build
+from gpkit.tests.test_gpm_parse import FIRST_LOOK
+
+GPM_EXAMPLES = [entry for entry in load_catalog(__file__) if "gpm" in entry]
+
+
+def line_of(text, written):
+    "The line of text that starts with written, counted from 1."
+    lines = [line.strip() for line in text.splitlines()]
+    return next(i for i, line in enumerate(lines, 1) if line.startswith(written))
+
+
+def names(gpm, key):
+    "A definition's names, its parents' merged in: the join a reader makes."
+    entry = gpm["definitions"][key]
+    inherited = names(gpm, entry["extends"]) if "extends" in entry else {}
+    return {**inherited, **entry["names"]}
+
+
+def nodes(tree):
+    yield tree
+    for child in tree["children"]:
+        yield from nodes(child)
+
+
+@pytest.fixture(name="ir")
+def fixture_ir(tmp_path):
+    "The spec's first example."
+    return build(tmp_path, FIRST_LOOK, materials=MATERIALS).to_ir()
+
+
+@pytest.mark.parametrize("entry", GPM_EXAMPLES, ids=[e["id"] for e in GPM_EXAMPLES])
+def test_every_ref_joins_a_written_name(entry):
+    """A node's instance_id and a name its definition writes give each ref it holds,
+    a vector's with its shape after #."""
+    ir = load(entry["gpm"], entry.get("problem")).to_ir()
+    gpm = ir["gpm"]
+    for node in nodes(ir["model_tree"]):
+        iid = node["instance_id"]
+        if "definition" in node:
+            written = names(gpm, node["definition"])
+        else:
+            written = gpm["problem"]["names"]
+        refs = [ir["variables"][r].get("veckey_ref", r) for r in node["variables"]]
+        for ref in refs + node["constraints"]:
+            name = (ref[len(iid) + 1 :] if iid else ref).partition("#")[0]
+            assert name in written or (not iid and name in gpm.get("consts", {}))
+
+
+class TestDefinitions:
+    def test_files_relative_to_the_problems_first(self, ir):
+        assert ir["gpm"]["files"] == ["main.gpm", "materials.gpm"]
+        assert ir["gpm"]["problem"] == {
+            "file": "main.gpm",
+            "lines": [line_of(FIRST_LOOK, "problem"), line_of(FIRST_LOOK, "minimize")],
+        }
+
+    def test_each_name_by_kind_and_line(self, ir):
+        tank = ir["gpm"]["definitions"]["main.gpm:SphericalTank"]
+        store = ir["gpm"]["definitions"]["main.gpm:AirStore"]
+        assert tank["lines"] == [
+            line_of(FIRST_LOOK, "model SphericalTank"),
+            line_of(FIRST_LOOK, "mass: m >= wall.rho"),
+        ]
+        assert tank["description"] == "A spherical pressure vessel."
+        assert [tank["names"][k][0] for k in ("V", "r", "SF", "wall")] == [
+            "use",
+            "free",
+            "data",
+            "submodel",
+        ]
+        assert [store["names"][k][0] for k in ("Tank", "m_air", "V")] == [
+            "param",
+            "use",
+            "expression",
+        ]
+        assert tank["names"]["asme_range"] == ["group", line_of(FIRST_LOOK, "loose")]
+        assert tank["names"]["asme_range[1]"] == [
+            "constraint",
+            line_of(FIRST_LOOK, "p <= 0.665"),
+        ]
+
+    def test_only_what_the_problem_reaches(self, tmp_path):
+        text = FIRST_LOOK.replace("problem", "model Unused\n  x [m]\n\nproblem")
+        gpm = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]
+        assert "main.gpm:Unused" not in gpm["definitions"]
+
+    def test_a_computed_values_inputs(self, tmp_path):
+        text = FIRST_LOOK.replace("  rho = p", "  computed RT = R_air*T\n  rho = p")
+        store = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]
+        store = store["definitions"]["main.gpm:AirStore"]
+        assert store["names"]["RT"][0] == "computed"
+        assert store["inputs"] == {"RT": ["R_air", "T"]}
+
+    def test_a_child_writes_only_its_own_names(self, tmp_path):
+        text = FIRST_LOOK.replace(
+            "model AirStore",
+            "model Welded extends SphericalTank\n"
+            "  override asme_range.wide: t <= r\n"
+            "  e = 0.8\n\n"
+            "model AirStore",
+        ).replace(
+            "  loose asme_range:\n", "  loose asme_range:\n    wide: t <= 0.5*r\n"
+        )
+        text = text.replace("problem AirStore\n", "problem AirStore\n  Tank = Welded\n")
+        ir = build(tmp_path, text, materials=MATERIALS).to_ir()
+        welded = ir["gpm"]["definitions"]["main.gpm:Welded"]
+        assert welded["extends"] == "main.gpm:SphericalTank"
+        assert set(welded["names"]) == {"asme_range.wide", "e"}
+        assert "tank.asme_range.wide" in ir["constraints"]
+
+    def test_a_problem_with_no_root_model_writes_the_names(self, tmp_path):
+        text = """\
+            model Aircraft
+              W [N]
+              floor: W >= 100 [N]
+            problem
+              aircraft = Aircraft()
+              minimize aircraft.W
+            """
+        ir = build(tmp_path, text).to_ir()
+        assert ir["gpm"]["problem"]["names"] == {"aircraft": ["submodel", 5]}
+        assert "definition" not in ir["model_tree"]
+
+    def test_a_python_model_has_none(self):
+        "even with a variable named gpm"
+
+        class Pump(Model):
+            gpm = Var("gal/min", "flow")
+
+            def setup(self):
+                return [self.gpm >= 1 * units("gal/min")]
+
+        assert "gpm" not in Pump().to_ir()
+
+    def test_each_ir_is_its_own(self, ir, tmp_path):
+        model = build(tmp_path, FIRST_LOOK, materials=MATERIALS)
+        first = model.to_ir()
+        first["gpm"]["definitions"].clear()
+        first["model_tree"]["children"][0]["bindings"]["V"] = "changed"
+        second = model.to_ir()
+        assert second["gpm"] == ir["gpm"]
+        assert second["model_tree"]["children"][0]["bindings"]["V"] == "V"
+
+
+class TestParams:
+    TANKS = """\
+        model Spherical
+          uses V [m^3]
+          m [kg]
+          mass: m >= 1 [kg/m^3]*V
+        model Cylindrical
+          uses V [m^3]
+          m [kg]
+          L [m]
+          mass: m >= 2 [kg/m^3]*V
+          long: L >= 1 [m]
+        model Massless
+          uses V [m^3]
+        model Liters
+          uses V [L^2]
+          m [kg]
+        model Store
+          param Tank = Spherical
+          param N = 2
+          V = 1 [m^3]
+          tank = Tank(V = V)
+          total: tank.m <= 10 [kg]
+        problem Store
+          minimize tank.m
+        """
+
+    def test_the_models_that_fit_the_default_first(self, tmp_path):
+        ir = build(tmp_path, self.TANKS).to_ir()
+        store = ir["gpm"]["definitions"]["main.gpm:Store"]
+        assert store["params"] == {
+            "Tank": ["main.gpm:Spherical", "main.gpm:Cylindrical"]
+        }  # Massless has no m to read, and Liters' V isn't a volume
+        assert ir["model_tree"]["params"] == {"Tank": "main.gpm:Spherical"}
+        assert "main.gpm:Cylindrical" in ir["gpm"]["definitions"]
+
+    def test_read_from_anywhere(self, tmp_path):
+        "What the problem reads or sets through the placed model counts too."
+        text = self.TANKS.replace("          total: tank.m <= 10 [kg]\n", "")
+        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
+        assert "main.gpm:Massless" not in store["params"]["Tank"]  # minimize tank.m
+        text = text.replace(
+            "          minimize", "          tank.L = 2 [m]\n          minimize"
+        )
+        text = text.replace("param Tank = Spherical", "param Tank = Cylindrical")
+        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
+        assert store["params"] == {"Tank": ["main.gpm:Cylindrical"]}
+
+    def test_only_models_are_chosen(self, tmp_path):
+        "A param that is a number, a quantity or a list shows in what it shapes."
+        text = self.TANKS.replace(
+            "param N = 2", "param L = 3 [m]\n          param K = [1, 2]"
+        )
+        ir = build(tmp_path, text).to_ir()
+        assert ir["model_tree"]["params"] == {"Tank": "main.gpm:Spherical"}
+        json.dumps(ir)
+
+    def test_placed_through_a_path(self, tmp_path):
+        "A param placed by another model, as wing.Aero(...), is read there."
+        text = """\
+            model Drag
+              uses S [m^2]
+              D [N]
+              drag: D >= 1 [N/m^2]*S
+            model Lift
+              uses S [m^2]
+            model Wing
+              param Aero = Drag
+              S = 2 [m^2]
+            model Flight
+              uses wing
+              aero = wing.Aero(S = wing.S)
+              D [N]
+              drag: D >= aero.D
+            problem
+              wing = Wing()
+              flight = Flight(wing = wing)
+              minimize flight.D
+            """
+        ir = build(tmp_path, text).to_ir()
+        wing = ir["gpm"]["definitions"]["main.gpm:Wing"]
+        assert wing["params"] == {"Aero": ["main.gpm:Drag"]}  # Flight reads D
+        flight = ir["model_tree"]["children"][1]
+        assert flight["bindings"] == {"wing": "wing"}
+        assert flight["children"][0]["bindings"] == {"S": "wing.S"}
+
+    def test_chosen_from_above_is_a_setting(self, tmp_path):
+        chosen = "          Tank = Cylindrical\n"
+        text = self.TANKS.replace("          minimize", chosen + "          minimize")
+        ir = build(tmp_path, text).to_ir()
+        assert ir["model_tree"]["params"]["Tank"] == "main.gpm:Cylindrical"
+        line = line_of(text, "Tank = Cylindrical")
+        assert ir["gpm"]["settings"]["Tank"] == ["main.gpm", line]
+
+
+class TestSettingsAndBindings:
+    def test_a_use_bound_to_an_expression_and_a_variable(self, ir):
+        (tank,) = ir["model_tree"]["children"]
+        assert tank["definition"] == "main.gpm:SphericalTank"
+        assert tank["bindings"] == {"V": "V", "p": "p"}  # V is an expression
+        assert "V" not in ir["variables"] and "p" in ir["variables"]
+
+    def test_where_each_value_was_set(self, ir):
+        assert ir["gpm"]["settings"] == {
+            "m_air": ["main.gpm", line_of(FIRST_LOOK, "m_air =")]
+        }
+
+    def test_the_outermost_setting_wins(self, tmp_path):
+        text = FIRST_LOOK.replace(
+            "  tank = Tank(V = V, p = p)\n",
+            "  tank = Tank(V = V, p = p, SF = 1.2)\n  tank.SF = 1.4\n",
+        )
+        settings = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]["settings"]
+        assert settings["tank.SF"] == ["main.gpm", line_of(text, "tank.SF = 1.4")]
+        text = text.replace("  minimize", "  tank.SF = 1.6\n  minimize")
+        settings = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]["settings"]
+        assert settings["tank.SF"] == ["main.gpm", line_of(text, "tank.SF = 1.6")]
+
+    def test_an_imported_file_outside_the_problems_folder(self, tmp_path):
+        (tmp_path / "lib").mkdir()
+        (tmp_path / "lib" / "materials.gpm").write_text(MATERIALS)
+        (tmp_path / "app").mkdir()
+        text = FIRST_LOOK.replace('"materials.gpm"', '"../lib/materials.gpm"')
+        (tmp_path / "app" / "main.gpm").write_text(text)
+        gpm = load(tmp_path / "app" / "main.gpm").to_ir()["gpm"]
+        assert gpm["files"] == ["main.gpm", "../lib/materials.gpm"]
+        assert "../lib/materials.gpm:Aluminum" in gpm["definitions"]
+
+
+def test_each_element_of_an_array():
+    pipeline = next(e for e in GPM_EXAMPLES if e["id"] == "pipeline")
+    ir = load(pipeline["gpm"]).to_ir()
+    points = [n for n in ir["model_tree"]["children"] if "array" in n]
+    assert [p["instance_id"] for p in points] == ["points[0]", "points[1]", "points[2]"]
+    assert all(p["array"] == ["points", 3] for p in points)
+    assert points[0]["bindings"] == {"pipe": "pipe", "pump": "pump", "fluid": "water"}
+    line = ir["gpm"]["definitions"]["pipeline.gpm:Pipeline"]["names"]["points"][1]
+    assert ir["gpm"]["settings"]["points[1].Q"] == ["pipeline.gpm", line]
