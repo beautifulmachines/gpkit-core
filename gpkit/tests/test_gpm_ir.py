@@ -1,8 +1,10 @@
 "What a GPM model's IR says about its source: definitions, choices and positions."
 
+import json
+
 import pytest
 
-from gpkit import Model, Variable
+from gpkit import Model, Var, units
 from gpkit.gpm import load
 from gpkit.tests.test_catalog import load_catalog
 from gpkit.tests.test_gpm_build import MATERIALS, build
@@ -130,8 +132,24 @@ class TestDefinitions:
         assert "definition" not in ir["model_tree"]
 
     def test_a_python_model_has_none(self):
-        x = Variable("x")
-        assert "gpm" not in Model(x, [x >= 1]).to_ir()
+        "even with a variable named gpm"
+
+        class Pump(Model):
+            gpm = Var("gal/min", "flow")
+
+            def setup(self):
+                return [self.gpm >= 1 * units("gal/min")]
+
+        assert "gpm" not in Pump().to_ir()
+
+    def test_each_ir_is_its_own(self, ir, tmp_path):
+        model = build(tmp_path, FIRST_LOOK, materials=MATERIALS)
+        first = model.to_ir()
+        first["gpm"]["definitions"].clear()
+        first["model_tree"]["children"][0]["bindings"]["V"] = "changed"
+        second = model.to_ir()
+        assert second["gpm"] == ir["gpm"]
+        assert second["model_tree"]["children"][0]["bindings"]["V"] == "V"
 
 
 class TestParams:
@@ -167,8 +185,40 @@ class TestParams:
         assert store["params"] == {
             "Tank": ["main.gpm:Spherical", "main.gpm:Cylindrical"]
         }  # Massless has no m to read, and Liters' V isn't a volume
-        assert ir["model_tree"]["params"] == {"Tank": "main.gpm:Spherical", "N": 2}
+        assert ir["model_tree"]["params"] == {"Tank": "main.gpm:Spherical"}
         assert "main.gpm:Cylindrical" in ir["gpm"]["definitions"]
+
+    def test_read_from_anywhere(self, tmp_path):
+        "What the problem reads or sets through the placed model counts too."
+        text = self.TANKS.replace("          total: tank.m <= 10 [kg]\n", "")
+        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
+        assert "main.gpm:Massless" not in store["params"]["Tank"]  # minimize tank.m
+        text = text.replace(
+            "          minimize", "          tank.L = 2 [m]\n          minimize"
+        )
+        text = text.replace("param Tank = Spherical", "param Tank = Cylindrical")
+        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
+        assert store["params"] == {"Tank": ["main.gpm:Cylindrical"]}
+
+    def test_an_unreadable_model_doesnt_fit(self, tmp_path):
+        "A broken model nobody places can't fill a param, and doesn't stop a load."
+        broken = "        model Bent extends Nowhere\n          m [kg]\n" + (
+            "        model Odd\n          uses V [flurbs^3]\n          m [kg]\n"
+        )
+        text = self.TANKS.replace("        model Store", broken + "        model Store")
+        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
+        assert store["params"] == {
+            "Tank": ["main.gpm:Spherical", "main.gpm:Cylindrical"]
+        }
+
+    def test_only_models_are_chosen(self, tmp_path):
+        "A param that is a number, a quantity or a list shows in what it shapes."
+        text = self.TANKS.replace(
+            "param N = 2", "param L = 3 [m]\n          param K = [1, 2]"
+        )
+        ir = build(tmp_path, text).to_ir()
+        assert ir["model_tree"]["params"] == {"Tank": "main.gpm:Spherical"}
+        json.dumps(ir)
 
     def test_placed_through_a_path(self, tmp_path):
         "A param placed by another model, as wing.Aero(...), is read there."

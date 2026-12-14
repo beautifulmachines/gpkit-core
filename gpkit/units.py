@@ -9,6 +9,7 @@ ureg.define("USD = [money] = $")
 pint.set_application_registry(ureg)
 Quantity = ureg.Quantity
 DimensionalityError = pint.DimensionalityError
+UndefinedUnitError = pint.UndefinedUnitError
 QTY_CACHE = {}
 
 

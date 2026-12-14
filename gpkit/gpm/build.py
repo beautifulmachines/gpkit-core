@@ -7,6 +7,7 @@ leaves first, named by its path; the scopes are discarded.
 """
 
 import ast
+import json
 import operator
 import os
 from dataclasses import replace
@@ -30,7 +31,7 @@ from ..constraints.loose import Loose
 from ..constraints.tight import Tight
 from ..model import Model
 from ..nomials import ArrayVariable, NomialArray, Variable, guess
-from ..units import DimensionalityError, units, ureg
+from ..units import DimensionalityError, UndefinedUnitError, units, ureg
 from .parse import (
     Assign,
     Constraint,
@@ -337,21 +338,22 @@ class _Scope:
     "A placed submodel while it is built: its path and lazily resolved names."
 
     def __init__(self, definition, path, args, shared, at=None):
-        """shared is (values, chosen, settings, needs), one of each for the whole
-        problem: values set from above, by key; each Set line by the full path it
-        targets; where each value or param choice that won was set, by path; and
-        the names each model param's placements pass or read, by its Param line.
+        """shared is (values, chosen, settings), one of each for the whole problem:
+        values set from above, by key; each Set line by the full path it targets;
+        and where each value or param choice that won was set, by path.
 
         at holds where each argument was written, as (file's module, line)."""
         self.definition, self.path, self.args = definition, path, args
         self.module, self.shared = definition.module, shared
-        self.values, self.chosen, self.settings, self.needs = shared
+        self.values, self.chosen, self.settings = shared
         self.at = at or {}
         self.statements, self.children, self.resolved = {}, {}, {}
         self.own = {}  # each key this scope owns, and the line declaring it
         self.resolving, self.computed_inputs, self.sets = [], [], []
         self.params, self.bindings = {}, {}  # each param's value; each use's path
         self.array = None  # (name, count), for one element of an array
+        self.chosen_by = None  # the Param line that chose its model, if one did
+        self.read = set()  # each name read here through a path, from anywhere
         lines, files = definition.body()
         self.files = dict(files)  # each line's file, by id
         for s in lines:
@@ -385,6 +387,7 @@ class _Scope:
         "A name declared in this scope, read through a path: pipe.D."
         if name not in self.statements:
             raise ValueError(f"{'.'.join(self.path)} has no {name}")
+        self.read.add(name)
         return self[name]
 
     def __getitem__(self, name):
@@ -570,13 +573,11 @@ class _Scope:
         if s.expr.args:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
-        if param := self.param_named(s.expr.func, s):
-            lines, _ = self.definition.body()
-            needs = self.needs.setdefault(id(param), set())
-            needs.update(args)
-            needs.update(name for line in lines for name in _reads(line, {s.name}))
+        param = self.param_named(s.expr.func, s)
         if s.count is None:
-            return self.child(s.name, definition, args, s, ())
+            child = self.child(s.name, definition, args, s, ())
+            child.chosen_by = param
+            return child
         n = self.eval(s.count, s)
         if not isinstance(n, int) or isinstance(n, bool) or n < 0:
             raise self.error(f"{s.name} needs a whole number of elements", s)
@@ -593,8 +594,9 @@ class _Scope:
         elements = []
         for i in range(n):
             element_args = {k: v[i] if k in each else v for k, v in args.items()}
-            element = self.child(f"{s.name}[{i}]", definition, element_args, s, each)
-            element.array = (s.name, n)
+            name = f"{s.name}[{i}]"
+            element = self.child(name, definition, element_args, s, each)
+            element.array, element.chosen_by = (s.name, n), param
             elements.append(element)
         return _Array(elements)
 
@@ -711,7 +713,7 @@ def _problem(module, pdef, modules):
         except (DimensionalityError, TypeError, ValueError) as e:
             raise GPMError(str(e), str(module.path), pdef.line) from None
     at = {s.name: (module, s.line) for s in pdef.body if isinstance(s, Assign)}
-    root = _Scope(root_def, (), args, ({}, {}, {}, {}), at)
+    root = _Scope(root_def, (), args, ({}, {}, {}), at)
     root.files.update((id(s), module) for s in (pdef, *pdef.body))  # its own file
     root.check_args(args, root, pdef)
     for s in pdef.body:
@@ -736,7 +738,8 @@ def _problem(module, pdef, modules):
     model = root.node(cost=cost if objective.sense == "minimize" else 1 / cost)
     root.check_reached(model.problem_varkeys())
     model.substitutions.update(root.values)
-    model.gpm = _Source(module, modules).document(pdef, root)
+    # every name is read now, the objective's too
+    model._gpm_source = json.dumps(_Source(module, modules).document(pdef, root))
     return model
 
 
@@ -760,9 +763,10 @@ class _Source:
       models that fit each model param
     - consts, by name: [file, line]
     - settings, by the path each value or param choice sets: [file, line] of
-      the one that won
+      the one that won. They describe the files: a value changed after the
+      load, by apply_subs or free, shows in substitutions and kind, not here
 
-    A node adds definition, params (each param's model or number), bindings
+    A node adds definition, params (the model each model param chose), bindings
     (each use's variable ref, submodel path, or the written path of an
     expression) and array ([name, count], on each element).
     """
@@ -770,7 +774,8 @@ class _Source:
     def __init__(self, module, modules):
         self.base, self.modules = module.path.resolve().parent, modules
         self.defs = [m.names[d.name] for m in modules for d in m.file.models]
-        self.needs, self.fitting = {}, {}  # by id of a Param line
+        self.fitting, self.declared = {}, {}
+        self.needs = {}  # by id of a Param line: what its placed models give or are read for
 
     def file(self, module):
         return Path(os.path.relpath(module.path.resolve(), self.base)).as_posix()
@@ -783,7 +788,6 @@ class _Source:
 
         It defines the models the problem places, those that could fill their
         model params, and every model these extend."""
-        self.needs = root.needs
         nodes, reached = {}, []
         self.nodes(root, nodes, reached)
         problem = {"file": self.file(root.module), "lines": [pdef.line, pdef.end]}
@@ -815,17 +819,21 @@ class _Source:
 
     def nodes(self, scope, out, reached):
         """What scope and each scope below it adds to its model_tree node; each
-        one's definition joins reached."""
+        one's definition joins reached, and what a scope chosen by a param was
+        given or read for joins that param's needs."""
         node = {}
         if scope.definition.model.name:
             node["definition"] = self.key(scope.definition)
             if scope.definition not in reached:
                 reached.append(scope.definition)
-        if scope.params:
-            node["params"] = {
-                name: self.key(v) if isinstance(v, _Def) else v
-                for name, v in scope.params.items()
-            }
+        if scope.chosen_by:
+            needs = self.needs.setdefault(id(scope.chosen_by), set())
+            needs.update(scope.args, scope.read)
+        chosen = {
+            k: self.key(v) for k, v in scope.params.items() if isinstance(v, _Def)
+        }
+        if chosen:  # a number shows in what it shapes; its value is at its line
+            node["params"] = chosen
         bindings = {k: v for k, v in scope.bindings.items() if v is not None}
         if bindings:
             node["bindings"] = bindings
@@ -892,25 +900,27 @@ class _Source:
             return []
         if needed is None:
             return []
-        wanted = self.declared[default]
+        wanted = self.names(default)
+        others = (d for d in self.defs if d is not default)
+        return [default, *(d for d in others if self.fit(d, needed, wanted))]
 
-        def fit(d):
-            have = self.declared[d]
-            return all(
-                name in have
-                and (name not in wanted or not _mismatch(wanted[name], have[name]))
-                for name in needed
-            )
+    def fit(self, d, needed, wanted):
+        """Whether d declares each needed name as wanted declares it. A model that
+        can't be read, as one extending nothing or in unknown units, can't."""
+        try:
+            have = self.names(d)
+            if not needed <= have.keys():
+                return False
+            return not any(_mismatch(wanted[n], have[n]) for n in needed if n in wanted)
+        except (GPMError, UndefinedUnitError):
+            return False
 
-        return [default, *(d for d in self.defs if d is not default and fit(d))]
-
-    @cached_property
-    def declared(self):
-        "Each definition's names, its parent's merged in, by definition."
-        return {
-            d: {s.name: s for s in d.body()[0] if not isinstance(s, Set)}
-            for d in self.defs
-        }
+    def names(self, d):
+        "A definition's names, its parent's merged in."
+        if d not in self.declared:
+            body, _ = d.body()
+            self.declared[d] = {s.name: s for s in body if not isinstance(s, Set)}
+        return self.declared[d]
 
 
 _WRITTEN_KINDS = {
@@ -944,24 +954,6 @@ def _paths(node):
     else:
         for child in ast.iter_child_nodes(node):
             yield from _paths(child)
-
-
-def _reads(s, placed):
-    "Each name statement s reads from one of the submodels named in placed."
-    if isinstance(s, Group):
-        for m in s.members:
-            yield from _reads(m, placed)
-        return
-    for value in vars(s).values():
-        if not isinstance(value, ast.AST):
-            continue
-        for node in ast.walk(value):
-            first, head = None, node  # tank.wall.rho and points[0].x read wall, x
-            while isinstance(head, ast.Attribute | ast.Subscript):
-                first = head.attr if isinstance(head, ast.Attribute) else first
-                head = head.value
-            if first and isinstance(head, ast.Name) and head.id in placed:
-                yield first
 
 
 class _Eval(ast.NodeVisitor):
