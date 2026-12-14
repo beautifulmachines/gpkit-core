@@ -8,6 +8,7 @@ leaves first, named by its path; the scopes are discarded.
 
 import ast
 import operator
+import os
 from dataclasses import replace
 from functools import cached_property
 from pathlib import Path
@@ -59,12 +60,13 @@ def load(path, problem=None) -> Model:
 
     problem names the problem's root model, when the file has more than one.
     """
-    module = _Module(Path(path), {}, {})
+    loaded = {}  # every file read, by resolved path, this one first
+    module = _Module(Path(path), loaded, {})
     found = [p for p in module.file.problems if problem is None or problem in p.names]
     if len(found) != 1:
         which = "problem" if problem is None else f"problem {problem}"
         raise GPMError(f"expected one {which}, found {len(found)}", str(path))
-    return _problem(module, found[0])
+    return _problem(module, found[0], list(loaded.values()))
 
 
 class _Def:
@@ -179,17 +181,26 @@ def _places(s):
     )
 
 
-def _check_replacement(definition, old, new):
-    "An override keeps the kind it replaces, and a variable's units and shape."
+def _mismatch(old, new):
+    """Why new can't stand where old is, or None: it keeps old's kind, and a
+    variable's units and shape. The rule for an override, and for a model filling
+    a model param in place of its default."""
     if _kind(old) != _kind(new):
-        raise definition.error(f"override {new.name} must stay a {_kind(old)}", new)
+        return f"must stay a {_kind(old)}"
     if _kind(new) not in ("variable", "use"):
-        return
+        return None
     if _dims(_units(old)) != _dims(_units(new)):
-        raise definition.error(f"override {new.name} must keep [{_units(old)}]", new)
+        return f"must keep [{_units(old)}]"
     declared = isinstance(old, Var | Use) and isinstance(new, Var | Use)
     if declared and _text(old.shape) != _text(new.shape):  # data's is its value's
-        raise definition.error(f"override {new.name} must keep its shape", new)
+        return "must keep its shape"
+    return None
+
+
+def _check_replacement(definition, old, new):
+    "An override keeps the kind it replaces, and a variable's units and shape."
+    if why := _mismatch(old, new):
+        raise definition.error(f"override {new.name} {why}", new)
 
 
 def _units(s):
@@ -325,15 +336,22 @@ def _literal(node):
 class _Scope:
     "A placed submodel while it is built: its path and lazily resolved names."
 
-    def __init__(self, definition, path, args, shared):
-        """shared is (values, chosen), one of each for the whole problem: values set
-        from above, by key, and each Set line by the full path it targets."""
+    def __init__(self, definition, path, args, shared, at=None):
+        """shared is (values, chosen, settings, needs), one of each for the whole
+        problem: values set from above, by key; each Set line by the full path it
+        targets; where each value or param choice that won was set, by path; and
+        the names each model param's placements pass or read, by its Param line.
+
+        at holds where each argument was written, as (file's module, line)."""
         self.definition, self.path, self.args = definition, path, args
         self.module, self.shared = definition.module, shared
-        self.values, self.chosen = shared
+        self.values, self.chosen, self.settings, self.needs = shared
+        self.at = at or {}
         self.statements, self.children, self.resolved = {}, {}, {}
         self.own = {}  # each key this scope owns, and the line declaring it
         self.resolving, self.computed_inputs, self.sets = [], [], []
+        self.params, self.bindings = {}, {}  # each param's value; each use's path
+        self.array = None  # (name, count), for one element of an array
         lines, files = definition.body()
         self.files = dict(files)  # each line's file, by id
         for s in lines:
@@ -390,10 +408,13 @@ class _Scope:
         A default that is the param's own name means the model of that name in
         its file, as in param Wing = Wing.
         """
+        path = ".".join((*self.path, s.name))
         if (setter := self.chosen.get((*self.path, s.name))) is not None:
             scope, line = setter
+            self.settings[path] = scope.where(line)
             return scope.eval(line.expr, line)
         if s.name in self.args:
+            self.settings[path] = self.at[s.name]
             return self.args[s.name]
         if isinstance(s.default, ast.Name) and s.default.id == s.name:
             try:
@@ -407,7 +428,8 @@ class _Scope:
         if isinstance(s, Constraint | Group):
             raise self.error(f"{s.name} is a constraint, not a value", s)
         if isinstance(s, Param):
-            return self.param(s)
+            self.params[s.name] = self.param(s)
+            return self.params[s.name]
         if isinstance(s, Var) or (isinstance(s, Use) and not self.path):
             if s.units is None:
                 raise self.error("a given submodel can't be a problem's root", s)
@@ -497,7 +519,7 @@ class _Scope:
             v = ArrayVariable(shape, s.name, units, s.description, **kw)
             self.own.update((e.key, s) for e in np.ravel(v))
         if s.name in self.args:
-            self.set(v, self.args[s.name], s)
+            self.set(v, self.args[s.name], s, self.at[s.name])
         return v
 
     def apply(self, s):
@@ -516,10 +538,15 @@ class _Scope:
                     raise self.error(f"{name} is set from above, where it's placed", s)
                 path = ".".join((*owner.path[len(self.path) :], name))
                 raise self.error(f"set param {name} by its path: {path}", s)
-        self.set(self.eval(s.target, s), self.eval(s.expr, s), s)
+        self.set(self.eval(s.target, s), self.eval(s.expr, s), s, self.where(s))
 
-    def set(self, target, value, s):
-        "A value set from above on one of the problem's variables, at statement s."
+    def where(self, s):
+        "(module, line): the file statement s was written in, and its line."
+        return self.files.get(id(s), self.module), s.line
+
+    def set(self, target, value, s, at):
+        """A value set from above on one of the problem's variables, at statement s,
+        written at `at`. The outermost is set last, so where it was set is kept."""
         if not hasattr(target, "key"):
             raise self.error("a value is set only on a variable", s)
         if callable(target.key.value):  # a Formula, or one element of its vector
@@ -532,6 +559,7 @@ class _Scope:
                 f"{key.name} takes values whole or by element, not both", s
             )
         self.values[key] = getattr(value, "value", value)
+        self.settings[key.ref] = at
 
     def place(self, s, definition):
         """A submodel this scope places, or an array of them, its arguments read here.
@@ -542,8 +570,13 @@ class _Scope:
         if s.expr.args:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
+        if param := self.param_named(s.expr.func, s):
+            lines, _ = self.definition.body()
+            needs = self.needs.setdefault(id(param), set())
+            needs.update(args)
+            needs.update(name for line in lines for name in _reads(line, {s.name}))
         if s.count is None:
-            return self.child(s.name, definition, args, s)
+            return self.child(s.name, definition, args, s, ())
         n = self.eval(s.count, s)
         if not isinstance(n, int) or isinstance(n, bool) or n < 0:
             raise self.error(f"{s.name} needs a whole number of elements", s)
@@ -557,24 +590,56 @@ class _Scope:
                         s,
                     )
                 each.add(name)
-        return _Array(
-            [
-                self.child(
-                    f"{s.name}[{i}]",
-                    definition,
-                    {k: v[i] if k in each else v for k, v in args.items()},
-                    s,
-                )
-                for i in range(n)
-            ]
-        )
+        elements = []
+        for i in range(n):
+            element_args = {k: v[i] if k in each else v for k, v in args.items()}
+            element = self.child(f"{s.name}[{i}]", definition, element_args, s, each)
+            element.array = (s.name, n)
+            elements.append(element)
+        return _Array(elements)
 
-    def child(self, name, definition, args, s):
-        "One submodel placed here, under name, by statement s."
-        child = _Scope(definition, (*self.path, name), args, self.shared)
+    def param_named(self, func, s):
+        "The Param line a placement's model is chosen by, as in Tank(...) or wing.Aero(...)."
+        owner, name = self, getattr(func, "id", None)
+        if isinstance(func, ast.Attribute):
+            owner, name = self.eval(func.value, s), func.attr
+        param = getattr(owner, "statements", {}).get(name)
+        return param if isinstance(param, Param) else None
+
+    def child(self, name, definition, args, s, each):
+        """One submodel placed here, under name, by statement s; each names the
+        arguments given element by element, so their written paths aren't theirs."""
+        at = dict.fromkeys(args, self.where(s))
+        child = _Scope(definition, (*self.path, name), args, self.shared, at)
         child.check_args(args, self, s)
+        for kw in s.expr.keywords:
+            if isinstance(child.statements[kw.arg], Use):
+                written = None if kw.arg in each else kw.value
+                child.bindings[kw.arg] = self.bound(args[kw.arg], written)
         self.children[name] = child
         return child
+
+    def bound(self, value, written):
+        """The path a use placed here is bound to: a submodel's or variable's own,
+        else the path written, read here; None for an expression that isn't one."""
+        if isinstance(value, _Scope):
+            return ".".join(value.path)
+        if (key := getattr(value, "key", None)) is not None:
+            return key.ref
+        return self.path_of(written)
+
+    def path_of(self, node):
+        "The full path a written name or path reads here, through uses; or None."
+        if isinstance(node, ast.Attribute):
+            base = self.path_of(node.value)
+            return None if base is None else f"{base}.{node.attr}"
+        if not isinstance(node, ast.Name):
+            return None
+        if node.id in self.bindings:
+            return self.bindings[node.id]
+        if node.id in self.statements:
+            return ".".join((*self.path, node.id))
+        return None
 
     def eval(self, node, s):
         "node's value, read in this scope, for statement s."
@@ -622,7 +687,7 @@ class _Scope:
         return kind._node(self.path, groups, children, self.own, cost=cost)
 
 
-def _problem(module, pdef):
+def _problem(module, pdef, modules):
     """The root model, the problem's objective, and every value set from above.
 
     A problem with no root model is the root itself, as atop a component and
@@ -630,7 +695,8 @@ def _problem(module, pdef):
     """
     if pdef.model is None:
         body = tuple(s for s in pdef.body if not isinstance(s, Objective | Set))
-        root_def, args = _Def(ModelDef("", None, body, line=pdef.line), module), {}
+        root_model = ModelDef("", None, body, pdef.end, line=pdef.line)
+        root_def, args = _Def(root_model, module), {}
     else:
         try:
             root_def = module.definition(pdef.model)
@@ -644,7 +710,8 @@ def _problem(module, pdef):
             }
         except (DimensionalityError, TypeError, ValueError) as e:
             raise GPMError(str(e), str(module.path), pdef.line) from None
-    root = _Scope(root_def, (), args, ({}, {}))
+    at = {s.name: (module, s.line) for s in pdef.body if isinstance(s, Assign)}
+    root = _Scope(root_def, (), args, ({}, {}, {}, {}), at)
     root.files.update((id(s), module) for s in (pdef, *pdef.body))  # its own file
     root.check_args(args, root, pdef)
     for s in pdef.body:
@@ -669,7 +736,232 @@ def _problem(module, pdef):
     model = root.node(cost=cost if objective.sense == "minimize" else 1 / cost)
     root.check_reached(model.problem_varkeys())
     model.substitutions.update(root.values)
+    model.gpm = _Source(module, modules).document(pdef, root)
     return model
+
+
+# ── What the source writes, for the IR ──────────────────────────────────────
+
+
+class _Source:
+    """The IR's gpm section: what the files write and where, and what each
+    model_tree node adds, by instance_id.
+
+    It points into the source by file and line rather than copying its text:
+    files are named relative to the problem's, and names and paths are the
+    identity, so lines only say where each is written. The section holds:
+
+    - files: every file read, the problem's first
+    - problem: its file and [first, last] lines; for one with no root model,
+      also what a definition's entry holds
+    - definitions, by "file:Model": its lines, extends, description; names,
+      each name it writes itself as [kind, line], a group's constraints as
+      their refs name them; inputs of each computed value; and params, the
+      models that fit each model param
+    - consts, by name: [file, line]
+    - settings, by the path each value or param choice sets: [file, line] of
+      the one that won
+
+    A node adds definition, params (each param's model or number), bindings
+    (each use's variable ref, submodel path, or the written path of an
+    expression) and array ([name, count], on each element).
+    """
+
+    def __init__(self, module, modules):
+        self.base, self.modules = module.path.resolve().parent, modules
+        self.defs = [m.names[d.name] for m in modules for d in m.file.models]
+        self.needs, self.fitting = {}, {}  # by id of a Param line
+
+    def file(self, module):
+        return Path(os.path.relpath(module.path.resolve(), self.base)).as_posix()
+
+    def key(self, definition):
+        return f"{self.file(definition.module)}:{definition.model.name}"
+
+    def document(self, pdef, root):
+        """(section, nodes): the gpm section, and each tree node's additions.
+
+        It defines the models the problem places, those that could fill their
+        model params, and every model these extend."""
+        self.needs = root.needs
+        nodes, reached = {}, []
+        self.nodes(root, nodes, reached)
+        problem = {"file": self.file(root.module), "lines": [pdef.line, pdef.end]}
+        if pdef.model is None:  # the problem is the root's definition
+            problem.update(self.written(root.definition))
+            reached.append(root.definition)
+        for d in reached:  # grows as it goes
+            more = [d.parent()] if d.model.extends else []
+            for s in d.model.body:
+                more += self.fits(d, s) if isinstance(s, Param) else []
+            reached.extend(m for m in more if m not in reached)
+        section = {
+            "files": [self.file(m) for m in self.modules],
+            "problem": problem,
+            "definitions": {
+                self.key(d): self.definition(d) for d in self.defs if d in reached
+            },
+        }
+        consts = {
+            c.name: [self.file(m), c.line] for m in self.modules for c in m.file.consts
+        }
+        settings = {
+            path: [self.file(m), line] for path, (m, line) in root.settings.items()
+        }
+        for name, value in (("consts", consts), ("settings", settings)):
+            if value:
+                section[name] = value
+        return section, nodes
+
+    def nodes(self, scope, out, reached):
+        """What scope and each scope below it adds to its model_tree node; each
+        one's definition joins reached."""
+        node = {}
+        if scope.definition.model.name:
+            node["definition"] = self.key(scope.definition)
+            if scope.definition not in reached:
+                reached.append(scope.definition)
+        if scope.params:
+            node["params"] = {
+                name: self.key(v) if isinstance(v, _Def) else v
+                for name, v in scope.params.items()
+            }
+        bindings = {k: v for k, v in scope.bindings.items() if v is not None}
+        if bindings:
+            node["bindings"] = bindings
+        if scope.array:
+            node["array"] = list(scope.array)
+        out[".".join(scope.path)] = node
+        for child in scope.children.values():
+            self.nodes(child, out, reached)
+
+    def definition(self, d):
+        "One model as written: its lines, parent, description and names."
+        entry = {"lines": [d.model.line, d.model.end]}
+        if d.model.extends:
+            entry["extends"] = self.key(d.parent())
+        if d.model.description:
+            entry["description"] = d.model.description
+        entry.update(self.written(d))
+        return entry
+
+    def written(self, d):
+        """Each name a definition writes itself, as [kind, line]; a computed value's
+        inputs; and the models that can fill each model param, its default first.
+
+        A constraint in a group is named as its ref names it: group[0], group.label.
+        Inherited names are its parent's to say."""
+        names, inputs, params = {}, {}, {}
+        for s in d.model.body:
+            if isinstance(s, Set):
+                continue
+            names[s.name] = [_written_kind(s), s.line]
+            if isinstance(s, Group):
+                for m in s.members:
+                    member = (
+                        f"{s.name}[{m.name}]"
+                        if isinstance(m.name, int)
+                        else (f"{s.name}.{m.name}")
+                    )
+                    names[member] = ["constraint", m.line]
+            if isinstance(s, Assign) and s.computed:
+                inputs[s.name] = list(dict.fromkeys(_paths(s.expr)))
+            if isinstance(s, Param) and (fits := self.fits(d, s)):
+                params[s.name] = [self.key(f) for f in fits]
+        out = {"names": names}
+        for name, value in (("inputs", inputs), ("params", params)):
+            if value:
+                out[name] = value
+        return out
+
+    def fits(self, owner, param):
+        """The models that can fill a model param, its default first: each declares
+        every name the param's placements pass it or read from it, as an override
+        of the default's declaration would have to. Empty for a param that isn't a
+        model, or that this problem never places. Read from the source alone: a
+        model that fits may still not build or solve."""
+        if id(param) not in self.fitting:
+            self.fitting[id(param)] = self.find_fits(owner, param)
+        return self.fitting[id(param)]
+
+    def find_fits(self, owner, param):
+        needed = self.needs.get(id(param))
+        try:
+            default = owner.module.definition(_text(param.default))
+        except (ValueError, TypeError):  # a number
+            return []
+        if needed is None:
+            return []
+        wanted = self.declared[default]
+
+        def fit(d):
+            have = self.declared[d]
+            return all(
+                name in have
+                and (name not in wanted or not _mismatch(wanted[name], have[name]))
+                for name in needed
+            )
+
+        return [default, *(d for d in self.defs if d is not default and fit(d))]
+
+    @cached_property
+    def declared(self):
+        "Each definition's names, its parent's merged in, by definition."
+        return {
+            d: {s.name: s for s in d.body()[0] if not isinstance(s, Set)}
+            for d in self.defs
+        }
+
+
+_WRITTEN_KINDS = {
+    Var: "free", Use: "use", Param: "param", Constraint: "constraint", Group: "group"
+}  # fmt: skip
+
+
+def _written_kind(s):
+    "What s declares, as the IR names it: data has a value as written, free doesn't."
+    if not isinstance(s, Assign):
+        return _WRITTEN_KINDS[type(s)]
+    if s.computed:
+        return "computed"
+    if isinstance(s.expr, ast.Constant | Quantity):
+        return "data"
+    return "submodel" if _places(s) else "expression"
+
+
+def _paths(node):
+    "Each name or path an expression reads, as written: R_air, tank.m."
+    if isinstance(node, ast.Name):
+        if node.id not in _BUILTINS:
+            yield node.id
+    elif isinstance(node, ast.Attribute):
+        yield ".".join(_names(node))
+    elif isinstance(node, ast.Subscript):
+        yield from _paths(node.value)
+    elif isinstance(node, ast.Call):  # its function is no input
+        for arg in node.args:
+            yield from _paths(arg)
+    else:
+        for child in ast.iter_child_nodes(node):
+            yield from _paths(child)
+
+
+def _reads(s, placed):
+    "Each name statement s reads from one of the submodels named in placed."
+    if isinstance(s, Group):
+        for m in s.members:
+            yield from _reads(m, placed)
+        return
+    for value in vars(s).values():
+        if not isinstance(value, ast.AST):
+            continue
+        for node in ast.walk(value):
+            first, head = None, node  # tank.wall.rho and points[0].x read wall, x
+            while isinstance(head, ast.Attribute | ast.Subscript):
+                first = head.attr if isinstance(head, ast.Attribute) else first
+                head = head.value
+            if first and isinstance(head, ast.Name) and head.id in placed:
+                yield first
 
 
 class _Eval(ast.NodeVisitor):

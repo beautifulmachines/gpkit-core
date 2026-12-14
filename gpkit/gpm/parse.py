@@ -141,19 +141,21 @@ class Import(Statement):
 
 @dataclass(frozen=True)
 class ModelDef(Statement):
-    "model Name, optionally extending another, and its body."
+    "model Name, optionally extending another, and its body, which ends at line end."
 
     name: str
     extends: str | None
     body: tuple
+    end: int
 
 
 @dataclass(frozen=True)
 class ProblemDef(Statement):
-    "problem, optionally naming a root model, and its body."
+    "problem, optionally naming a root model, and its body, which ends at line end."
 
     model: str | None
     body: tuple
+    end: int
 
     @property
     def names(self):
@@ -191,6 +193,11 @@ class _Line:
     @property
     def line(self):
         return self.tokens[0].start[0]
+
+    @property
+    def end(self):
+        "The last line it or its block runs to."
+        return self.block[-1].end if self.block else self.tokens[-1].end[0]
 
 
 def _depth0(tokens):
@@ -324,13 +331,18 @@ class _Parser:
             raise self.error("write model Name, or model Name extends Parent", ln.line)
         body = tuple(self.statement(line) for line in ln.block)
         return ModelDef(
-            self.name(toks[0]), extends, body, line=ln.line, description=description
+            self.name(toks[0]),
+            extends,
+            body,
+            ln.end,
+            line=ln.line,
+            description=description,
         )
 
     def problem_block(self, ln):
         model = self.path(ln.tokens[1:], ln.line) if ln.tokens[1:] else None
         body = tuple(self.statement(line, problem=True) for line in ln.block)
-        return ProblemDef(model, body, line=ln.line)
+        return ProblemDef(model, body, ln.end, line=ln.line)
 
     # ── Statements ───────────────────────────────────────────────────────
 

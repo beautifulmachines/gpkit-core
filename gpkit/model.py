@@ -68,6 +68,8 @@ class Model(CostedConstraintSet):
     solution = None
     computed = None  # dict of {VarKey: fn(solution) -> value} for post-solve
     margin_objective = None
+    # A root built from GPM: (its IR's gpm section, each tree node's additions)
+    gpm = None
     _is_model_subclass = False  # True for any subclass; False for bare Model
 
     def __init_subclass__(cls, **kwargs):
@@ -392,7 +394,10 @@ class Model(CostedConstraintSet):
             ir["substitutions"] = subs_ir
 
         # Phase 5: structural metadata for nested/composable models
-        ir["model_tree"] = build_model_tree(self)
+        additions = {}
+        if self.gpm is not None:
+            ir["gpm"], additions = self.gpm
+        ir["model_tree"] = build_model_tree(self, additions)
 
         if self.margin_objective is not None:
             mo = self.margin_objective
