@@ -14,6 +14,9 @@ import itertools
 import keyword
 import tokenize
 from dataclasses import dataclass
+from tokenize import TokenError
+
+from ..units import qty
 
 KEYWORDS = frozenset(
     ["import", "const", "model", "problem", "extends", "uses", "param", "override"]
@@ -434,6 +437,18 @@ class _Parser:
             raise self.error("override changes a declaration, not a value", line)
         return Set(self.target(lhs, line), expr, **common)
 
+    def units(self, toks, line):
+        """A units bracket's text as written, once it reads as units: a file is
+        well-formed whether or not its model is used."""
+        text = _units(toks)
+        if text not in ("", "-"):
+            try:
+                qty(text)
+            # what pint raises for text it can't read: m^^3, m**, 3 m, flurbs, m^x
+            except (ValueError, AssertionError, AttributeError, TypeError, TokenError):
+                raise self.error(f"[{text}] isn't units", line) from None
+        return text
+
     def declared(self, toks, line, var=False):
         "(name, units, shape) from name, name [units] or name(shape) [units]."
         i, shape, units = 1, None, None
@@ -442,7 +457,7 @@ class _Parser:
             shape, i = self.expr(toks[i + 1 : end], line), end + 1
         if i < len(toks) and toks[i].string == "[":
             end = _closing(toks, i)
-            units, i = _units(toks[i + 1 : end]), end + 1
+            units, i = self.units(toks[i + 1 : end], line), end + 1
         if not toks or i != len(toks):
             raise self.error(
                 "can't read this line: a declaration is name [units], an assignment"
@@ -513,7 +528,7 @@ class _Parser:
             if tok.string == "[" and spaced and self.operand(prev):
                 end = _closing(toks, i)
                 key = f"{_UNITS}{len(units)}"
-                units[key] = _units(toks[i + 1 : end])
+                units[key] = self.units(toks[i + 1 : end], line)
                 pieces.append(f"[{key}]")
                 i = end + 1
                 continue

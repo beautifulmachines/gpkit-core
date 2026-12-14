@@ -31,7 +31,7 @@ from ..constraints.loose import Loose
 from ..constraints.tight import Tight
 from ..model import Model
 from ..nomials import ArrayVariable, NomialArray, Variable, guess
-from ..units import DimensionalityError, UndefinedUnitError, units, ureg
+from ..units import DimensionalityError, units, ureg
 from .parse import (
     Assign,
     Constraint,
@@ -63,6 +63,9 @@ def load(path, problem=None) -> Model:
     """
     loaded = {}  # every file read, by resolved path, this one first
     module = _Module(Path(path), loaded, {})
+    for m in loaded.values():  # every model read is well-formed, used or not
+        for model in m.file.models:
+            m.names[model.name].body()
     found = [p for p in module.file.problems if problem is None or problem in p.names]
     if len(found) != 1:
         which = "problem" if problem is None else f"problem {problem}"
@@ -905,15 +908,11 @@ class _Source:
         return [default, *(d for d in others if self.fit(d, needed, wanted))]
 
     def fit(self, d, needed, wanted):
-        """Whether d declares each needed name as wanted declares it. A model that
-        can't be read, as one extending nothing or in unknown units, can't."""
-        try:
-            have = self.names(d)
-            if not needed <= have.keys():
-                return False
-            return not any(_mismatch(wanted[n], have[n]) for n in needed if n in wanted)
-        except (GPMError, UndefinedUnitError):
+        "Whether d declares each needed name as wanted declares it."
+        have = self.names(d)
+        if not needed <= have.keys():
             return False
+        return not any(_mismatch(wanted[n], have[n]) for n in needed if n in wanted)
 
     def names(self, d):
         "A definition's names, its parent's merged in."

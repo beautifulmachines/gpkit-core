@@ -200,17 +200,6 @@ class TestParams:
         store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
         assert store["params"] == {"Tank": ["main.gpm:Cylindrical"]}
 
-    def test_an_unreadable_model_doesnt_fit(self, tmp_path):
-        "A broken model nobody places can't fill a param, and doesn't stop a load."
-        broken = "        model Bent extends Nowhere\n          m [kg]\n" + (
-            "        model Odd\n          uses V [flurbs^3]\n          m [kg]\n"
-        )
-        text = self.TANKS.replace("        model Store", broken + "        model Store")
-        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
-        assert store["params"] == {
-            "Tank": ["main.gpm:Spherical", "main.gpm:Cylindrical"]
-        }
-
     def test_only_models_are_chosen(self, tmp_path):
         "A param that is a number, a quantity or a list shows in what it shapes."
         text = self.TANKS.replace(
