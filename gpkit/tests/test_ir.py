@@ -17,6 +17,7 @@ from gpkit import (
     VarKey,
     Vectorize,
     VectorVariable,
+    exp_guess,
     guess,
 )
 from gpkit.ast_nodes import (
@@ -1166,6 +1167,22 @@ def _solved():
     return m, m.solve(verbosity=0)
 
 
+def _shielded():
+    "A function on the greater side: 1e4/r^2 <= exp(mu*t), with r and t traded"
+    r, t = Variable("r", "m"), Variable("t", "m")
+    mu = Variable("mu", "1/m", value=10)
+    m = Model(r + 5 * t, [1e4 * units("m^2") / r**2 <= exp_guess(mu * t, 5)])
+    return m, m.localsolve(verbosity=0, reltol=1e-10)
+
+
+def _guessed():
+    "A signomial: 2 <= x + y, with y capped and x the cost"
+    x, y = Variable("x"), Variable("y")
+    y_max = Variable("y_max", value=1)
+    m = Model(x, [guess({x: 0.5, y: 0.5}) >= 2, y <= y_max])
+    return m, m.localsolve(verbosity=0, reltol=1e-10)
+
+
 class TestSolutionIR:
     """A solution serializes to refs and numbers, and joins the model IR.
 
@@ -1249,27 +1266,36 @@ class TestSolutionIR:
         }
         assert set(ir["sensitivities"]["variables"]) <= set(model_ir["variables"])
 
-    def test_terms_join_the_model_irs_written_terms(self):
-        """A term's dual lines up with the constraint's terms as serialized.
+    @pytest.mark.parametrize("make", [_solved, _shielded, _guessed])
+    def test_terms_rebuild_the_variable_sensitivities(self, make):
+        """Each constraint's term duals index its sides' monomials as
+        serialized, left then right; a function's is its argument. Summing
+        dual times exponents over them, and the cost's, gives each variable's."""
+        m, sol = make()
+        model_ir, sens = m.to_ir(), sol.to_ir()["sensitivities"]
+        column = dict.fromkeys(sens["variables"], 0.0)
+        written = [(sens["cost_terms"], model_ir["cost"]["terms"])]
+        for ref, duals in sens["terms"].items():
+            c = model_ir["constraints"][ref]
+            sides = [c[s].get("argument", c[s])["terms"] for s in ("left", "right")]
+            written.append((duals, sides[0] + sides[1]))
+        for duals, terms in written:
+            assert len(duals) == len(terms)
+            for dual, term in zip(duals, terms):
+                for vref, x in term.get("exps", {}).items():
+                    column[vref] += dual * x
+        assert column == pytest.approx(sens["variables"], abs=1e-9)
 
-        nu indexes the less-than side's terms, so the counts match whichever side
-        is the posynomial -- the other reaches the solver as one monomial (#324).
-        """
-        m, sol = _solved()
-        terms = sol.to_ir()["sensitivities"]["terms"]
-        constraints = m.to_ir()["constraints"]
-        assert terms  # the model has posynomial constraints
-        for ref, nu in terms.items():
-            c = constraints[ref]
-            sides = (len(c["left"]["terms"]), len(c["right"]["terms"]))
-            assert len(nu) in sides
-
-    def test_a_terms_sum_is_its_constraints_sensitivity(self):
-        "lambda is the sum, so the two cannot drift apart."
-        _, sol = _solved()
-        ir = sol.to_ir()["sensitivities"]
-        for ref, nu in ir["terms"].items():
-            assert sum(nu) == pytest.approx(ir["constraints"][ref], abs=1e-9)
+    @pytest.mark.parametrize("make", [_solved, _shielded, _guessed])
+    def test_a_less_sides_terms_sum_to_its_sensitivity(self, make):
+        "Its elasticities sum to 1, so lambda and its terms cannot drift apart."
+        m, sol = make()
+        model_ir, sens = m.to_ir(), sol.to_ir()["sensitivities"]
+        for ref, duals in sens["terms"].items():
+            c = model_ir["constraints"][ref]
+            n_left = len(c["left"].get("argument", c["left"])["terms"])
+            less = duals[n_left:] if c["oper"] == ">=" else duals[:n_left]
+            assert sum(less) == pytest.approx(sens["constraints"][ref], abs=1e-9)
 
     def test_cost_terms_are_a_distribution(self):
         _, sol = _solved()

@@ -439,7 +439,8 @@ class TestGPSensitivities:
         assert sol.sens.variables[a.key] == pytest.approx(0.6)  # 1.5/2.5
 
     def test_terms_by_key_gives_a_constraints_term_shares(self, solver):
-        """Per-monomial duals, keyed as the aggregate ones are (#324).
+        """Per-monomial duals, keyed as the aggregate ones are (#324): lambda
+        times each written monomial's elasticity, minus on the greater side.
 
         The weight buildup below has shares 0.3/0.2/0.5 -- the fractions of W
         each term accounts for -- which the aggregate lambda alone cannot give.
@@ -454,10 +455,9 @@ class TestGPSensitivities:
         buildup = next(
             k for k, c in keyed_constraints(m) if "W_s + W_f + W_p" in str(c)
         )
-        nu = sol.sens.terms_by_key[buildup]
-        assert len(nu) == 3
+        greater, *nu = sol.sens.terms_by_key[buildup]  # W, then W_s + W_f + W_p
         la = sol.sens.constraints_by_key[buildup]
-        assert sum(nu) == pytest.approx(la)  # lambda is the sum
+        assert greater == pytest.approx(-la)
         assert [n / la for n in nu] == pytest.approx([0.3, 0.2, 0.5], abs=1e-6)
 
     def test_cost_terms_share_out_the_objective(self, solver):
@@ -469,25 +469,30 @@ class TestGPSensitivities:
         assert sum(sol.sens.cost_terms) == pytest.approx(1.0)
         assert sorted(sol.sens.cost_terms) == pytest.approx([0.25, 0.75])
 
-    def test_a_monomial_equality_has_one_signed_term(self, solver):
+    def test_a_monomial_equality_has_two_opposite_terms(self, solver):
         x, y = Variable("x", "-"), Variable("y", "-")
         c = Variable("c", "-", value=2.0)
         m = Model(x, [x == y, y >= c])
         sol = m.solve(solver=solver, verbosity=0)
         eq = next(k for k, con in keyed_constraints(m) if "=" in str(con))
-        nu = sol.sens.terms_by_key[eq]
-        assert len(nu) == 1
-        assert nu[0] == pytest.approx(sol.sens.constraints_by_key[eq])
+        la = sol.sens.constraints_by_key[eq]
+        assert sol.sens.terms_by_key[eq] == pytest.approx((la, -la))
 
-    def test_a_signomial_made_gp_by_substitution_reports_no_terms(self, solver):
-        """`x + y >= z` with y and z fixed is `x >= 3`, a valid GP constraint.
+    def test_lambda_is_the_constraints_as_written(self, solver):
+        """`W >= W_p + f*W` solves as `(W_p/W)/(1 - f) <= 1`, whose own lambda
+        is 1. Relaxing it as written, W*r >= ..., gives 1/(1 - f)."""
+        W, W_p = Variable("W"), Variable("W_p", value=10)
+        f, r = Variable("f", value=0.5), Variable("r", value=1)
+        m = Model(W, [W * r >= W_p + f * W])
+        sol = m.solve(solver=solver, verbosity=0)
+        ((key, la),) = sol.sens.constraints_by_key.items()
+        assert la == pytest.approx(2.0)
+        assert la == pytest.approx(-sol.sens.variables[r.key])
+        assert sum(sol.sens.terms_by_key[key][1:]) == pytest.approx(la)
 
-        SignomialInequality.sens_from_dual owns this path -- it sets
-        `p_ineq.parent = self` so its own chain rule runs over
-        `(coeff signomial)/(negy signomial)` monomials. Those index the
-        substituted form, not the signomial as written, so it reports no per-term
-        duals; the variable sensitivities are still exact.
-        """
+    def test_a_signomial_made_gp_by_substitution_has_its_written_terms(self, solver):
+        """`x + y >= z` with y and z fixed solves as `(z - y)/x <= 1`; splitting
+        it moved y across, so lambda as written is z/(z - y)."""
         x, y, z = Variable("x"), Variable("y", value=1), Variable("z", value=4)
         with SignomialsEnabled():
             m = Model(x, [x + y >= z])
@@ -495,8 +500,10 @@ class TestGPSensitivities:
         assert float(sol.cost) == pytest.approx(3.0)
         assert sol.sens.variables[z.key] == pytest.approx(4 / 3)
         assert sol.sens.variables[y.key] == pytest.approx(-1 / 3)
-        assert not sol.sens.terms_by_key  # written terms have no duals
-        assert sol.sens.constraints_by_key  # but the aggregate still does
+        ((key, la),) = sol.sens.constraints_by_key.items()
+        assert la == pytest.approx(4 / 3)
+        # x + y, the greater side, at shares 3/4 and 1/4; then z
+        assert sol.sens.terms_by_key[key] == pytest.approx((-1, -1 / 3, 4 / 3))
 
     def test_fixed_and_free_keys_share_one_sensitivity_map(self, solver):
         "sens.variables covers both, so a filtered copy would be a second encoding."

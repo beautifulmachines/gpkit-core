@@ -51,14 +51,23 @@ class FunctionGuess:
     __eq__ = __le__
     __hash__ = None
 
-    def tangent(self, point):
-        "f0·(m/m0)^a, exact at m0: m's value if point sets it, else the guess"
+    def _at(self, point):
+        "m0, m's value if point sets it, else the guess; f(m0); dlog f/dlog m there"
         ((exp, c),) = self.arg.hmap.sub(point, self.arg.vks).items()
         m0 = self.guess if exp else c
         with np.errstate(over="ignore", invalid="ignore"):
             z = FUNCTIONS[GUESSED[self.op]](complex(m0, m0 * STEP))
-            slope = z.imag / (STEP * z.real)
-            tangent = z.real * (self.arg / m0) ** slope
+            return m0, z.real, z.imag / (STEP * z.real)
+
+    def elasticities(self, point):
+        "dlog f(m)/dlog m at m0, on m's exponents"
+        return [(self.arg.exp, self._at(point)[2])]
+
+    def tangent(self, point):
+        "f0·(m/m0)^a, exact in value and slope at m0"
+        m0, f0, slope = self._at(point)
+        with np.errstate(over="ignore", invalid="ignore"):
+            tangent = f0 * (self.arg / m0) ** slope
         if not 0 < tangent.c < np.inf:
             raise OverflowError(
                 f"{self.arg} is {m0:.4g} at this GP, too far out for the tangent of"
@@ -73,7 +82,7 @@ class FunctionGuessInequality(SingleEquationConstraint):
     tangent monomial at the previous solution."""
 
     oper = "<="
-    generated_by = v_ss = generated = None
+    v_ss = generated = None
 
     def __init__(self, left, right):
         super().__init__(left, self.oper, right)
@@ -89,12 +98,19 @@ class FunctionGuessInequality(SingleEquationConstraint):
 
     def as_gpconstr(self, point):
         "The GP-compatible constraint at point"
-        return PosynomialInequality(self.left, self.oper, self.right.tangent(point))
+        gpc = PosynomialInequality(self.left, self.oper, self.right.tangent(point))
+        gpc.local_elasticities = dict(self.right.elasticities(point))
+        return gpc
 
     def to_ir(self):
-        "Serialize this constraint; its greater-than side has only a written form"
+        """Serialize this constraint; its greater-than side is the function as
+        written, and the monomial argument that a solution's term duals index"""
         ir = {"type": type(self).__name__, "oper": self.oper}
-        ir["left"], ir["right"] = self.left.to_ir(), {"ast": self.right.ast.to_ir()}
+        ir["left"] = self.left.to_ir()
+        ir["right"] = {
+            "ast": self.right.ast.to_ir(),
+            "argument": self.right.arg.to_ir(),
+        }
         if self.lineage:
             ir["lineage"] = lineage_ir(self.lineage)
         return ir
