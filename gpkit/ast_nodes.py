@@ -81,9 +81,10 @@ class ExprNode(ASTNode):
     """An operation combining child AST nodes.
 
     op is one of: "add", "sub", "mul", "div", "pow", "neg", "sum", "prod",
-    "index", or a name in FUNCTIONS.
+    "index", or a name in FUNCTIONS or GUESSED.
     children is a tuple whose shape depends on op:
       add/sub/mul/div: (left, right)
+      each in GUESSED: (argument, guess)
       pow: (base, exponent)  -- exponent may be a numeric value
       neg, and each function: (operand,)
       sum/prod: (array_node,)
@@ -123,6 +124,10 @@ FUNCTIONS = {
     "sin": np.sin,
     "diff": np.diff,
 }
+
+# The functions a constraint's greater-than side may apply, as name_guess(m, guess),
+# each log-log convex so that its tangent monomial is a lower bound
+GUESSED = {"exp_guess": "exp"}
 
 _OPS = {
     "add": operator.add,

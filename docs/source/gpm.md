@@ -189,10 +189,15 @@ and everything below takes it as a use.
 - **A signomial constraint is written with a term-share guess,**
   `guess({term: share, ...}) >= posynomial`. The shares state the expected design regime, so the
   first GP solved is a conservative design.
+- **Exp of a monomial may be a greater-than side, with a guess:**
+  `p <= exp_guess(m, guess)`, for a dimensionless monomial `m`. Each GP replaces `exp(m)` with
+  its tangent monomial at the last solution, which lies below exp, so each design is conservative.
+  `guess` is the value of `m` the first GP uses, best near the answer: about `log` of what `p`
+  must reach.
 - **Signomial equalities aren't supported.** Write the inequality the objective makes tight, and
   mark it `tight`.
-- **Functions don't appear in constraints.** Constraints may use `sum`, slicing, `^` with a
-  constant exponent, and `guess`.
+- **Functions don't appear in constraints,** except `exp_guess` as above. Constraints may use
+  `sum`, slicing, `^` with a constant exponent, and `guess`.
 
 Every constraint has a name: its label, or `group.label` for a member of a group. A label is a
 name, like a variable's, so prose belongs in a description. A member of a group may go

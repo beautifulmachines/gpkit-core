@@ -25,6 +25,7 @@ from .nomials import (
     Signomial,
     Variable,
     VectorVariable,
+    exp_guess,
     guess,
 )
 from .programs.gp import GeometricProgram
