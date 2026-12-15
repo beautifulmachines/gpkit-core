@@ -13,6 +13,7 @@ import numpy as np
 
 from ..ast_nodes import (
     FUNCTIONS,
+    GUESSED,
     ASTNode,
     ConstNode,
     ExprNode,
@@ -125,6 +126,9 @@ class Text:
     def function(self, name, operand):
         return f"{name}({operand})"
 
+    def guessed(self, op, _function, operand, guess):
+        return f"{op}({operand}, {guess})"
+
     def index(self, base, spec):
         base = base.removesuffix("[:]")  # a whole vector, indexed
         return f"{base}[{spec}]"
@@ -179,6 +183,10 @@ class Latex(Text):
         if name == "diff":
             return self.reduction(name, operand)
         return rf"\{name}\left({operand}\right)"
+
+    def guessed(self, _op, function, operand, _guess):
+        "The function itself: the guess only starts the solve"
+        return self.function(function, operand)
 
     def index(self, base, spec):
         if extract_subscript(base) is not None:  # one subscript, not two
@@ -243,9 +251,9 @@ def render(obj, fmt, excluded=()):
         return _array(obj, fmt, excluded)
     if hasattr(obj, "hmap"):
         return _nomial(obj, fmt, excluded)
-    if isinstance(obj, Numbers):
-        return fmt.number(obj)
-    return str(obj)
+    if hasattr(obj, "ast"):  # a function guess: a written form, and no terms
+        return render_ast(obj.ast, fmt, names_of(variables_of(obj), fmt, excluded))
+    return fmt.number(obj) if isinstance(obj, Numbers) else str(obj)
 
 
 class Rendered:
@@ -358,6 +366,10 @@ class _Render:
         if isinstance(node, ExprNode) and node.op in FUNCTIONS:
             (operand,) = node.children
             text, prec = self.fmt.function(node.op, self.slot(operand, 0)[0]), ATOM
+        elif isinstance(node, ExprNode) and node.op in GUESSED:
+            operand, guess = (self.slot(child, 0)[0] for child in node.children)
+            function = GUESSED[node.op]
+            text, prec = self.fmt.guessed(node.op, function, operand, guess), ATOM
         elif isinstance(node, ExprNode):
             text, prec = getattr(self, "_" + node.op)(*node.children)
         else:

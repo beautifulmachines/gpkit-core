@@ -30,7 +30,7 @@ from ..ast_nodes import (
 from ..constraints.loose import Loose
 from ..constraints.tight import Tight
 from ..model import Model
-from ..nomials import ArrayVariable, NomialArray, Variable, guess
+from ..nomials import ArrayVariable, NomialArray, Variable, exp_guess, guess
 from ..units import DimensionalityError, units, ureg
 from .parse import (
     Assign,
@@ -53,7 +53,8 @@ _OPS = {
     ast.Eq: operator.eq,
 }  # fmt: skip
 _BUILTINS = {"pi": pi}
-_CALLS = {"linspace", "sum", "guess", *FUNCTIONS}  # built-in; any other call places
+# built-in; any other call places
+_CALLS = {"linspace", "sum", "guess", "exp_guess", *FUNCTIONS}
 
 
 def load(path, problem=None, *, root=None, settings=None) -> Model:
@@ -1112,6 +1113,8 @@ class _Eval(ast.NodeVisitor):
         if name in ("sum", "guess") and len(node.args) == 1 and not node.keywords:
             arg = self.visit(node.args[0])
             return arg.sum() if name == "sum" else guess(arg)
+        if name == "exp_guess" and len(node.args) == 2 and not node.keywords:
+            return exp_guess(*(self.visit(a) for a in node.args))
         raise ValueError(f"{ast.unparse(node.func)} isn't a GPM function")
 
     def visit_Compare(self, node):
