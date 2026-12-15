@@ -307,6 +307,10 @@ solution by constraint ref.
 
 ## Errors
 
+Every file read is checked whole, whether or not the problem uses all of it: its units must
+read as units, and each model's `extends` and `override`s must hold. An error anywhere stops the
+load, naming the file and line.
+
 Building a model is an error, with a message that names the file, line and path, when:
 
 - a name is claimed twice in one scope, or is a reserved word;
