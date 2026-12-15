@@ -402,7 +402,7 @@ class PosynomialInequality(ScalarSingleEquationConstraint):
 
         self.unsubbed = self._gen_unsubbed(p_lt, m_gt)
 
-    def _simplify_posy_ineq(self, hmap, pmap=None, fixed=None):
+    def _simplify_posy_ineq(self, hmap, fixed=None):
         """Simplify a posy <= 1 by moving its constant k to the right side.
 
         Returns the simplified posy and 1 - k, the share of the less side kept:
@@ -412,10 +412,6 @@ class PosynomialInequality(ScalarSingleEquationConstraint):
         if EMPTY_HV not in hmap:
             return hmap, 1
         coeff = 1 - hmap[EMPTY_HV]
-        if pmap is not None:  # note constant term's mmap
-            const_idx = list(hmap.keys()).index(EMPTY_HV)
-            self.const_mmap = self.pmap.pop(const_idx)
-            self.const_coeff = coeff
         if coeff >= -self.feastol and len(hmap) == 1:
             return None, 1  # a tautological monomial!
         if coeff < -self.feastol:
@@ -474,9 +470,7 @@ class PosynomialInequality(ScalarSingleEquationConstraint):
         out = []
         for posy, sign in zip(self.unsubbed, (1, -1)):
             hmap = posy.hmap.sub(substitutions, posy.vks, parsedsubs=True)
-            self.pmap = hmap.mmap(posy.hmap)
-            del hmap.expmap, hmap.csmap  # needed only for the mmap call above
-            hmap, kept = self._simplify_posy_ineq(hmap, self.pmap, substitutions)
+            hmap, kept = self._simplify_posy_ineq(hmap, substitutions)
             if hmap is not None:
                 if not all(0 < c < np.inf for c in hmap.values()):
                     raise InvalidGPConstraint(

@@ -599,17 +599,6 @@ class TestMergeDuringSubstitution:
         # x = (y + 1)/(b*c*(a + 1))
         assert sol.sens.variables[a] == pytest.approx(-2 / 3, abs=1e-5)
 
-    def test_expmap(self, xabc):
-        "Every term maps to its exponents without the fixed variables"
-        x, a, b, c = xabc
-        p = a * b * c * x + b * c * x + c * x**2 + x
-        fixed = {a.key: 2, b.key: 3, c.key: 5}
-        hmap = p.hmap.sub(fixed, p.vks)
-        for o_exp, exp in hmap.expmap.items():
-            assert exp == {vk: e for vk, e in o_exp.items() if vk not in fixed}
-            assert exp in hmap
-        assert sum(hmap.csmap.values()) == pytest.approx(sum(hmap.values()))
-
 
 class _Owner(Model):
     "Declares V = 50 and uses it."

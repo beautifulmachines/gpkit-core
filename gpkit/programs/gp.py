@@ -491,40 +491,44 @@ class GeometricProgram:
             )
         return result
 
-    def _calculate_sensitivities(self, la, varvals) -> Sensitivities:
-        """The solution's Sensitivities, from the solver's lambda.
+    def _written(self, las, point):
+        """{written constraint: (lambda, term duals, column)}, from a lambda
+        for each solved posynomial.
 
-        Each solved posynomial's lambda goes back up the steps that made it
-        from a written constraint (see `la_from`). There, every monomial of
-        each side as written gets lambda times its elasticity: the one a local
-        approximation was built with, if it was, else at the solution. They are
-        plus on the less side, minus on the greater."""
+        Each lambda goes back up the steps that made its posynomial from a
+        written constraint (see `la_from`). There, every monomial of each side
+        as written gets lambda times its elasticity: the one a local
+        approximation was built with, if it was, else at point. They are plus
+        on the less side, minus on the greater."""
+        lams, sided = defaultdict(float), {}
+        for la_i, hmap in zip(las, self.hmaps[1:]):
+            c, lam, local = hmap.parent, la_i * hmap.la_scale, {}
+            while isinstance(up := _link_up(c), SingleEquationConstraint):
+                local |= c.local_elasticities
+                lam, c = up.la_from(c, lam, point), up
+            key = c if up is None else up  # one with no written relation is named
+            lams[key] += lam  # an equality's two directions, signed, add up
+            sided[key] = c, local
+
+        written = {}
+        for key, lam in lams.items():
+            (c, local), v_ss = sided[key], HashVector()
+            sign = -1 if c.oper == ">=" else 1  # +1 where the left is the less side
+            terms = _side_duals(c.left, sign * lam, point, v_ss, local.get("left"))
+            terms += _side_duals(c.right, -sign * lam, point, v_ss, local.get("right"))
+            written[key] = lam, tuple(terms), v_ss
+        return written
+
+    def _calculate_sensitivities(self, la, varvals) -> Sensitivities:
+        "The solution's Sensitivities, from the solver's lambda."
         cost_v_ss = HashVector()
         cost_terms = _side_duals(self.cost, 1.0, varvals, cost_v_ss)
         gpv_ss = cost_v_ss.copy()
         absv_ss = {vk: abs(x) for vk, x in cost_v_ss.items()}
 
-        lams, sided = defaultdict(float), {}
-        for la_i, hmap in zip(la[1:], self.hmaps[1:]):
-            c, lam, local = hmap.parent, la_i * hmap.la_scale, {}
-            while isinstance(up := _link_up(c), SingleEquationConstraint):
-                local |= c.local_elasticities
-                lam, c = up.la_from(c, lam, varvals), up
-            key = c if up is None else up  # one with no written relation is named
-            lams[key] += lam  # an equality's two directions, signed, add up
-            sided[key] = c, local
-
         constraint_senss, constraint_terms = {}, {}
-        for key, lam in lams.items():
-            (c, local), key.v_ss = sided[key], HashVector()
-            sign = -1 if c.oper == ">=" else 1  # +1 where the left is the less side
-            constraint_terms[key] = tuple(
-                _side_duals(c.left, sign * lam, varvals, key.v_ss, local.get("left"))
-                + _side_duals(
-                    c.right, -sign * lam, varvals, key.v_ss, local.get("right")
-                )
-            )
-            constraint_senss[key] = lam
+        for key, (lam, terms, v_ss) in self._written(la[1:], varvals).items():
+            key.v_ss, constraint_senss[key], constraint_terms[key] = v_ss, lam, terms
             for vk, x in key.v_ss.items():
                 gpv_ss[vk] = x + gpv_ss.get(vk, 0)
                 absv_ss[vk] = abs(x) + absv_ss.get(vk, 0)
@@ -567,26 +571,21 @@ class GeometricProgram:
            free_varkeys simultaneously.  adjoint_cols[i,j] is how much
            tight constraint i's activity shifts per unit change in log(x_j*).
 
-        3. Scatter results back to monomial indexing: adjoint_cols lives in
-           "one row per tight constraint" space; qnu must be in "one entry per
-           monomial" space.  The scatter loop distributes each constraint's
-           adjoint value into its monomial slice, weighted by nu_i / lambda_i.
-           (Could be vectorized via a precomputed monomial→tight-constraint
-           index array if extended to many free variables.)
+        3. Scatter adjoint_cols, one row per tight constraint, back to one
+           entry per solved posynomial; slack ones get 0.
 
-        Returns {VarKey: (qnu_array, constraint_v_array)} for each vk in
+        Returns {VarKey: adjoint per solved posynomial} for each vk in
         free_varkeys that is present in self.varcols.
         """
         obj_end = self.data.m_idxs[0].stop
         exponent_block = self.data.A.tocsr()[obj_end:, :]
         nu_constr = np.asarray(nu[obj_end:], dtype=float)
         n_vars = len(self.vars)
-        n_constr_mono = len(nu_constr)
         n_constr = len(self.data.m_idxs) - 1
 
         nu_scale = float(nu_constr.sum()) + 1.0
         ac_rows = []
-        tight_slices = []
+        tight = []
         for constr_i, m_idx in enumerate(self.data.m_idxs[1:]):
             q_start = m_idx.start - obj_end
             q_end = m_idx.stop - obj_end
@@ -596,10 +595,10 @@ class GeometricProgram:
                 continue
             ac_row = np.asarray(exponent_block[q_start:q_end, :].T.dot(nu_i)).ravel()
             ac_rows.append(ac_row / lambda_i)
-            tight_slices.append((q_start, q_end, lambda_i, constr_i))
+            tight.append(constr_i)
 
         valid_vks = [vk for vk in free_varkeys if vk in self.varcols]
-        result = {vk: (np.zeros(n_constr_mono), np.zeros(n_constr)) for vk in valid_vks}
+        result = {vk: np.zeros(n_constr) for vk in valid_vks}
 
         if not ac_rows or not valid_vks:
             return result
@@ -614,15 +613,7 @@ class GeometricProgram:
         adjoint_cols, _, _, _ = np.linalg.lstsq(ac.T, weight_cols, rcond=None)
 
         for j, vk in enumerate(valid_vks):
-            qnu = np.zeros(n_constr_mono)
-            cv = np.zeros(n_constr)
-            for i, (q_start, q_end, lambda_i, constr_i) in enumerate(tight_slices):
-                qnu[q_start:q_end] = (adjoint_cols[i, j] / lambda_i) * nu_constr[
-                    q_start:q_end
-                ]
-                cv[constr_i] = adjoint_cols[i, j]
-            result[vk] = (qnu, cv)
-
+            result[vk][tight] = adjoint_cols[:, j]
         return result
 
     def _propagate_computed_derivs(self, sens_dict):
@@ -635,32 +626,6 @@ class GeometricProgram:
             dsens_dlogv = sens_dict.pop(v)
             for c, dlogv_dlogc in self.computed_derivs[v].items():
                 sens_dict[c] = sens_dict.get(c, 0) + dsens_dlogv * dlogv_dlogc
-
-    def _accumulate_posy_const_sens(self, const_senss, hmap_qnu, c, presub_exps):
-        """Accumulate ∂(A−B)/∂log(c_m) contributions from one PosynomialInequality."""
-        if not hasattr(c, "pmap"):
-            raise RuntimeError(
-                f"Constraint {c!r} is missing pmap, which should be set "
-                "unconditionally in as_hmapslt1() during GeometricProgram."
-                "__init__ and never deleted. This should not be reachable."
-            )
-        for k, qnu_j in enumerate(hmap_qnu):
-            for presub_idx, fraction in c.pmap[k].items():
-                for vk, exp in presub_exps[presub_idx].items():
-                    if vk not in self.varcols:
-                        const_senss[vk] -= qnu_j * fraction * exp
-
-    def _apply_const_mmap_correction(self, const_senss, c, v_i, presub_exps):
-        """Apply const_mmap correction to const_senss for one constraint.
-
-        Constants absorbed into the RHS shift the effective tight condition
-        when perturbed.  Mirrors the sens_from_dual correction scaled by v_i.
-        """
-        scale = (1 - c.const_coeff) / c.const_coeff
-        for const_presub_idx, pct in c.const_mmap.items():
-            for vk, exp in presub_exps[const_presub_idx].items():
-                if vk not in self.varcols:
-                    const_senss[vk] -= v_i * pct * scale * exp
 
     def _compute_margin_sensitivity(self, nu, varvals, margin_obj):
         """Compute ∂(A−B)/∂c for every constant c via one batched adjoint solve.
@@ -695,47 +660,20 @@ class GeometricProgram:
         adjoints = self._compute_free_var_adjoints(nu, free_margin_vks)
 
         # Combine linearly: margin = plus - minus → weights are +plus_val, -minus_val.
-        obj_end = self.data.m_idxs[0].stop
-        nu_constr = np.asarray(nu[obj_end:], dtype=float)
-        n_constr = len(self.data.m_idxs) - 1
-        qnu = np.zeros(len(nu_constr))
-        constraint_v = np.zeros(n_constr)
         weights = {plus_vk: plus_val, minus_vk: -minus_val}
-        for vk, (qnu_vk, cv_vk) in adjoints.items():
-            w = weights[vk]
-            qnu += w * qnu_vk
-            constraint_v += w * cv_vk
+        adjoint = sum(
+            (weights[vk] * cv for vk, cv in adjoints.items()),
+            np.zeros(len(self.hmaps) - 1),
+        )
 
-        # Accumulate ∂(A−B)/∂log(c_m) for each constant c_m.
+        # Each solved posynomial's adjoint stands where its lambda would, so it
+        # maps back to the written constraints as lambda does; each column's
+        # constants are ∂(A−B)/∂log(c).
         const_senss = defaultdict(float)
-        meq_unsubbed_idx = defaultdict(int)
-
-        for i, hmap in enumerate(self.hmaps[1:]):
-            c = hmap
-            while getattr(c, "parent", None) is not None:
-                c = c.parent
-
-            q_start = self.data.m_idxs[i + 1].start - obj_end
-            q_end = self.data.m_idxs[i + 1].stop - obj_end
-            hmap_qnu = qnu[q_start:q_end]
-
-            if getattr(hmap, "from_meq", False):
-                # MonomialEquality emits two hmaps sharing one parent object.
-                parent_id = id(c)
-                unsubbed_idx = meq_unsubbed_idx[parent_id]
-                meq_unsubbed_idx[parent_id] += 1
-                (presub_exp,) = c.unsubbed[unsubbed_idx].hmap
-                qnu_j = hmap_qnu[0]
-                for vk, exp in presub_exp.items():
-                    if vk not in self.varcols:
-                        const_senss[vk] -= qnu_j * exp
-            else:
-                presub_exps = list(c.unsubbed[0].hmap)
-                self._accumulate_posy_const_sens(const_senss, hmap_qnu, c, presub_exps)
-                if hasattr(c, "const_mmap"):
-                    self._apply_const_mmap_correction(
-                        const_senss, c, constraint_v[i], presub_exps
-                    )
+        for *_, column in self._written(adjoint, varvals).values():
+            for vk, x in column.items():
+                if vk not in self.varcols:
+                    const_senss[vk] -= x
 
         # Direct contributions when plus_var or minus_var are constants.
         if plus_vk not in self.varcols:
