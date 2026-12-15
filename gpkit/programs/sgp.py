@@ -67,7 +67,8 @@ def local_gp(cost, model, substitutions, *, x0=None, **kwargs):
     unshared = [
         cs
         for cs in sgpconstraints
-        if not hasattr(cs, "gt_shares") or cs.gt_shares(point) is None
+        if getattr(cs, "guess", None) is None
+        and (not hasattr(cs, "gt_shares") or cs.gt_shares(point) is None)
     ]
     if unshared:
         raise InvalidGPConstraint(

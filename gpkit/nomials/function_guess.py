@@ -9,6 +9,7 @@ the cost never rises.
 import numpy as np
 
 from ..ast_nodes import FUNCTIONS, GUESSED, ConstNode, ExprNode, to_ast
+from ..exceptions import InvalidGPConstraint
 from ..util.globals import NamedVariables
 from ..util.lineage import lineage_ir
 from ..util.small_classes import Numbers
@@ -81,6 +82,10 @@ class FunctionGuessInequality(SingleEquationConstraint):
         self.vks.update(right.vks)
         self.lineage = tuple(NamedVariables.lineage)
         self.as_gpconstr({})  # so a units mismatch raises where it is written
+
+    def as_hmapslt1(self, _substitutions):
+        "Never a GP constraint, whatever is substituted"
+        raise InvalidGPConstraint(f"{self} is solved by localsolve, not solve")
 
     def as_gpconstr(self, point):
         "The GP-compatible constraint at point"

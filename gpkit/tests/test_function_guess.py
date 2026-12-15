@@ -8,6 +8,7 @@ import pytest
 from gpkit import Model, Variable, VectorVariable, exp_guess, pi
 from gpkit.constraints.set import keyed_constraints
 from gpkit.display.render import LATEX, render
+from gpkit.exceptions import InvalidGPConstraint
 from gpkit.tests.test_gpm_build import build
 
 # A point source behind a shield at a fixed distance, neglecting buildup
@@ -44,6 +45,17 @@ class TestShield:
         costs = [meters(res.cost) for res in m.program.results]
         assert costs[0] > LN_K / MU * (1 + 1e-2)
         assert all(b <= a * (1 + 1e-6) for a, b in pairwise(costs))
+
+    def test_solve_points_to_localsolve(self, solver):
+        m, _, _ = shield()
+        with pytest.raises(InvalidGPConstraint, match="localsolve"):
+            m.solve(solver=solver, verbosity=0)
+
+    def test_local_gp_is_the_first_gp(self, solver):
+        m, _, _ = shield()
+        first = m.local_gp().solve(solver=solver, verbosity=0)
+        m.localsolve(solver=solver, verbosity=0)
+        assert meters(first.cost) == pytest.approx(meters(m.program.results[0].cost))
 
     def test_sensitivity_is_keyed_to_the_written_constraint(self, solver):
         m, dose, _ = shield()
