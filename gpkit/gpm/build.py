@@ -56,13 +56,36 @@ _BUILTINS = {"pi": pi}
 _CALLS = {"linspace", "sum", "guess", *FUNCTIONS}  # built-in; any other call places
 
 
-def load(path, problem=None) -> Model:
+def load(path, problem=None, *, root=None, settings=None) -> Model:
     """The Model a GPM file's problem describes, ready to solve.
 
     problem names the problem's root model, when the file has more than one.
+    root, if given, is a folder every file read must be inside. settings maps
+    paths to values, each read as a line of the problem would be and set after
+    all of them: {"Tank": "CylindricalTank", "tank.SF": "2", "L": "3 [m]"}.
     """
+    root = None if root is None else Path(root).resolve()
+    return _load(Path(path), None, root, problem, settings)
+
+
+def loads(text, problem=None, *, root=None, settings=None) -> Model:
+    """The Model GPM text's problem describes, as load reads a file's.
+
+    Its imports resolve inside the folder root and may not leave it; without a
+    root, text imports nothing.
+    """
+    root = _NOWHERE if root is None else Path(root).resolve()
+    path = Path("<text>") if root is _NOWHERE else root / "<text>"
+    return _load(path, text, root, problem, settings)
+
+
+_NOWHERE = object()  # the root of text given none: it imports nothing
+
+
+def _load(path, text, root, problem, settings):
+    "The Model a problem describes: in text, or else in the file at path."
     loaded = {}  # every file read, by resolved path, this one first
-    module = _Module(Path(path), loaded, {})
+    module = _Module(path, loaded, {}, root, text)
     for m in loaded.values():  # every model read is well-formed, used or not
         for model in m.file.models:
             m.names[model.name].body()
@@ -70,7 +93,7 @@ def load(path, problem=None) -> Model:
     if len(found) != 1:
         which = "problem" if problem is None else f"problem {problem}"
         raise GPMError(f"expected one {which}, found {len(found)}", str(path))
-    return _problem(module, found[0], list(loaded.values()))
+    return _problem(module, found[0], list(loaded.values()), settings or {})
 
 
 class _Def:
@@ -228,13 +251,27 @@ def _text(node):
 class _Module:
     "One file's names: its models, consts and imports."
 
-    def __init__(self, path, loaded, consts):
+    def __init__(self, path, loaded, consts, root, text=None):
+        """root is a folder every file read must be inside, None for anywhere, or
+        _NOWHERE for text given no root; text, if given, is what path holds."""
+        if isinstance(root, Path) and not path.resolve().is_relative_to(root):
+            raise GPMError(f"{path} isn't inside its root, {root}", str(path))
         loaded[path.resolve()] = self
-        self.path, self.file = path, parse(path.read_text(), str(path))
+        text = path.read_text() if text is None else text
+        self.path, self.file = path, parse(text, str(path))
         self.names, self.consts = {}, consts  # every file's, by name: a const's ref
         for imp in self.file.imports:
+            if root is _NOWHERE:
+                raise GPMError(
+                    "text imports nothing without a root", "<text>", imp.line
+                )
             target = path.parent / imp.path
-            module = loaded.get(target.resolve()) or _Module(target, loaded, consts)
+            if isinstance(root, Path) and not target.resolve().is_relative_to(root):
+                message = f'import "{imp.path}" leaves its root, {root}'
+                raise GPMError(message, str(path), imp.line)
+            module = loaded.get(target.resolve()) or _Module(
+                target, loaded, consts, root
+            )
             self.claim({imp.alias: module} if imp.alias else module.names, imp.line)
         self.claim({m.name: _Def(m, self) for m in self.file.models})
         self.claim({c.name: c for c in self.file.consts})
@@ -366,15 +403,22 @@ class _Scope:
             else:
                 self.statements[s.name] = s
 
-    def check_args(self, args, placer, s):
-        "Each argument names something here a value can be given to, or placer errs at s."
+    def check_args(self, placer):
+        "Each argument names something here a value can be given to, or errs where given."
         model = self.definition.model.name
-        for name in args:
+        for name in self.args:
             declared = self.statements.get(name)
             if not isinstance(declared, Var | Use | Param | Assign):
-                raise placer.error(f"{model} has no {name} to set", s)
+                raise placer.error_at(f"{model} has no {name} to set", self.at[name])
             if isinstance(declared, Assign) and _places(declared):
-                raise placer.error(f"{name} is placed in {model}: it takes no value", s)
+                message = f"{name} is placed in {model}: it takes no value"
+                raise placer.error_at(message, self.at[name])
+
+    def error_at(self, message, at):
+        "An error where an argument was given: at is (file's module, line)."
+        file, line = at
+        where = f" (in {'.'.join(self.path)})" if self.path else ""
+        return GPMError(message + where, str(file.path), line)
 
     def error(self, message, s):
         "An error at statement s, naming its file, its line and this scope's path."
@@ -470,8 +514,9 @@ class _Scope:
         if isinstance(s.expr, ast.Constant | Quantity):
             magnitude, units = _literal(s.expr)
             return self.variable(s, units, np.shape(magnitude) or None, magnitude)
-        if s.name in self.args:
-            raise self.error(f"{s.name} is an expression: set its inputs", s)
+        if s.name in self.args:  # at the line that gave it, not this one
+            message = f"{s.name} is an expression: set its inputs"
+            raise self.error_at(message, self.at[s.name])
         return self.eval(s.expr, s)
 
     def computed(self, s):
@@ -534,6 +579,9 @@ class _Scope:
         A param it names was chosen as its scope resolved, matched by the path as
         written, before any scope it passes through existed.
         """
+        name = getattr(s.target, "id", None)  # a setting on the root's own param
+        if isinstance(self.statements.get(name), Param):
+            return
         if isinstance(s.target, ast.Attribute):
             owner, name = self.eval(s.target.value, s), s.target.attr
             statements = owner.statements if isinstance(owner, _Scope) else {}
@@ -616,7 +664,7 @@ class _Scope:
         arguments given element by element, so their written paths aren't theirs."""
         at = dict.fromkeys(args, self.where(s))
         child = _Scope(definition, (*self.path, name), args, self.shared, at)
-        child.check_args(args, self, s)
+        child.check_args(self)
         for kw in s.expr.keywords:
             if isinstance(child.statements[kw.arg], Use):
                 written = None if kw.arg in each else kw.value
@@ -692,38 +740,82 @@ class _Scope:
         return kind._node(self.path, groups, children, self.own, cost=cost)
 
 
-def _problem(module, pdef, modules):
+class _Given:
+    """Where a setting load's caller gave was written: no file, so its errors and
+    the IR name the setting, and its names read as the problem's file reads them."""
+
+    def __init__(self, module, key):
+        self.module, self.path = module, f"settings[{key!r}]"
+
+    def __getitem__(self, name):
+        return self.module[name]
+
+
+def _given(module, settings, onto_model):
+    """Each setting as the line of the problem it stands for, and where it was
+    given. On a problem with a root model a plain name is an argument to it, as
+    the problem's own such lines are; otherwise every setting is a Set line."""
+    out = []
+    for key, value in settings.items():
+        source = _Given(module, key)
+        try:
+            (problem,) = parse(f"problem\n  {key} = {value}\n", source.path).problems
+            (s,) = problem.body
+        except GPMError as e:
+            raise GPMError(e.message, source.path) from None
+        except ValueError:  # more lines than one
+            raise GPMError("a setting is one value", source.path) from None
+        if not isinstance(s, Set | Assign) or getattr(s, "computed", False):
+            raise GPMError("a setting is a path and its value", source.path)
+        if isinstance(s, Assign) and not onto_model:
+            s = Set(ast.Name(id=s.name, ctx=ast.Load()), s.expr, line=None)
+        out.append((replace(s, line=None), source))
+    return out
+
+
+def _arguments(lines):
+    """(args, at): what each line gives the problem's root model, read in its
+    file, and where it was given. A setting after the problem's own line wins."""
+    args, at = {}, {}
+    for s, source in lines:
+        try:
+            args[s.name] = _Eval(source).visit(s.expr)
+        except (DimensionalityError, TypeError, ValueError) as e:
+            raise GPMError(str(e), str(source.path), s.line) from None
+        at[s.name] = (source, s.line)
+    return args, at
+
+
+def _problem(module, pdef, modules, settings):
     """The root model, the problem's objective, and every value set from above.
 
     A problem with no root model is the root itself, as atop a component and
     performance split: its body declares what a model's would.
     """
+    given = _given(module, settings, onto_model=pdef.model is not None)
+    args, at = {}, {}
     if pdef.model is None:
         body = tuple(s for s in pdef.body if not isinstance(s, Objective | Set))
         root_model = ModelDef("", None, body, pdef.end, line=pdef.line)
-        root_def, args = _Def(root_model, module), {}
+        root_def = _Def(root_model, module)
     else:
         try:
             root_def = module.definition(pdef.model)
         except (ValueError, TypeError) as e:
             raise GPMError(str(e), str(module.path), pdef.line) from None
-        try:
-            args = {
-                s.name: _Eval(module).visit(s.expr)
-                for s in pdef.body
-                if isinstance(s, Assign)
-            }
-        except (DimensionalityError, TypeError, ValueError) as e:
-            raise GPMError(str(e), str(module.path), pdef.line) from None
-    at = {s.name: (module, s.line) for s in pdef.body if isinstance(s, Assign)}
+        lines = [(s, module) for s in pdef.body if isinstance(s, Assign)]
+        args, at = _arguments(lines + [g for g in given if isinstance(g[0], Assign)])
     root = _Scope(root_def, (), args, ({}, {}, {}), at)
     root.files.update((id(s), module) for s in (pdef, *pdef.body))  # its own file
-    root.check_args(args, root, pdef)
+    root.files.update((id(s), source) for s, source in given)
+    root.check_args(root)
+    sets = [s for s in pdef.body if isinstance(s, Set)]
+    sets += [s for s, _ in given if isinstance(s, Set)]  # the caller's are outermost
     for s in pdef.body:
-        if isinstance(s, Set):  # the problem is outermost of all
-            root.chosen[_names(s.target)] = (root, s)
-        elif pdef.model and not isinstance(s, Assign | Objective):
+        if pdef.model and not isinstance(s, Assign | Objective | Set):
             raise root.error("a problem on a model holds values and an objective", s)
+    for s in sets:  # the problem is outermost of all, and the last setter wins
+        root.chosen[_names(s.target)] = (root, s)
     objectives = [s for s in pdef.body if isinstance(s, Objective)]
     if len(objectives) != 1:
         raise root.error("a problem has one minimize or maximize", pdef)
@@ -732,9 +824,8 @@ def _problem(module, pdef, modules):
         if key.name in module.consts:
             s = root.statements[key.name]
             raise root.error(f"{key.name} is both a const and a root variable", s)
-    for s in pdef.body:
-        if isinstance(s, Set):
-            root.apply(s)
+    for s in sets:
+        root.apply(s)
     root.check_inputs()
     (objective,) = objectives
     cost = root.eval(objective.expr, objective)
@@ -781,6 +872,9 @@ class _Source:
         self.needs = {}  # by id of a Param line: what its placed models give or are read for
 
     def file(self, module):
+        "A file's name relative to the problem's, or <settings> for load's caller."
+        if isinstance(module, _Given):
+            return "<settings>"
         return Path(os.path.relpath(module.path.resolve(), self.base)).as_posix()
 
     def key(self, definition):

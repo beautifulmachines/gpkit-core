@@ -1,0 +1,122 @@
+"GPM text with an import root, and settings given from outside the file."
+
+import pytest
+
+from gpkit.gpm import GPMError, load, loads
+from gpkit.tests.test_gpm_build import MATERIALS, build, cost
+from gpkit.tests.test_gpm_parse import FIRST_LOOK
+
+ALONE = """\
+model Box
+  x [m]
+  floor: x >= 1 [m]
+problem Box
+  minimize x
+"""
+
+CHOICE = """\
+model Thin
+  t [m]
+  floor: t >= 1 [mm]
+model Thick
+  t [m]
+  floor: t >= 3 [mm]
+model Part
+  param Wall = Thin
+  wall = Wall()
+  scale = 2
+problem Part
+  minimize scale*wall.t
+"""
+
+
+@pytest.fixture(name="lib")
+def fixture_lib(tmp_path):
+    "A folder holding materials.gpm, for text to import."
+    (tmp_path / "materials.gpm").write_text(MATERIALS)
+    return tmp_path
+
+
+class TestText:
+    def test_it_builds_as_the_file_would(self, lib):
+        model = loads(FIRST_LOOK, root=lib)
+        assert cost(model) == pytest.approx(31.226, rel=1e-3)
+        assert model.to_ir()["gpm"]["files"] == ["<text>", "materials.gpm"]
+
+    def test_text_alone_needs_no_root(self):
+        assert cost(loads(ALONE)) == pytest.approx(1)
+
+    def test_a_problem_by_name_as_load_takes_it(self):
+        text = ALONE + "problem\n  box = Box()\n  minimize 2*box.x\n"
+        assert cost(loads(text, "Box")) == pytest.approx(1)
+
+    def test_without_a_root_it_imports_nothing(self):
+        with pytest.raises(GPMError, match="imports nothing without a root") as err:
+            loads(FIRST_LOOK)
+        assert err.value.line == 1
+
+    def test_an_import_stays_inside_its_root(self, lib):
+        (lib / "app").mkdir()
+        text = FIRST_LOOK.replace('"materials.gpm"', '"../materials.gpm"')
+        with pytest.raises(GPMError, match="leaves its root"):
+            loads(text, root=lib / "app")
+
+    def test_a_file_too_when_given_a_root(self, lib):
+        (lib / "app").mkdir()
+        text = FIRST_LOOK.replace('"materials.gpm"', '"../materials.gpm"')
+        (lib / "app" / "main.gpm").write_text(text)
+        assert cost(load(lib / "app" / "main.gpm")) == pytest.approx(31.226, rel=1e-3)
+        with pytest.raises(GPMError, match="leaves its root"):
+            load(lib / "app" / "main.gpm", root=lib / "app")
+
+
+class TestSettings:
+    "Each is read as a line of the problem would be, and set after all of them."
+
+    def test_a_value_as_a_problem_line_sets_it(self, tmp_path):
+        plain = build(tmp_path, FIRST_LOOK, materials=MATERIALS)  # writes main.gpm
+        given = load(tmp_path / "main.gpm", settings={"tank.SF": "2"})
+        assert cost(given) != pytest.approx(cost(plain))
+        text = FIRST_LOOK.replace("  minimize m", "  tank.SF = 2\n  minimize m")
+        assert cost(given) == pytest.approx(cost(build(tmp_path, text)))
+
+    def test_a_number_reads_as_its_text(self, lib):
+        by_number = loads(FIRST_LOOK, root=lib, settings={"tank.SF": 2})
+        by_text = loads(FIRST_LOOK, root=lib, settings={"tank.SF": "2"})
+        assert cost(by_number) == pytest.approx(cost(by_text))
+
+    def test_a_model_param(self):
+        assert cost(loads(CHOICE)) == pytest.approx(2e-3)
+        chosen = loads(CHOICE, settings={"Wall": "Thick"})
+        assert cost(chosen) == pytest.approx(6e-3)
+        assert chosen.to_ir()["model_tree"]["params"] == {"Wall": "<text>:Thick"}
+
+    def test_outermost_of_all(self, lib):
+        "A setting wins over the problem's own line for the same path."
+        text = CHOICE.replace("problem Part\n", "problem Part\n  Wall = Thick\n")
+        assert cost(loads(text, settings={"Wall": "Thin"})) == pytest.approx(2e-3)
+        heavier = loads(FIRST_LOOK, root=lib, settings={"m_air": "20 [kg]"})
+        assert cost(heavier) > cost(loads(FIRST_LOOK, root=lib))
+
+    def test_where_each_came_from(self, lib):
+        model = loads(FIRST_LOOK, root=lib, settings={"tank.SF": "2"})
+        settings = model.to_ir()["gpm"]["settings"]
+        assert settings["tank.SF"] == ["<settings>", None]
+        line = FIRST_LOOK.splitlines().index("  m_air = 10 [kg]") + 1
+        assert settings["m_air"] == ["<text>", line]
+
+    @pytest.mark.parametrize(
+        ("settings", "match"),
+        [
+            ({"tank.XX": "1"}, r"settings\['tank.XX'\]: tank has no XX"),
+            ({"XX": "1"}, r"settings\['XX'\]: AirStore has no XX to set"),
+            ({"rho": "1 [kg/m^3]"}, r"settings\['rho'\]: rho is an expression"),
+            (
+                {"tank.SF": "1 [flurbs]"},
+                r"settings\['tank.SF'\]: \[flurbs\] isn't units",
+            ),
+        ],
+    )
+    def test_errors_name_the_setting(self, lib, settings, match):
+        with pytest.raises(GPMError, match=match):
+            loads(FIRST_LOOK, root=lib, settings=settings)
