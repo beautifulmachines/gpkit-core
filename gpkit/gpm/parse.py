@@ -37,7 +37,7 @@ class GPMError(Exception):
 
     def __init__(self, message, file="<string>", line=None):
         super().__init__(f"{file}:{line}: {message}" if line else f"{file}: {message}")
-        self.file, self.line = file, line
+        self.message, self.file, self.line = message, file, line
 
 
 class Quantity(ast.expr):
