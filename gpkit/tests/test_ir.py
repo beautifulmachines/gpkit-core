@@ -11,6 +11,7 @@ import gpkit
 from gpkit import (
     Model,
     NomialArray,
+    SignomialEquality,
     SignomialsEnabled,
     Var,
     Variable,
@@ -1183,6 +1184,42 @@ def _guessed():
     return m, m.localsolve(verbosity=0, reltol=1e-10)
 
 
+def _unguessed():
+    "The same signomial with no guess, so solved with PCCP's slack"
+    x, y = Variable("x"), Variable("y")
+    y_max = Variable("y_max", value=1)
+    with SignomialsEnabled():
+        m = Model(x, [x + y >= 2, y <= y_max])
+    return m, m.localsolve(verbosity=0, reltol=1e-10)
+
+
+def _negative():
+    "A negative term written on a side: 1 - y <= x"
+    x, y = Variable("x"), Variable("y")
+    with SignomialsEnabled():
+        m = Model(x, [1 - y <= x, y <= 0.1])
+    return m, m.localsolve(verbosity=0, reltol=1e-10)
+
+
+def _equated():
+    "A signomial equality: x + y = 2, with y capped"
+    x, y = Variable("x"), Variable("y")
+    with SignomialsEnabled():
+        m = Model(x, [SignomialEquality(x + y, 2), y <= 1.5])
+    return m, m.localsolve(verbosity=0, reltol=1e-10)
+
+
+def _vectored():
+    "A vector constraint, solved per element"
+    x = VectorVariable(2, "x")
+    a = VectorVariable(2, "a", value=[2, 3])
+    m = Model(x.prod(), [x >= a + 1])
+    return m, m.solve(verbosity=0)
+
+
+SOLVED = [_solved, _shielded, _guessed, _unguessed, _negative, _equated, _vectored]
+
+
 class TestSolutionIR:
     """A solution serializes to refs and numbers, and joins the model IR.
 
@@ -1266,7 +1303,15 @@ class TestSolutionIR:
         }
         assert set(ir["sensitivities"]["variables"]) <= set(model_ir["variables"])
 
-    @pytest.mark.parametrize("make", [_solved, _shielded, _guessed])
+    @pytest.mark.parametrize("make", SOLVED)
+    def test_a_free_variables_sensitivity_is_zero(self, make):
+        "Stationarity: what pushes a free variable up is what pushes it down"
+        _, sol = make()
+        ir = sol.to_ir()
+        for ref in ir["primal"]:
+            assert ir["sensitivities"]["variables"][ref] == pytest.approx(0, abs=1e-6)
+
+    @pytest.mark.parametrize("make", SOLVED)
     def test_terms_rebuild_the_variable_sensitivities(self, make):
         """Each constraint's term duals index its sides' monomials as
         serialized, left then right; a function's is its argument. Summing
@@ -1286,7 +1331,7 @@ class TestSolutionIR:
                     column[vref] += dual * x
         assert column == pytest.approx(sens["variables"], abs=1e-9)
 
-    @pytest.mark.parametrize("make", [_solved, _shielded, _guessed])
+    @pytest.mark.parametrize("make", SOLVED)
     def test_a_less_sides_terms_sum_to_its_sensitivity(self, make):
         "Its elasticities sum to 1, so lambda and its terms cannot drift apart."
         m, sol = make()

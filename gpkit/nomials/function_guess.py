@@ -99,7 +99,7 @@ class FunctionGuessInequality(SingleEquationConstraint):
     def as_gpconstr(self, point):
         "The GP-compatible constraint at point"
         gpc = PosynomialInequality(self.left, self.oper, self.right.tangent(point))
-        gpc.local_elasticities = dict(self.right.elasticities(point))
+        gpc.local_elasticities = {"right": dict(self.right.elasticities(point))}
         return gpc
 
     def to_ir(self):

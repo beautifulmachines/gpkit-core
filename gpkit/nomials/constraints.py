@@ -18,7 +18,8 @@ class SingleEquationConstraint(Rendered, ReprMixin):
     func_opers: ClassVar = {"<=": le, ">=": ge, "=": eq}
     # the links from a constraint the solver gets up to the one written
     parent = generated_by = None
-    # {exp: elasticity} a local approximation used for its monomials
+    # {"left" or "right": {exp: elasticity}}: what a local approximation of a
+    # written side used for its monomials
     local_elasticities: ClassVar = {}
 
     def __init__(self, left, oper, right):

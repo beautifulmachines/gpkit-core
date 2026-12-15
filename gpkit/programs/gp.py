@@ -55,12 +55,17 @@ class MonoEqualityIndexes:
         self.first_half = set()
 
 
-def _side_duals(side, la, point, v_ss, local):
-    """la times each of side's elasticities, from local where it has them, else
-    at point; each is added into v_ss by its monomial's exponents"""
+def _link_up(c):
+    "What c stands in for: its parent, else the constraint that generated it"
+    return c.parent if c.parent is not None else c.generated_by
+
+
+def _side_duals(side, la, point, v_ss, local=None):
+    """la times each of side's elasticities: those of its local approximation
+    if it had one, else at point; each is added into v_ss by its exponents"""
     duals = []
     for exp, elasticity in side.elasticities(point):
-        elasticity = local.get(exp, elasticity)
+        elasticity = local[exp] if local else elasticity
         duals.append(la * elasticity)
         for vk, x in exp.items():
             v_ss[vk] = la * elasticity * x + v_ss.get(vk, 0)
@@ -495,19 +500,17 @@ class GeometricProgram:
         approximation was built with, if it was, else at the solution. They are
         plus on the less side, minus on the greater."""
         cost_v_ss = HashVector()
-        cost_terms = _side_duals(self.cost, 1.0, varvals, cost_v_ss, {})
+        cost_terms = _side_duals(self.cost, 1.0, varvals, cost_v_ss)
         gpv_ss = cost_v_ss.copy()
         absv_ss = {vk: abs(x) for vk, x in cost_v_ss.items()}
 
         lams, sided = defaultdict(float), {}
         for la_i, hmap in zip(la[1:], self.hmaps[1:]):
             c, lam, local = hmap.parent, la_i * hmap.la_scale, {}
-            while isinstance(
-                up := c.parent or c.generated_by, SingleEquationConstraint
-            ):
+            while isinstance(up := _link_up(c), SingleEquationConstraint):
                 local |= c.local_elasticities
                 lam, c = up.la_from(c, lam, varvals), up
-            key = c.generated_by or c  # one with no written relation is only named
+            key = c if up is None else up  # one with no written relation is named
             lams[key] += lam  # an equality's two directions, signed, add up
             sided[key] = c, local
 
@@ -516,8 +519,10 @@ class GeometricProgram:
             (c, local), key.v_ss = sided[key], HashVector()
             sign = -1 if c.oper == ">=" else 1  # +1 where the left is the less side
             constraint_terms[key] = tuple(
-                _side_duals(c.left, sign * lam, varvals, key.v_ss, local)
-                + _side_duals(c.right, -sign * lam, varvals, key.v_ss, local)
+                _side_duals(c.left, sign * lam, varvals, key.v_ss, local.get("left"))
+                + _side_duals(
+                    c.right, -sign * lam, varvals, key.v_ss, local.get("right")
+                )
             )
             constraint_senss[key] = lam
             for vk, x in key.v_ss.items():

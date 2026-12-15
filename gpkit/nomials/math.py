@@ -464,7 +464,7 @@ class PosynomialInequality(ScalarSingleEquationConstraint):
         hmap, kept = self._simplify_posy_ineq(hmap)
         if hmap is None:
             return []
-        hmap.la_scale = 1 / kept
+        hmap.kept = kept
         return [Posynomial(hmap)]
 
     def as_hmapslt1(self, substitutions):
@@ -483,7 +483,9 @@ class PosynomialInequality(ScalarSingleEquationConstraint):
                         f"'{self}' needs positive, finite coefficients"
                     )
                 hmap.parent = self
-                hmap.la_scale = sign * posy.hmap.la_scale / kept
+                # with no substitutions hmap may be posy.hmap itself, so the
+                # share kept at construction lives apart from la_scale
+                hmap.la_scale = sign / (posy.hmap.kept * kept)
                 out.append(hmap)
         return out
 
@@ -544,12 +546,18 @@ class SignomialInequality(ScalarSingleEquationConstraint):
             pgt, plt = self.left, self.right
         else:
             raise ValueError(f"operator {self.oper} is not supported.")
-        if self.guess is not None and (shared := set(plt.hmap) & set(pgt.hmap)):
+        shared = set(plt.hmap) & set(pgt.hmap)
+        if self.guess is not None and shared:
             terms = ", ".join(str(Monomial(NomialMap({e: 1}))) for e in shared)
             raise ValueError(
                 f"{terms} appears on both sides of {self}; cancel it and"
                 " guess the shares of what remains"
             )
+        # whether splitting into posy <= negy leaves each side as written, so
+        # that an approximation of one describes the other
+        self.split_as_written = not shared and all(
+            c > 0 for side in (plt, pgt) for c in side.hmap.values()
+        )
         with SignomialsEnabled():
             self.unsubbed = [plt - pgt]
 
@@ -609,7 +617,9 @@ class SignomialInequality(ScalarSingleEquationConstraint):
             # default guess of 1.0 for unspecified negy variables
             shares = negy.shares_at({vk: x0.get(vk, 1) for vk in negy.vks})
         gpc = PosynomialInequality(posy, "<=", shares.lower_bound())
-        gpc.local_elasticities = dict(shares.elasticities())
+        if self.split_as_written:
+            greater = "left" if self.oper == ">=" else "right"
+            gpc.local_elasticities = {greater: dict(shares.elasticities())}
         return gpc
 
 
@@ -637,8 +647,19 @@ class SingleSignomialEquality(SignomialInequality):
         x0 = {vk: x0.get(vk, 1) for vk in siglt0.vks}
         lt, gt = posy.shares_at(x0), negy.shares_at(x0)
         gpc = lt.lower_bound() == gt.lower_bound()
-        gpc.local_elasticities = dict(lt.elasticities() + gt.elasticities())
+        if self.split_as_written:
+            gpc.local_elasticities = {
+                "left": dict(lt.elasticities()),
+                "right": dict(gt.elasticities()),
+            }
         return gpc
+
+    def la_from(self, _child, la, point):
+        """lambda for this constraint, from that of child, whose sides both
+        approximate the split's: the split moved terms across sides"""
+        (siglt0,) = self.unsubbed
+        posy, _ = siglt0.posy_negy()
+        return la * self.left.value_at(point) / posy.value_at(point)
 
 
 class Shares:

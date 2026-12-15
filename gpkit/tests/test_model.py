@@ -470,13 +470,16 @@ class TestGPSensitivities:
         assert sorted(sol.sens.cost_terms) == pytest.approx([0.25, 0.75])
 
     def test_a_monomial_equality_has_two_opposite_terms(self, solver):
+        "Nothing fixed, so substitution hands back the constraint's own posys"
         x, y = Variable("x", "-"), Variable("y", "-")
-        c = Variable("c", "-", value=2.0)
-        m = Model(x, [x == y, y >= c])
+        m = Model(x, [x == y, y >= 2])  # x >= y, the reverse direction, binds
         sol = m.solve(solver=solver, verbosity=0)
         eq = next(k for k, con in keyed_constraints(m) if "=" in str(con))
         la = sol.sens.constraints_by_key[eq]
+        assert la == pytest.approx(-1)
         assert sol.sens.terms_by_key[eq] == pytest.approx((la, -la))
+        again = m.solve(solver=solver, verbosity=0)  # nothing a solve sets lingers
+        assert again.sens.constraints_by_key[eq] == pytest.approx(la)
 
     def test_lambda_is_the_constraints_as_written(self, solver):
         """`W >= W_p + f*W` solves as `(W_p/W)/(1 - f) <= 1`, whose own lambda
@@ -527,6 +530,17 @@ class TestGPSensitivities:
 
 class TestSP:
     "test case for SP class -- run for each installed solver via solver fixture"
+
+    def test_unconverged_an_equality_is_the_solved_gps_sensitivity(self, solver):
+        """Both sides of x + y = 2 are approximated where the last GP was
+        built, so its lambda maps back through the split as written, not
+        through the approximation: free variables still have none."""
+        x, y = Variable("x"), Variable("y")
+        with SignomialsEnabled():
+            m = Model(x, [SignomialEquality(x + y, 2), y <= 1.5])
+        sol = m.localsolve(solver=solver, verbosity=0, reltol=1e-1)
+        assert sol.sens.variables[x.key] == pytest.approx(0, abs=1e-6)
+        assert sol.sens.variables[y.key] == pytest.approx(0, abs=1e-6)
 
     def test_sp_relaxation(self, solver):
         w = Variable("w")
