@@ -87,12 +87,12 @@ class BothFreeModel(Model):
         return [a <= a_max, b >= b_min, a >= alpha * b]
 
 
-class ConstMapModel(Model):
-    """Constraint with an additive constant term → triggers const_mmap.
+class ConstantMovedModel(Model):
+    """Constraint with an additive constant term, moved across sides.
 
     P_prop + P_avionics <= P_max, margin = P_max - P_prop.
     After substitution P_avionics and P_max are both constants, so the
-    pure-constant monomial P_avionics/P_max is moved to const_mmap.
+    pure-constant monomial P_avionics/P_max moves to the greater side.
     Cost P_max/P_prop (budget per propulsion) drives P_prop to its upper bound.
     """
 
@@ -201,19 +201,19 @@ def test_both_free_model_fd():
         )
 
 
-def test_const_mmap_fd():
-    """Finite-difference check for const_mmap case (P_prop + P_avionics <= P_max).
+def test_constant_moved_fd():
+    """Finite-difference check for a constant moved across sides
+    (P_prop + P_avionics <= P_max).
 
-    P_avionics appears only in the const_mmap term after substitution.
-    Verify that sensitivities are correct (the const_mmap term self-eliminates
-    from the linear system but the primal values capture its effect correctly).
+    P_avionics appears only in the moved term after substitution, so it
+    reaches its sensitivity only through the share of the less side kept.
     """
-    sol = ConstMapModel().solve(verbosity=0)
+    sol = ConstantMovedModel().solve(verbosity=0)
     assert sol.derived is not None
     # P_prop* = P_max - P_avionics = 150; margin = P_max - P_prop* = 50
     assert abs(sol.derived.value - 50.0) < 1e-4
     for vk, sens in sol.derived.sensitivities.items():
-        fd = _fd_margin_sens(ConstMapModel, vk.name)
+        fd = _fd_margin_sens(ConstantMovedModel, vk.name)
         tol = max(1e-3 * max(abs(sens), abs(fd)), 1e-4)
         assert abs(sens - fd) < tol, (
             f"FD check failed for {vk.name}: computed={sens:.4g}, fd={fd:.4g}"
@@ -333,10 +333,9 @@ def test_margin_and_sensitivities_are_order_independent():
     """_compute_margin_sensitivity and _calculate_sensitivities may be called
     in either order on the same GeometricProgram instance.
 
-    Regression test: _calculate_sensitivities used to delete pmap/const_mmap
-    off each constraint, so calling it before _compute_margin_sensitivity
-    raised RuntimeError (see historical issue #200). This asserts both orders
-    now produce identical margin sensitivities.
+    Both read what substitution recorded on each solved posynomial; neither
+    may consume it (see historical issue #200). This asserts both orders
+    produce identical margin sensitivities.
     """
 
     def _solve_raw(model):

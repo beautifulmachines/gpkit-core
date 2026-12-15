@@ -22,8 +22,6 @@ class NomialMap(HashVector):
     """
 
     units = None
-    expmap = None  # used for monomial-mapping postsubstitution; see .mmap()
-    csmap = None  # used for monomial-mapping postsubstitution; see .mmap()
 
     def to_ir(self):
         "Serialize this NomialMap to an IR dict."
@@ -122,16 +120,12 @@ class NomialMap(HashVector):
         else:
             fixed = parse_subs(varkeys, substitutions)
         if not fixed:
-            if not self.expmap:
-                self.expmap, self.csmap = {exp: exp for exp in self}, {}
             return self
 
         cp = NomialMap()
         cp.units = self.units
-        cp.expmap, cp.csmap = {}, {}
         for exp, c in self.items():
             new_exp, c = fold_fixed(exp, c, fixed)
-            cp.expmap[exp], cp.csmap[exp] = new_exp, c
             cp[new_exp] = cp.get(new_exp, 0) + c  # merge terms with equal exps
         for exp, c in list(cp.items()):
             if np.isnan(c):  # 0*inf or inf - inf, after finite values overflow
@@ -142,32 +136,6 @@ class NomialMap(HashVector):
         if not cp:
             cp[EMPTY_HV] = 0.0
         return cp
-
-    def mmap(self, orig):
-        """Maps substituted monomials back to the original nomial
-
-        self.expmap is the map from pre- to post-substitution exponents, and
-            takes the form {original_exp: new_exp}
-
-        self.csmap is the map from pre-substitution exponents to coefficients.
-
-        m_from_ms is of the form {new_exp: [old_exps, ]}
-
-        pmap is of the form [{orig_idx1: fraction1, orig_idx2: fraction2, }, ]
-            where at the index corresponding to each new_exp is a dictionary
-            mapping the indices corresponding to the old exps to their
-            fraction of the post-substitution coefficient
-        """
-        pmap = [{} for _ in self]
-        origexps = list(orig.keys())
-        selfexps = list(self.keys())
-        for orig_exp, self_exp in self.expmap.items():
-            if not self.get(self_exp):  # can occur in tautological constraints
-                continue  # after substitution
-            fraction = self.csmap.get(orig_exp, orig[orig_exp]) / self[self_exp]
-            orig_idx = origexps.index(orig_exp)
-            pmap[selfexps.index(self_exp)][orig_idx] = fraction
-        return pmap
 
 
 def fold_fixed(exp, c, fixed):
