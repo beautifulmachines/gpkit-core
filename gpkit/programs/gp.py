@@ -670,7 +670,7 @@ class GeometricProgram:
         # maps back to the written constraints as lambda does; each column's
         # constants are ∂(A−B)/∂log(c).
         const_senss = defaultdict(float)
-        for _, _, column in self._written(adjoint, varvals).values():
+        for *_, column in self._written(adjoint, varvals).values():
             for vk, x in column.items():
                 if vk not in self.varcols:
                     const_senss[vk] -= x

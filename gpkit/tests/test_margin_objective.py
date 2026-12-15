@@ -3,7 +3,14 @@
 import numpy as np
 import pytest
 
-from gpkit import MarginObjective, Model, Variable
+from gpkit import (
+    MarginObjective,
+    Model,
+    SignomialEquality,
+    SignomialsEnabled,
+    Variable,
+    exp_guess,
+)
 from gpkit.constraints.set import fixed_values
 from gpkit.varmap import VarMap
 
@@ -112,8 +119,8 @@ class ConstantMovedModel(Model):
 class MonomialEqualityMarginModel(Model):
     """B == c * A_allow (equality), cost = B/A, margin = A_allow - B.
 
-    Exercises the from_meq branch of _compute_margin_sensitivity — no
-    existing FD margin test uses an equality (MonomialEquality) constraint.
+    The binding constraint is a MonomialEquality, so its adjoint comes back
+    through both of its directions.
     """
 
     def setup(self):
@@ -127,12 +134,69 @@ class MonomialEqualityMarginModel(Model):
         return [b == c * a]
 
 
+class MovedThroughEqualityModel(Model):
+    """W >= p + f*W moves f*W across; B == W carries it to the margin A - B."""
+
+    def setup(self):
+        a = Variable("A", "kg", value=100.0)
+        b, w = Variable("B", "kg"), Variable("W", "kg")
+        f, p = Variable("f", "", value=0.25), Variable("p", "kg", value=30.0)
+        self.cost = b
+        self.margin_objective = MarginObjective("margin", plus_var=a, minus_var=b)
+        return [w >= p + f * w, b == w]
+
+
+class SignomialMarginModel(Model):
+    "x + B >= c*A, with x capped: B = c*A - x_max, cost B, margin A - B"
+
+    def setup(self):
+        a, b = Variable("A", "kg", value=100.0), Variable("B", "kg")
+        x, x_max = Variable("x", "kg"), Variable("x_max", "kg", value=30.0)
+        c = Variable("c", "", value=0.8)
+        self.cost = b
+        self.margin_objective = MarginObjective("margin", plus_var=a, minus_var=b)
+        with SignomialsEnabled():
+            return [x + b >= c * a, x <= x_max]
+
+
+class SignomialEqualityMarginModel(Model):
+    "x + B = c*A, with x capped: B = c*A - x_max, cost B, margin A - B"
+
+    def setup(self):
+        a, b = Variable("A", "kg", value=100.0), Variable("B", "kg")
+        x, x_max = Variable("x", "kg"), Variable("x_max", "kg", value=30.0)
+        c = Variable("c", "", value=0.8)
+        self.cost = b
+        self.margin_objective = MarginObjective("margin", plus_var=a, minus_var=b)
+        with SignomialsEnabled():
+            return [SignomialEquality(x + b, c * a), x <= x_max]
+
+
+class FunctionGuessMarginModel(Model):
+    "k <= exp(B): B = ln k, cost B, margin A - B"
+
+    def setup(self):
+        a, b = Variable("A", "", value=5.0), Variable("B", "")
+        k = Variable("k", "", value=2.0)
+        self.cost = b
+        self.margin_objective = MarginObjective("margin", plus_var=a, minus_var=b)
+        return [k <= exp_guess(b, 1)]
+
+
 # ---------------------------------------------------------------------------
 # Helper: solve with perturbed constant for finite-difference validation
 # ---------------------------------------------------------------------------
 
 
-def _fd_margin_sens(model_cls, const_name, eps=0.005):
+def _solve(m):
+    return m.solve(verbosity=0)
+
+
+def _localsolve(m):
+    return m.localsolve(verbosity=0, reltol=1e-12)
+
+
+def _fd_margin_sens(model_cls, const_name, eps=0.005, solve=_solve):
     """Return finite-difference ∂(margin)/∂c for constant `const_name`."""
     c0 = None
 
@@ -145,7 +209,7 @@ def _fd_margin_sens(model_cls, const_name, eps=0.005):
                 c0 = float(fixed[vk])
                 m.substitutions[vk] = fixed[vk] * factor
                 break
-        return m.solve(verbosity=0).derived.value
+        return solve(m).derived.value
 
     fd_log = (margin_at(1 + eps) - margin_at(1 - eps)) / (2 * eps)
     return fd_log / c0
@@ -375,3 +439,22 @@ def test_monomial_equality_margin_fd():
         assert abs(sens - fd) / max(abs(sens), 1e-10) < 1e-3, (
             f"FD check failed for {vk.name}: computed={sens:.4g}, fd={fd:.4g}"
         )
+
+
+@pytest.mark.parametrize(
+    ("model_cls", "solve"),
+    [
+        (MovedThroughEqualityModel, _solve),
+        (SignomialMarginModel, _localsolve),
+        (SignomialEqualityMarginModel, _localsolve),
+        (FunctionGuessMarginModel, _localsolve),
+    ],
+)
+def test_margin_fd(model_cls, solve):
+    """A margin's adjoint goes back through the same stages as lambda: a
+    constant moved across sides, a signomial's split, a local approximation."""
+    derived = solve(model_cls()).derived
+    assert derived.sensitivities
+    for vk, sens in derived.sensitivities.items():
+        fd = _fd_margin_sens(model_cls, vk.name, solve=solve)
+        assert sens == pytest.approx(fd, rel=1e-4), vk.name
