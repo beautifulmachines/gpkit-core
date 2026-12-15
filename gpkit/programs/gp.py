@@ -26,11 +26,12 @@ from ..exceptions import (
     UnboundedGP,
     UnknownInfeasible,
 )
+from ..nomials.constraints import SingleEquationConstraint
 from ..nomials.map import DIMLESS_QUANTITY
 from ..solutions import MarginSolution, Sensitivities, Solution, SolveStatus
 from ..solvers import default_solver
 from ..util.lineage import lineagestr
-from ..util.small_classes import CootMatrix, SolverLog
+from ..util.small_classes import CootMatrix, HashVector, SolverLog
 from ..util.small_scripts import appendsolwarning
 from ..varmap import Substitutions, VarMap
 
@@ -52,6 +53,23 @@ class MonoEqualityIndexes:
     def __init__(self):
         self.all = set()
         self.first_half = set()
+
+
+def _link_up(c):
+    "What c stands in for: its parent, else the constraint that generated it"
+    return c.parent if c.parent is not None else c.generated_by
+
+
+def _side_duals(side, la, point, v_ss, local=None):
+    """la times each of side's elasticities: those of its local approximation
+    if it had one, else at point; each is added into v_ss by its exponents"""
+    duals = []
+    for exp, elasticity in side.elasticities(point):
+        elasticity = local[exp] if local else elasticity
+        duals.append(la * elasticity)
+        for vk, x in exp.items():
+            v_ss[vk] = la * elasticity * x + v_ss.get(vk, 0)
+    return duals
 
 
 def _senss_by_key(model, constraint_senss) -> dict:
@@ -299,10 +317,6 @@ class GeometricProgram:
         cost_hmap = cost.hmap.sub(self.substitutions, cost.vks)
         if not all(0 < c < np.inf for c in cost_hmap.values()):
             raise InvalidPosynomial("a GP's cost needs positive, finite coefficients")
-        # Substitution can merge cost monomials, so the solved nu is indexed over
-        # fewer terms than the cost was written with; this maps one back onto the
-        # other, as a constraint's pmap does for its own hmap.
-        self.cost_pmap = cost_hmap.mmap(cost.hmap)
         hmapgen = ConstraintSet.as_hmapslt1(constraints, self.substitutions)
         self.hmaps = [cost_hmap] + list(hmapgen)
         self.gen()  # Generate various maps into the posy- and monomials
@@ -477,42 +491,43 @@ class GeometricProgram:
             )
         return result
 
-    def _calculate_sensitivities(self, la, nu, varvals) -> Sensitivities:
-        "The solution's Sensitivities, from the solver's lambda and nu."
-        nu_by_posy = [nu[mi] for mi in self.data.m_idxs]
-        cost_nu = np.zeros(len(self.cost.hmap))
-        for i, mmap in enumerate(self.cost_pmap):
-            for idx, fraction in mmap.items():
-                cost_nu[idx] += fraction * nu_by_posy[0][i]
-        cost_senss = sum(nu_i * exp for (nu_i, exp) in zip(cost_nu, self.cost.hmap))
-        gpv_ss = cost_senss.copy()
-        constraint_senss = {}
-        constraint_terms = {}
-        absv_ss = {vk: abs(x) for vk, x in cost_senss.items()}
+    def _calculate_sensitivities(self, la, varvals) -> Sensitivities:
+        """The solution's Sensitivities, from the solver's lambda.
 
-        # Group each hmap's (la, nu) by the root constraint that owns it --
-        # a constraint owning more than one hmap (e.g. MonomialEquality's
-        # l_over_r/r_over_l) gets a single, pure sens_from_dual call with
-        # all of its duals passed together, rather than one call per hmap.
-        roots = {}
-        for las, nus, hmap in zip(la[1:], nu_by_posy[1:], self.hmaps[1:]):
-            c = hmap
-            while getattr(c, "parent", None) is not None:
-                c = c.parent  # parents get their sens_from_dual used...
-            las_list, nus_list = roots.setdefault(c, ([], []))
-            las_list.append(las)
-            nus_list.append(nus)
+        Each solved posynomial's lambda goes back up the steps that made it
+        from a written constraint (see `la_from`). There, every monomial of
+        each side as written gets lambda times its elasticity: the one a local
+        approximation was built with, if it was, else at the solution. They are
+        plus on the less side, minus on the greater."""
+        cost_v_ss = HashVector()
+        cost_terms = _side_duals(self.cost, 1.0, varvals, cost_v_ss)
+        gpv_ss = cost_v_ss.copy()
+        absv_ss = {vk: abs(x) for vk, x in cost_v_ss.items()}
 
-        for c, (las_list, nus_list) in roots.items():
-            v_ss, c_senss, c_terms = c.sens_from_dual(las_list, nus_list, varvals)
-            for vk, x in v_ss.items():
+        lams, sided = defaultdict(float), {}
+        for la_i, hmap in zip(la[1:], self.hmaps[1:]):
+            c, lam, local = hmap.parent, la_i * hmap.la_scale, {}
+            while isinstance(up := _link_up(c), SingleEquationConstraint):
+                local |= c.local_elasticities
+                lam, c = up.la_from(c, lam, varvals), up
+            key = c if up is None else up  # one with no written relation is named
+            lams[key] += lam  # an equality's two directions, signed, add up
+            sided[key] = c, local
+
+        constraint_senss, constraint_terms = {}, {}
+        for key, lam in lams.items():
+            (c, local), key.v_ss = sided[key], HashVector()
+            sign = -1 if c.oper == ">=" else 1  # +1 where the left is the less side
+            constraint_terms[key] = tuple(
+                _side_duals(c.left, sign * lam, varvals, key.v_ss, local.get("left"))
+                + _side_duals(
+                    c.right, -sign * lam, varvals, key.v_ss, local.get("right")
+                )
+            )
+            constraint_senss[key] = lam
+            for vk, x in key.v_ss.items():
                 gpv_ss[vk] = x + gpv_ss.get(vk, 0)
                 absv_ss[vk] = abs(x) + absv_ss.get(vk, 0)
-            while getattr(c, "generated_by", None) is not None:
-                c = c.generated_by  # ...while generated_bys are just labels
-            constraint_senss[c] = c_senss
-            if c_terms is not None:  # None where the written terms have no duals
-                constraint_terms[c] = c_terms
 
         # A computed value's sensitivity passes to its inputs
         computed_senss = {}
@@ -526,7 +541,7 @@ class GeometricProgram:
         return Sensitivities(
             constraints_by_key=_senss_by_key(self.model, constraint_senss),
             terms_by_key=_senss_by_key(self.model, constraint_terms),
-            cost_terms=tuple(cost_nu),
+            cost_terms=tuple(cost_terms),
             models=_senss_by_model(self.model, constraint_senss),
             variables=VarMap(gpv_ss),
             variablerisk=VarMap(absv_ss),
@@ -767,7 +782,7 @@ class GeometricProgram:
             cost=float(solver_out.cost) * (self.cost.units or DIMLESS_QUANTITY),
             primal=VarMap(zip(self.vars, np.exp(primal))),
             constants=VarMap(self.substitutions),
-            sens=self._calculate_sensitivities(solver_out.la, solver_out.nu, varvals),
+            sens=self._calculate_sensitivities(solver_out.la, varvals),
             meta={
                 "soltime": solver_out.meta["soltime"],
                 "warnings": {},

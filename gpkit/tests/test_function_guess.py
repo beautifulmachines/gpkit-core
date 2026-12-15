@@ -63,6 +63,23 @@ class TestShield:
         (key,) = [k for k, c in keyed_constraints(m) if c is dose]
         assert sol.sens.constraints_by_key[key] == pytest.approx(1 / LN_K, rel=1e-4)
 
+    def test_its_argument_gets_lambda_times_the_slope(self, solver):
+        """dlog exp(m)/dlog m = m, ln K at the optimum: the less side's one term
+        gets lambda, 1/ln K, and the argument -lambda*ln K = -1."""
+        m, _, _ = shield()
+        sol = m.localsolve(solver=solver, verbosity=0)
+        ((_, terms),) = sol.sens.terms_by_key.items()
+        assert terms == pytest.approx((1 / LN_K, -1), rel=1e-4)
+
+    def test_unconverged_it_is_the_solved_gps_sensitivity(self, solver):
+        """Duals go back through the tangent as built, at the previous solve,
+        not re-measured at this one: the free t's column still sums to 0, and
+        t = ln K/mu gives mu its -1, however loose reltol is."""
+        m, _, v = shield()
+        sol = m.localsolve(solver=solver, verbosity=0, reltol=1e-2)
+        assert sol.sens.variables[v["t"]] == pytest.approx(0, abs=1e-6)
+        assert sol.sens.variables["mu"] == pytest.approx(-1, abs=1e-6)
+
     def test_a_guess_far_too_low_overflows_clearly(self, solver):
         m, _, _ = shield(guess=1)
         with pytest.raises(OverflowError, match="a guess nearer the solution"):
@@ -75,6 +92,8 @@ class TestShield:
         ir = m.to_ir()["constraints"]
         (entry,) = [e for e in ir.values() if e["type"] == "FunctionGuessInequality"]
         assert entry["right"]["ast"]["op"] == "exp_guess"
+        (argument,) = entry["right"]["argument"]["terms"]  # mu*t, which duals index
+        assert argument["exps"] == {"mu": 1, "t": 1}
 
 
 class TestWrittenForm:

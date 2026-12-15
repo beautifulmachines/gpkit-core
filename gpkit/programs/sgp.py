@@ -296,7 +296,7 @@ solutions and can be solved with 'Model.solve()'.""")
         approximated = approximate(self.sgpconstraints, point)
         if hasattr(self.slack, "key"):  # PCCP: each may slacken by C
             approximated = [
-                self._slackened(Posynomial(hmaplt1), gpc.generated_by)
+                self._slackened(hmaplt1, gpc)
                 for gpc in approximated
                 for hmaplt1 in gpc.as_hmapslt1({})
             ]
@@ -307,8 +307,8 @@ solutions and can be solved with 'Model.solve()'.""")
             **self.gpkwargs,
         )
 
-    def _slackened(self, posy, sgpconstraint):
-        "posy <= C, standing in for sgpconstraint"
-        constraint = posy <= self.slack
-        constraint.generated_by = sgpconstraint
+    def _slackened(self, hmaplt1, gpc):
+        "hmaplt1 <= C, standing in for one of gpc's posynomials <= 1"
+        constraint = Posynomial(hmaplt1) <= self.slack
+        constraint.generated_by, constraint.la_scale = gpc, hmaplt1.la_scale
         return constraint

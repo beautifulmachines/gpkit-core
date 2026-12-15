@@ -352,10 +352,10 @@ def test_margin_and_sensitivities_are_order_independent():
     derived_first = gp1._compute_margin_sensitivity(
         out1.nu, varvals1, model.margin_objective
     )
-    gp1._calculate_sensitivities(out1.la, out1.nu, varvals1)  # normal order
+    gp1._calculate_sensitivities(out1.la, varvals1)  # normal order
 
     gp2, out2, varvals2 = _solve_raw(model)
-    gp2._calculate_sensitivities(out2.la, out2.nu, varvals2)  # reversed order
+    gp2._calculate_sensitivities(out2.la, varvals2)  # reversed order
     derived_second = gp2._compute_margin_sensitivity(
         out2.nu, varvals2, model.margin_objective
     )

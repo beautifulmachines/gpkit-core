@@ -1,7 +1,5 @@
 """Signomial, Posynomial, and Monomial classes"""
 
-from collections import defaultdict
-
 import numpy as np
 
 from .. import units
@@ -16,7 +14,7 @@ from ..varkey import VarKey
 from ..varmap import VarSet
 from .constraints import SingleEquationConstraint
 from .core import Nomial
-from .map import NomialMap
+from .map import NomialMap, fold_fixed
 
 
 class Signomial(Nomial):
@@ -117,6 +115,20 @@ class Signomial(Nomial):
             elif c < 0:
                 ny[exp] = -c  # -c to keep it a posynomial
         return Posynomial(py) if py else 0, Posynomial(ny) if ny else 0
+
+    def _term_values(self, point):
+        "Each term's value at point, which sets every variable in it"
+        return [fold_fixed(exp, c, point)[1] for exp, c in self.hmap.items()]
+
+    def value_at(self, point):
+        "This nomial's value at point, which sets every variable in it"
+        return sum(self._term_values(point))
+
+    def elasticities(self, point):
+        "dlog(self)/dlog(term) at point, for each term: its share of the value"
+        values = self._term_values(point)
+        total = sum(values)
+        return [(exp, value / total) for exp, value in zip(self.hmap, values)]
 
     def sub(self, substitutions, require_positive=True):
         """Returns a nomial with substitued values.
@@ -333,7 +345,7 @@ class Monomial(Posynomial):
 class ScalarSingleEquationConstraint(SingleEquationConstraint):
     "A SingleEquationConstraint with scalar left and right sides."
 
-    generated_by = v_ss = parent = child = generated = None
+    v_ss = child = generated = None
 
     def __init__(self, left, oper, right):
         lr = [left, right]
@@ -391,18 +403,21 @@ class PosynomialInequality(ScalarSingleEquationConstraint):
         self.unsubbed = self._gen_unsubbed(p_lt, m_gt)
 
     def _simplify_posy_ineq(self, hmap, pmap=None, fixed=None):
-        "Simplify a posy <= 1 by moving constants to the right side."
+        """Simplify a posy <= 1 by moving its constant k to the right side.
+
+        Returns the simplified posy and 1 - k, the share of the less side kept:
+        moving terms across sides scales lambda by its reciprocal."""
         if not hmap:
-            return None  # all terms zeroed out → constraint is 0 ≤ 1 (tautological)
+            return None, 1  # all terms zeroed out → 0 ≤ 1 (tautological)
         if EMPTY_HV not in hmap:
-            return hmap
+            return hmap, 1
         coeff = 1 - hmap[EMPTY_HV]
         if pmap is not None:  # note constant term's mmap
             const_idx = list(hmap.keys()).index(EMPTY_HV)
             self.const_mmap = self.pmap.pop(const_idx)
             self.const_coeff = coeff
         if coeff >= -self.feastol and len(hmap) == 1:
-            return None  # a tautological monomial!
+            return None, 1  # a tautological monomial!
         if coeff < -self.feastol:
             msg = f"'{self}' is infeasible by {-coeff * 100:.3g}%"
             if fixed:
@@ -417,7 +432,7 @@ class PosynomialInequality(ScalarSingleEquationConstraint):
         scaled = hmap / coeff
         scaled.units = hmap.units
         del scaled[EMPTY_HV]
-        return scaled
+        return scaled, coeff
 
     def _gen_unsubbed(self, p_lt, m_gt):
         """Returns the unsubstituted posys <= 1.
@@ -446,55 +461,37 @@ class PosynomialInequality(ScalarSingleEquationConstraint):
                 hmap[new_exp] += val
             else:
                 hmap[new_exp] = val
-        hmap = self._simplify_posy_ineq(hmap)
-        return [Posynomial(hmap)] if hmap else []
+        hmap, kept = self._simplify_posy_ineq(hmap)
+        if hmap is None:
+            return []
+        hmap.kept = kept
+        return [Posynomial(hmap)]
 
     def as_hmapslt1(self, substitutions):
-        "Returns the posys <= 1 representation of this constraint."
+        """Returns the posys <= 1 representation of this constraint. Each has
+        .la_scale, which takes its lambda to this constraint's: 1/(the share of
+        the less side kept on it), negated for an equality's reverse direction."""
         out = []
-        for posy in self.unsubbed:
+        for posy, sign in zip(self.unsubbed, (1, -1)):
             hmap = posy.hmap.sub(substitutions, posy.vks, parsedsubs=True)
             self.pmap = hmap.mmap(posy.hmap)
             del hmap.expmap, hmap.csmap  # needed only for the mmap call above
-            hmap = self._simplify_posy_ineq(hmap, self.pmap, substitutions)
+            hmap, kept = self._simplify_posy_ineq(hmap, self.pmap, substitutions)
             if hmap is not None:
                 if not all(0 < c < np.inf for c in hmap.values()):
                     raise InvalidGPConstraint(
                         f"'{self}' needs positive, finite coefficients"
                     )
                 hmap.parent = self
+                # with no substitutions hmap may be posy.hmap itself, so the
+                # share kept at construction lives apart from la_scale
+                hmap.la_scale = sign / (posy.hmap.kept * kept)
                 out.append(hmap)
         return out
 
-    def sens_from_dual(self, las, nus, _):
-        """Returns the variable/constraint/term sensitivities from lambda/nu
-
-        The returned nu indexes the monomials of this constraint's `p/m <= 1`
-        form -- the less-than side's terms as written -- so substitution's
-        merging is undone through `pmap` first. The greater-than side gets no
-        entry of its own: it reaches the solver as one monomial, so its weight is
-        `la`, the sum of nu.
-        """
-        (la,) = las
-        (nu,) = nus
-        (presub,) = self.unsubbed
-        if hasattr(self, "pmap"):
-            nu_ = np.zeros(len(presub.hmap))
-            for i, mmap in enumerate(self.pmap):
-                for idx, percentage in mmap.items():
-                    nu_[idx] += percentage * nu[i]
-            if hasattr(self, "const_mmap"):
-                scale = (1 - self.const_coeff) / self.const_coeff
-                for idx, percentage in self.const_mmap.items():
-                    nu_[idx] += percentage * la * scale
-            nu = nu_
-        self.v_ss = HashVector()
-        if self.generated_by:
-            self.generated_by.v_ss = self.v_ss
-        for nu_i, exp in zip(nu, presub.hmap):
-            for vk, x in exp.items():
-                self.v_ss[vk] = nu_i * x + self.v_ss.get(vk, 0)
-        return self.v_ss, la, nu
+    def la_from(self, child, la, _point):
+        "lambda for this constraint, from that of child: PCCP's slackened hmap"
+        return la * child.la_scale
 
 
 class MonomialEquality(PosynomialInequality):
@@ -524,18 +521,6 @@ class MonomialEquality(PosynomialInequality):
         'A constraint not guaranteed to be satisfied evaluates as "False".'
         return bool(self.left.c == self.right.c and self.left.exp == self.right.exp)
 
-    def sens_from_dual(self, las, nus, _):  # noqa: ARG002
-        """Returns the variable/constraint/term sensitivities from lambda/nu
-
-        An equality has one multiplier, signed by which direction is pressured. The
-        solver sees two opposed inequalities; only their duals' difference is unique.
-        """
-        la_lr, la_rl = las  # l_over_r, r_over_l -- see _gen_unsubbed
-        la = la_lr - la_rl
-        (exp,) = self.unsubbed[0].hmap
-        self.v_ss = exp * la
-        return self.v_ss, la, np.array([la])
-
 
 class SignomialInequality(ScalarSingleEquationConstraint):
     """A constraint of the general form posynomial >= posynomial
@@ -561,12 +546,18 @@ class SignomialInequality(ScalarSingleEquationConstraint):
             pgt, plt = self.left, self.right
         else:
             raise ValueError(f"operator {self.oper} is not supported.")
-        if self.guess is not None and (shared := set(plt.hmap) & set(pgt.hmap)):
+        shared = set(plt.hmap) & set(pgt.hmap)
+        if self.guess is not None and shared:
             terms = ", ".join(str(Monomial(NomialMap({e: 1}))) for e in shared)
             raise ValueError(
                 f"{terms} appears on both sides of {self}; cancel it and"
                 " guess the shares of what remains"
             )
+        # whether splitting into posy <= negy leaves each side as written, so
+        # that an approximation of one describes the other
+        self.split_as_written = not shared and all(
+            c > 0 for side in (plt, pgt) for c in side.hmap.values()
+        )
         with SignomialsEnabled():
             self.unsubbed = [plt - pgt]
 
@@ -605,49 +596,7 @@ class SignomialInequality(ScalarSingleEquationConstraint):
         p_ineq = PosynomialInequality(posy, "<=", negy)
         p_ineq.parent = self
         self.child = p_ineq
-        (siglt0_us,) = self.unsubbed
-        siglt0_hmap = siglt0_us.hmap.sub(substitutions, siglt0_us.vks)
-        negy_hmap = NomialMap()
-        posy_hmaps = defaultdict(NomialMap)
-        for o_exp, exp in siglt0_hmap.expmap.items():
-            if exp == negy.exp:
-                negy_hmap[o_exp] = -siglt0_us.hmap[o_exp]
-            else:
-                posy_hmaps[exp - negy.exp][o_exp] = siglt0_us.hmap[o_exp]
-        self._mons = [
-            Monomial(NomialMap({k: v})) for k, v in (posy / negy).hmap.items()
-        ]
-        self._negysig = Signomial(negy_hmap, require_positive=False)
-        self._coeffsigs = {
-            exp: Signomial(hmap, require_positive=False)
-            for exp, hmap in posy_hmaps.items()
-        }
         return p_ineq.as_hmapslt1(substitutions)
-
-    def sens_from_dual(self, las, nus, varvals):
-        """Each solved monomial i is coeff_i/negy, with dual nu[i], so
-           dlog(Obj)/dlog(var) = sum_i nu[i] * (dlog(coeff_i) - dlog(negy))
-        where dlog(sum of terms)/dlog(var) is the sum of each term's share
-        times var's exponent in it.
-        """
-        (la,) = las
-        (nu,) = nus
-        self.v_ss = {}
-        weighted = [(self._negysig, -sum(nu))]
-        weighted += [(self._coeffsigs[m.exp], n) for m, n in zip(self._mons, nu)]
-        for sig, weight in weighted:
-            values = [
-                c * np.prod([np.float64(varvals[vk]) ** x for vk, x in exp.items()])
-                for exp, c in sig.hmap.items()
-            ]
-            total = sum(values)
-            for exp, value in zip(sig.hmap, values):
-                for vk, x in exp.items():
-                    dlog = weight * x * value / total
-                    self.v_ss[vk] = dlog + self.v_ss.get(vk, 0)
-        # No per-term duals: nu here indexes the substituted posy/negy monomials
-        # rather than the terms as written (#324).
-        return self.v_ss, la, None
 
     def gt_shares(self, x0=None):
         """Shares of the greater-than side: measured at x0 where x0 determines
@@ -667,7 +616,11 @@ class SignomialInequality(ScalarSingleEquationConstraint):
         if shares is None:
             # default guess of 1.0 for unspecified negy variables
             shares = negy.shares_at({vk: x0.get(vk, 1) for vk in negy.vks})
-        return PosynomialInequality(posy, "<=", shares.lower_bound())
+        gpc = PosynomialInequality(posy, "<=", shares.lower_bound())
+        if self.split_as_written:
+            greater = "left" if self.oper == ">=" else "right"
+            gpc.local_elasticities = {greater: dict(shares.elasticities())}
+        return gpc
 
 
 class SingleSignomialEquality(SignomialInequality):
@@ -692,7 +645,21 @@ class SingleSignomialEquality(SignomialInequality):
         posy, negy = siglt0.posy_negy()
         # default guess of 1.0 for unspecified negy variables
         x0 = {vk: x0.get(vk, 1) for vk in siglt0.vks}
-        return posy.mono_lower_bound(x0) == negy.mono_lower_bound(x0)
+        lt, gt = posy.shares_at(x0), negy.shares_at(x0)
+        gpc = lt.lower_bound() == gt.lower_bound()
+        if self.split_as_written:
+            gpc.local_elasticities = {
+                "left": dict(lt.elasticities()),
+                "right": dict(gt.elasticities()),
+            }
+        return gpc
+
+    def la_from(self, _child, la, point):
+        """lambda for this constraint, from that of child, whose sides both
+        approximate the split's: the split moved terms across sides"""
+        (siglt0,) = self.unsubbed
+        posy, _ = siglt0.posy_negy()
+        return la * self.left.value_at(point) / posy.value_at(point)
 
 
 class Shares:
@@ -721,6 +688,10 @@ class Shares:
             raise ValueError(
                 f"guessed terms combine into fewer terms: {self.posynomial}"
             )
+
+    def elasticities(self):
+        "Each term's share, which is the bound's dlog/dlog of that term"
+        return [(term.exp, w) for term, w in self.weights.items()]
 
     def lower_bound(self):
         "Monomial lower bound on the posynomial, exact at these shares"

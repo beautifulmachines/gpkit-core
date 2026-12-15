@@ -52,8 +52,8 @@ class Sensitivities:
     "Container for a Solution's sensitivities"
 
     constraints_by_key: dict  # {ConstraintKey: sensitivity}; the model has the math
-    terms_by_key: dict  # {ConstraintKey: (nu, ...)} -- per monomial, as written
-    cost_terms: tuple  # (nu, ...) over the cost's terms; sums to 1
+    terms_by_key: dict  # {ConstraintKey: (dual, ...)} -- per monomial, both sides
+    cost_terms: tuple  # (dual, ...) over the cost's terms; sums to 1
     models: dict
     variables: VarMap
     variablerisk: VarMap  # only used for breakdowns
@@ -228,13 +228,14 @@ class Solution:
         than restating it: structure stays in the model IR, values are in each
         variable's declared units, and anything empty is omitted.
 
-        `sensitivities.terms` and `cost_terms` are the per-monomial duals, nu.
-        Each indexes its nomial's less-than side as the model IR serializes it;
-        the greater-than side gets none, reaching the solver as a single monomial
-        whose weight is the sum -- so `sum(terms[ref]) == constraints[ref]`, and a
-        term's share of its constraint is nu/that sum. A constraint is absent from
-        `terms` when its written terms have no duals, as a condensed signomial's
-        do not.
+        `sensitivities.terms` and `cost_terms` are the per-monomial duals: a
+        constraint's lambda (1 for the cost) times each written monomial's
+        elasticity, dlog(side)/dlog(monomial), at the solution. A constraint's
+        index its sides as the model IR serializes them, left then right, a
+        function's side by its argument; they are positive on the less-than side
+        and negative on the greater. So the less side's sum to
+        `constraints[ref]`, and summing dual times exponents over every
+        constraint and the cost gives `variables`.
 
         `sensitivities.computed` holds each computed value's sensitivity and its
         log-derivative with respect to each constant it reads; `variables` omits

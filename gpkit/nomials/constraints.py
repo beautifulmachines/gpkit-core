@@ -16,9 +16,22 @@ class SingleEquationConstraint(Rendered, ReprMixin):
     "Constraint expressible in a single equation."
 
     func_opers: ClassVar = {"<=": le, ">=": ge, "=": eq}
+    # the links from a constraint the solver gets up to the one written
+    parent = generated_by = None
+    # {"left" or "right": {exp: elasticity}}: what a local approximation of a
+    # written side used for its monomials
+    local_elasticities: ClassVar = {}
 
     def __init__(self, left, oper, right):
         self.left, self.oper, self.right = left, oper, right
+
+    def la_from(self, child, la, point):
+        """lambda for this constraint, from that of child, the GP constraint
+        (less side on the left) standing in for it. Moving terms across sides
+        scales lambda by (less side before)/(less side after); approximating
+        the greater side at the point leaves it alone."""
+        less = self.right if self.oper == ">=" else self.left
+        return la * less.value_at(point) / child.left.value_at(point)
 
     def to_ir(self):
         "Serialize the common constraint structure to an IR dict."
