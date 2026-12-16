@@ -29,6 +29,7 @@ from ..ast_nodes import (
 )
 from ..constraints.loose import Loose
 from ..constraints.tight import Tight
+from ..margin_objective import MarginObjective
 from ..model import Model
 from ..nomials import ArrayVariable, NomialArray, Variable, exp_guess, guess
 from ..units import DimensionalityError, units, ureg
@@ -565,6 +566,30 @@ class _Scope:
         "Whether key has a value: its own, or one set on it or its whole vector."
         return key.value is not None or bool({key, key.veckey} & self.values.keys())
 
+    def objective(self, s):
+        "The cost s minimizes, and its MarginObjective if it is a margin."
+        if s.sense == "margin":
+            return self.margin(s)
+        cost = self.eval(s.expr, s)
+        return 1 / cost if s.sense == "maximize" else cost, None
+
+    def margin(self, s):
+        "maximize margin A - B minimizes B, A being fixed: B and its MarginObjective."
+        e = s.expr
+        if not (isinstance(e, ast.BinOp) and isinstance(e.op, ast.Sub)):
+            raise self.error("a margin is written maximize margin A - B", s)
+        plus, minus = self.eval(e.left, s), self.eval(e.right, s)
+        if not (isinstance(plus, Variable) and isinstance(minus, Variable)):
+            raise self.error("a margin is the difference of two variables", s)
+        if not self.fixed(plus.key):
+            raise self.error(
+                f"a margin is taken from a fixed value: fix {plus.key.name}", s
+            )
+        try:
+            return minus, MarginObjective(ast.unparse(e), plus, minus)
+        except ValueError as err:
+            raise self.error(str(err), s) from None
+
     def check_reached(self, used):
         "Every free variable here and below is in a constraint or the objective."
         for key, s in self.own.items():
@@ -861,10 +886,11 @@ def _problem(module, pdef, modules, settings):
         root.apply(s)
     root.check_inputs()
     (objective,) = objectives
-    cost = root.eval(objective.expr, objective)
-    model = root.node(cost=cost if objective.sense == "minimize" else 1 / cost)
+    cost, margin = root.objective(objective)
+    model = root.node(cost=cost)
     root.check_reached(model.problem_varkeys())
     model.substitutions.update(root.values)
+    model.margin_objective = margin
     # every name is read now, the objective's too
     model._gpm_source = json.dumps(_Source(module, modules).document(pdef, root))
     return model

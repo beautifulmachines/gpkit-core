@@ -359,6 +359,12 @@ def test_a_zero_allowance_sensitivity_is_unknown():
     assert last.endswith("unknown")
 
 
+def test_its_two_variables_share_units():
+    "A margin subtracts their values, so 1 kg - 1 g would read as 0."
+    with pytest.raises(ValueError, match="different units"):
+        MarginObjective("m", Variable("A", "kg"), Variable("B", "g"))
+
+
 def test_to_ir_includes_margin_objective():
     """to_ir() includes margin_objective dict with correct refs."""
     model = SimpleMarginModel()

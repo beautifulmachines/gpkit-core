@@ -479,6 +479,40 @@ class TestAnonymousProblem:
         assert cost(build(tmp_path, text)) == pytest.approx(20)
 
 
+class TestMargin:
+    "maximize margin A - B minimizes B under a fixed A, and reports A - B"
+
+    TEXT = """\
+        model M
+          A = 100 [kg]
+          c = 0.8
+          B [kg]
+          mass: B >= c*A
+        problem M
+          maximize margin A - B
+        """
+
+    def test_it_reports_the_margin_and_its_sensitivities(self, tmp_path):
+        derived = build(tmp_path, self.TEXT).solve(verbosity=0).derived
+        assert (derived.name, derived.units) == ("A - B", "kg")
+        assert derived.value == pytest.approx(20)
+        senss = {vk.name: s for vk, s in derived.sensitivities.items()}
+        assert senss == pytest.approx({"A": 0.2, "c": -100})
+
+    @pytest.mark.parametrize(
+        ("old", "new", "match"),
+        [
+            ("A - B", "A / B", "written maximize margin A - B"),
+            ("A - B", "A - 2*B", "difference of two variables"),
+            ("A = 100 [kg]", "A [kg]", "from a fixed value: fix A"),
+            ("B [kg]", "B [g]", "different units"),
+        ],
+    )
+    def test_errors(self, tmp_path, old, new, match):
+        with pytest.raises(GPMError, match=match):
+            build(tmp_path, self.TEXT.replace(old, new))
+
+
 PUMPS = """\
 model Point
   uses Q [m^3/s]

@@ -136,6 +136,19 @@ class TestFile:
             """)
         assert show(c.expr) == "y >= a * x + b"
 
+    @pytest.mark.parametrize(
+        ("line", "sense", "expr"),
+        [
+            ("maximize margin A - B", "margin", "A - B"),
+            ("maximize margin", "maximize", "margin"),
+            ("maximize margin * x", "maximize", "margin * x"),
+        ],
+    )
+    def test_a_name_after_margin_makes_a_margin(self, line, sense, expr):
+        (problem,) = parse(f"model M\nproblem M\n  {line}").problems
+        (objective,) = problem.body
+        assert (objective.sense, show(objective.expr)) == (sense, expr)
+
 
 class TestDeclarations:
     def test_variables(self):

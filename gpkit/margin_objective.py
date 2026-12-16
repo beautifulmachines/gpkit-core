@@ -23,3 +23,5 @@ class MarginObjective:
             self.plus_var = self.plus_var.key
         if hasattr(self.minus_var, "key"):
             self.minus_var = self.minus_var.key
+        if self.plus_var.units != self.minus_var.units:
+            raise ValueError(f"{self.name}: its two variables have different units")
