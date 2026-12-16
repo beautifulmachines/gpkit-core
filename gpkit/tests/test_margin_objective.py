@@ -30,7 +30,7 @@ class Spar(Model):
         area = Variable("A", "m^2", "spar wetted area", value=1.0)
         self.m = Variable("m", "kg", "spar mass", growth=0.20)
         self.cost = self.m
-        return self.m.grown_from(rho * t * area)
+        return [self.m >= rho * t * area]
 
 
 class WingBudget(Model):
@@ -57,7 +57,7 @@ class WingBudget(Model):
             minus_var=self.m,
         )
         return [
-            self.m.grown_from(self.spar1.m + self.spar2.m),
+            self.m >= self.spar1.m + self.spar2.m,
             self.m <= m_budget,
             self.spar1,
             self.spar2,
@@ -344,6 +344,19 @@ def test_growth_allowance_margin_fd():
         assert abs(sens - fd) / max(abs(sens), 1e-10) < 1e-2, (
             f"FD check failed for {vk.name} ({vk.ref}): computed={sens:.4g}, fd={fd:.4g}"
         )
+
+
+def test_a_zero_allowance_sensitivity_is_unknown():
+    """At f = 0 the allowance terms drop, so its derivative is unknown, not 0."""
+    model = WingBudget()
+    fraction = model.m.key.growth_fraction
+    model.substitutions[fraction] = 0
+    derived = model.solve(verbosity=0).derived
+    assert np.isnan(derived.sensitivities[fraction])
+    assert derived.to_ir()["sensitivities"][fraction.ref] is None
+    last = derived.table().splitlines()[-1]
+    assert "f_growth_m" in last
+    assert last.endswith("unknown")
 
 
 def test_to_ir_includes_margin_objective():

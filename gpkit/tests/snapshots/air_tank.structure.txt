@@ -10,6 +10,7 @@
   free  r_m
   free  t
   free  p
+  fixed f_growth_m
   fixed rho
   fixed SF
   fixed sigma
@@ -21,6 +22,6 @@
   cons  p⋅r/(2⋅t⋅sigma/SF) + 0.1⋅p⋅SF/sigma ≤ 1
   cons  t ≥ t_min
   cons  r_m ≥ r + t/2
-  cons  m ≥ rho⋅(4⋅π⋅r_m²⋅t + π⋅t³/3)
+  cons  m ≥ rho⋅(4⋅π⋅r_m²⋅t + π⋅t³/3)⋅(1 + f_growth_m)
   cons (asme_range)  t ≤ 0.356⋅r
   cons (asme_range)  p ≤ 0.665⋅sigma/SF

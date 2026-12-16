@@ -60,11 +60,13 @@ class Statement:
 
 @dataclass(frozen=True)
 class Var(Statement):
-    "name [units], or name(shape) [units]: a variable the model owns, free."
+    """name [units], or name(shape) [units]: a variable the model owns, free.
+    growth f after the units declares its growth allowance."""
 
     name: str
     units: str  # "" when written without brackets
     shape: ast.expr | None
+    growth: float | None = None
 
 
 @dataclass(frozen=True)
@@ -386,7 +388,7 @@ class _Parser:
         eq = _find(toks, "=")
         if eq is not None:
             return self.assignment(toks[:eq], toks[eq + 1 :], common)
-        return Var(*self.declared(toks, ln.line, var=True), **common)
+        return self.var_statement(toks, common)
 
     def constraint(self, toks, ln, check, common, unlabeled):
         "label: relation, an unlabeled member of a group, or a group's label."
@@ -409,6 +411,17 @@ class _Parser:
         numbers = itertools.count()
         members = tuple(self.statement(m, unlabeled=numbers) for m in ln.block)
         return Group(name, members, check=check, **common)
+
+    def var_statement(self, toks, common):
+        "name [units], with growth f after the units if it has an allowance."
+        growth = None
+        if len(toks) > 2 and toks[-2].string == "growth":
+            if toks[-1].type != tokenize.NUMBER:
+                raise self.error(
+                    "growth is followed by a number: growth 0.1", common["line"]
+                )
+            growth, toks = float(toks[-1].string), toks[:-2]
+        return Var(*self.declared(toks, common["line"], var=True), growth, **common)
 
     def uses_statement(self, toks, common):
         return Use(*self.declared(toks[1:], common["line"]), **common)

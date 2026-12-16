@@ -32,6 +32,7 @@ from ..constraints.tight import Tight
 from ..model import Model
 from ..nomials import ArrayVariable, NomialArray, Variable, exp_guess, guess
 from ..units import DimensionalityError, units, ureg
+from ..varkey import growth_fraction_name
 from .parse import (
     Assign,
     Constraint,
@@ -202,6 +203,13 @@ def _kind(s):
     return "submodel" if _places(s) else "named expression"
 
 
+def _fraction_names(lines):
+    "(name, statement) for the fraction each growth declaration in lines names."
+    for s in lines:
+        if isinstance(s, Var) and s.growth is not None:
+            yield growth_fraction_name(s.name), s
+
+
 def _places(s):
     "Whether an assignment places a submodel: calls something not built in."
     return (
@@ -226,9 +234,15 @@ def _mismatch(old, new):
 
 
 def _check_replacement(definition, old, new):
-    "An override keeps the kind it replaces, and a variable's units and shape."
+    "An override keeps the kind it replaces, and a variable's units, shape and growth."
     if why := _mismatch(old, new):
         raise definition.error(f"override {new.name} {why}", new)
+    if (growth := getattr(old, "growth", None)) != getattr(new, "growth", None):
+        raise definition.error(
+            f"override {new.name} must keep its growth ({growth or 'none'});"
+            f" set {growth_fraction_name(new.name)} to change an allowance",
+            new,
+        )
 
 
 def _units(s):
@@ -403,6 +417,10 @@ class _Scope:
                 self.sets.append(s)
             else:
                 self.statements[s.name] = s
+        for name, s in _fraction_names(lines):
+            if name in self.statements:
+                raise self.error(f"{name} is {s.name}'s growth fraction", s)
+            self.statements[name] = s
 
     def check_args(self, placer):
         "Each argument names something here a value can be given to, or errs where given."
@@ -448,10 +466,20 @@ class _Scope:
             raise self.error(f"{name} depends on itself: {chain}", statement)
         self.resolving.append(name)
         try:
-            self.resolved[name] = self.resolve(statement)
+            if name == statement.name:
+                self.resolved[name] = self.resolve(statement)
+            else:
+                self.resolved[name] = self.fraction(name, statement)
         finally:
             self.resolving.pop()
         return self.resolved[name]
+
+    def fraction(self, name, s):
+        "The fixed fraction growth variable s declares, which an argument may set."
+        fraction = Variable(self[s.name].key.growth_fraction)
+        if name in self.args:
+            self.set(fraction, self.args[name], s, self.at[name])
+        return fraction
 
     def param(self, s):
         """A param's value: set by path from above, an argument, or its default.
@@ -564,12 +592,16 @@ class _Scope:
         "A variable this scope owns; an argument sets its value."
         units = None if units in ("", "-") else units
         kw = {"lineage": self.path, "value": value}
+        if isinstance(s, Var) and s.growth is not None:
+            kw["growth"] = s.growth
         if shape is None:
             v = Variable(s.name, units, s.description, **kw)
             self.own[v.key] = s
         else:
             v = ArrayVariable(shape, s.name, units, s.description, **kw)
             self.own.update((e.key, s) for e in np.ravel(v))
+        if v.key.growth is not None:  # its fraction is declared with it
+            self.own[v.key.growth_fraction] = s
         if s.name in self.args:
             self.set(v, self.args[s.name], s, self.at[s.name])
         return v
@@ -962,6 +994,8 @@ class _Source:
             if isinstance(s, Set):
                 continue
             names[s.name] = [_written_kind(s), s.line]
+            for name, _ in _fraction_names([s]):
+                names[name] = ["data", s.line]
             if isinstance(s, Group):
                 for m in s.members:
                     member = (
@@ -1014,6 +1048,7 @@ class _Source:
         if d not in self.declared:
             body, _ = d.body()
             self.declared[d] = {s.name: s for s in body if not isinstance(s, Set)}
+            self.declared[d].update(_fraction_names(body))
         return self.declared[d]
 
 

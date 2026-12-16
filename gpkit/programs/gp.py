@@ -688,9 +688,8 @@ class GeometricProgram:
             pywarnings.simplefilter("ignore")
             for vk in list(const_senss):
                 c_val = float(self.substitutions[vk])
-                # Zero-valued constants have undefined log-space sensitivity; skip.
-                if c_val:
-                    const_senss[vk] /= c_val
+                # at zero, the terms c scales were dropped, so its derivative is unknown
+                const_senss[vk] = const_senss[vk] / c_val if c_val else np.nan
 
         units = unitstr(plus_vk) if plus_vk.units else ""
         return MarginSolution(

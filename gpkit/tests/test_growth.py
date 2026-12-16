@@ -1,238 +1,227 @@
-"""Test growth allowance metadata, helper, and theta singleton."""
+"""Growth allowances: declared on a variable, grown where it stands alone on
+the greater side of an inequality."""
 
 import pickle
 
 import pytest
 
-from gpkit import Model, Var, Variable, VarKey, units
-from gpkit.nomials.growth import theta
+from gpkit import (
+    Model,
+    SignomialEquality,
+    SignomialsEnabled,
+    Var,
+    Variable,
+    VarKey,
+    VectorVariable,
+    guess,
+)
+from gpkit.constraints.relax import ConstantsRelaxed, ConstraintsRelaxed
+from gpkit.exceptions import DuplicatePath
+from gpkit.toml import apply_subs
 
 
-class TestGrowthVarKeyField:
-    """VarKey carries an optional growth-fraction metadata field."""
+def kg(sol, var):
+    "var's value in sol, in kg."
+    return sol[var].to("kg").magnitude
 
-    def test_growth_kwarg_stored_on_varkey(self):
-        vk = VarKey("m", units="kg", growth=0.25)
-        assert vk.growth == 0.25
 
-    def test_growth_defaults_to_none(self):
-        vk = VarKey("m", units="kg")
-        assert vk.growth is None
+class Wing(Model):
+    "Test fixture: wing mass over an estimate, with a 25% growth allowance."
 
-    def test_growth_survives_pickle(self):
+    m = Var("kg", "wing mass", growth=0.25)
+
+    def setup(self):
+        e = Variable("e", "kg", "estimate", value=100)
+        self.cost = self.m
+        return [self.m >= e]
+
+
+class TestDeclaration:
+    "growth is part of a variable's declaration."
+
+    def test_survives_pickle(self):
         vk = VarKey("m", units="kg", growth=0.25)
         restored = pickle.loads(pickle.dumps(vk))
         assert restored.growth == 0.25
+        fraction = pickle.loads(pickle.dumps(vk.growth_fraction))
+        assert fraction.growth_of == vk
 
-
-class TestGrowthDoesNotAffectIdentity:
-    """Growth metadata is not part of canonical identity (ref/hash/eq)."""
-
-    def test_same_name_different_growth_are_equal(self):
+    def test_is_not_identity(self):
         a = VarKey("m", units="kg", growth=0.25)
         b = VarKey("m", units="kg", growth=0.30)
         assert a == b
         assert hash(a) == hash(b)
+        assert a.ref == "m"
 
-    def test_growth_does_not_appear_in_ref(self):
-        vk = VarKey("m", units="kg", growth=0.25)
-        assert "growth" not in vk.ref
-        assert "0.25" not in vk.ref
+    def test_fraction_is_fixed_at_the_declared_value(self):
+        fraction = Variable("m", "kg", growth=0.25).key.growth_fraction
+        assert fraction.name == "f_growth_m"
+        assert fraction.value == 0.25
+        assert fraction.units is None
 
-
-class TestGrowthKwargOnVariable:
-    """Variable accepts growth=... and threads it to its VarKey."""
-
-    def test_variable_accepts_growth_kwarg(self):
-        m = Variable("m", "kg", growth=0.25)
-        assert m.key.growth == 0.25
-
-    def test_variable_without_growth_has_none(self):
-        m = Variable("m", "kg")
-        assert m.key.growth is None
-
-
-class TestSiblingDedup:
-    """Sibling Variables constructed twice yield equal VarKeys."""
-
-    def test_sibling_construction_idempotent(self):
-        m = Variable("m", "kg", growth=0.25)
-        a = Variable("m_growth", "kg", lineage=m.key.lineage)
-        b = Variable("m_growth", "kg", lineage=m.key.lineage)
-        assert a.key == b.key
-        assert hash(a.key) == hash(b.key)
-        assert a.key.ref == b.key.ref
-
-    def test_distinct_parents_yield_distinct_siblings(self):
-        m = Variable("m", "kg", growth=0.25)
-        p = Variable("P", "W", growth=0.10)
-        m_growth = Variable("m_growth", "kg", lineage=m.key.lineage)
-        p_growth = Variable("P_growth", "W", lineage=p.key.lineage)
-        assert m_growth.key != p_growth.key
-
-
-class TestThetaSingleton:
-    """A single shared theta variable scales every growth allowance."""
-
-    def test_theta_is_singleton(self):
-        a = theta()
-        b = theta()
-        assert a.key == b.key
-
-    def test_theta_default_value_is_one(self):
-        assert theta().key.value == 1.0
-
-    def test_theta_lineage(self):
-        assert theta().key.lineage == (("growth", 0),)
-        assert theta().key.name == "theta"
-
-    def test_theta_is_dimensionless(self):
-        assert theta().key.units is None
-
-    def test_doubling_theta_doubles_allowance(self):
-        m = Variable("m", "kg", growth=0.25)
-        e = Variable("e", "kg", value=100)
-        model = Model(m, m.grown_from(e))
-        model.substitutions[theta().key] = 2.0
-        sol = model.solve(verbosity=0)
-        assert sol[m.growth].to("kg").magnitude == pytest.approx(50.0)
-        assert sol[m].to("kg").magnitude == pytest.approx(150.0)
-
-
-class TestSiblingsInUniqueVarkeys:
-    """Auto-generated siblings must appear in model.own_varkeys.
-
-    Tools like gpkit.toml.apply_subs look variables up by name in
-    own_varkeys; siblings absent from that set are silently skipped.
-    """
-
-    def _build_wing(self):
-        class Wing(Model):
-            "Test fixture: wing mass with declared growth."
-
-            m: Variable
-
-            def setup(self):
-                self.m = Variable("m", "kg", "wing mass", growth=0.25)
-                e = Variable("e", "kg", value=100)
-                self.cost = self.m
-                return self.m.grown_from(e)
-
-        return Wing()
-
-    def test_growth_sibling_in_own_varkeys(self):
-        wing = self._build_wing()
-        names = {vk.name for vk in wing.own_varkeys}
-        assert "m_growth" in names
-
-    def test_fraction_sibling_in_own_varkeys(self):
-        wing = self._build_wing()
-        names = {vk.name for vk in wing.own_varkeys}
-        assert "f_growth_m" in names
-
-    def test_apply_subs_can_override_fraction(self):
-        from gpkit.toml import apply_subs  # noqa: PLC0415
-
-        wing = self._build_wing()
-        apply_subs(wing, {"Wing": {"f_growth_m": 0.50}})
-        sol = wing.solve(verbosity=0)
-        assert sol[wing.m].to("kg").magnitude == pytest.approx(150.0, rel=1e-4)
-
-
-class TestVarDescriptorGrowth:
-    """The Var class-level descriptor accepts and propagates growth=..."""
-
-    def test_var_descriptor_accepts_growth(self):
-        class Wing(Model):
-            "Test fixture: wing mass with a 25% growth allowance."
-
-            m = Var("kg", "wing mass", growth=0.25)
-
-            def setup(self):
-                e = Variable("e", "kg", value=100)
-                self.cost = self.m
-                return self.m.grown_from(e)
-
+    def test_fraction_is_one_of_its_models_variables(self):
         wing = Wing()
-        assert wing.m.key.growth == 0.25
-        sol = wing.solve(verbosity=0)
-        assert sol[wing.m].to("kg").magnitude == pytest.approx(125.0, rel=1e-4)
+        assert wing.m.key.growth_fraction in wing.own_varkeys
+        apply_subs(wing, {"Wing": {"f_growth_m": 0.5}})
+        assert kg(wing.solve(verbosity=0), wing.m) == pytest.approx(150)
 
-    def test_var_descriptor_default_growth_is_none(self):
-        class Plain(Model):
-            "Test fixture: variable with no growth declared."
-
-            m = Var("kg", "plain mass")
+    def test_a_variable_at_the_fractions_path_is_refused(self):
+        class Clash(Model):
+            "Test fixture: a variable named as m's fraction."
 
             def setup(self):
-                self.cost = self.m
-                return [self.m >= 1 * units("kg")]
+                m = Variable("m", "kg", growth=0.25)
+                f = Variable("f_growth_m", value=0.1)
+                self.cost = m
+                return [m >= f * Variable("e", "kg", value=1)]
 
-        plain = Plain()
-        assert plain.m.key.growth is None
+        with pytest.raises(DuplicatePath, match="fraction of"):
+            Clash()
 
 
-class TestGrownFromHelper:
-    """m.grown_from(expr) emits the right constraint set."""
+class TestGrown:
+    "A growth variable alone on the greater side grows what bounds it."
 
-    def test_returns_plain_two_constraint_list(self):
+    def test_grows_by_its_fraction(self):
+        wing = Wing()
+        assert kg(wing.solve(verbosity=0), wing.m) == pytest.approx(125)
+
+    def test_prints_the_allowance(self):
+        m = Variable("m", "kg", growth=0.25)
+        a, b = Variable("a", "kg"), Variable("b", "kg")
+        assert str(m >= a + b) == "m ≥ (a + b)⋅(1 + f_growth_m)"
+
+    def test_either_direction(self):
         m = Variable("m", "kg", growth=0.25)
         e = Variable("e", "kg", value=100)
-        cs = m.grown_from(e)
-        assert isinstance(cs, list)
-        assert len(cs) == 2
+        assert kg(Model(m, [e <= m]).solve(verbosity=0), m) == pytest.approx(125)
 
-    def test_grown_from_without_growth_kwarg_raises(self):
-        m = Variable("m", "kg")
+    def test_zero_fraction_solves(self):
+        m = Variable("m", "kg", growth=0)
         e = Variable("e", "kg", value=100)
-        with pytest.raises(ValueError, match="growth"):
-            m.grown_from(e)
+        assert kg(Model(m, [m >= e]).solve(verbosity=0), m) == pytest.approx(100)
 
-    def test_sibling_names_follow_convention(self):
+    def test_zero_substitution_solves(self):
+        wing = Wing()
+        wing.substitutions[wing.m.key.growth_fraction] = 0
+        assert kg(wing.solve(verbosity=0), wing.m) == pytest.approx(100)
+
+    def test_vector_shares_a_scalar_fraction(self):
+        m = VectorVariable(3, "m", "kg", growth=0.25)
+        e = VectorVariable(3, "e", "kg", value=[10, 20, 30])
+        sol = Model(m.sum(), [m >= e]).solve(verbosity=0)
+        assert kg(sol, m) == pytest.approx([12.5, 25, 37.5], rel=1e-4)
+        assert {e.key.growth_fraction for e in m} == {m.key.growth_fraction}
+
+    def test_capability_knockdown(self):
+        "A knockdown is growth on the capability: I_geom must exceed I_req by f."
+        I_geom = Variable("I_geom", "m^4", growth=0.031)
+        I_req = Variable("I_req", "m^4", value=2e-6)
+        sol = Model(I_geom, [I_geom >= I_req]).solve(verbosity=0)
+        assert sol[I_geom].magnitude == pytest.approx(2e-6 * 1.031)
+
+    def test_each_lower_bound_is_grown(self):
         m = Variable("m", "kg", growth=0.25)
-        assert m.growth.key.name == "m_growth"
-        assert m.f_growth.key.name == "f_growth_m"
+        a = Variable("a", "kg", value=100)
+        b = Variable("b", "kg", value=80)
+        sol = Model(m, [m >= a, m >= b]).solve(verbosity=0)
+        assert kg(sol, m) == pytest.approx(125)
 
-    def test_sibling_units(self):
+    def test_signomial_less_side(self):
         m = Variable("m", "kg", growth=0.25)
-        assert m.growth.key.units == m.key.units
-        assert m.f_growth.key.units is None
+        a = Variable("a", "kg", value=100)
+        b = Variable("b", "kg")
+        cap = Variable("cap", "kg", value=20)
+        with SignomialsEnabled():
+            constraint = m >= a - b
+        sol = Model(m, [constraint, b <= cap]).localsolve(verbosity=0)
+        assert kg(sol, m) == pytest.approx(100, rel=1e-4)
 
-    def test_fraction_carries_growth_value(self):
-        m = Variable("m", "kg", growth=0.25)
-        assert m.f_growth.key.value == 0.25
-
-
-class TestSingleLevelSolve:
-    """End-to-end solve produces the expected growth-allowance bookkeeping."""
-
-    def test_default_theta_yields_125_percent_total(self):
+    def test_a_guess_holding_it_alone(self):
         m = Variable("m", "kg", growth=0.25)
         e = Variable("e", "kg", value=100)
-        sol = Model(m, m.grown_from(e)).solve(verbosity=0)
-        assert sol[m].to("kg").magnitude == pytest.approx(125.0, rel=1e-4)
-        assert sol[m.growth].to("kg").magnitude == pytest.approx(25.0, rel=1e-4)
-        assert sol[m.f_growth].magnitude == pytest.approx(0.25)
-        assert sol[theta()].magnitude == pytest.approx(1.0)
-
-    def test_matches_hand_rolled_equivalent(self):
-        m_auto = Variable("m", "kg", growth=0.25)
-        e_auto = Variable("e", "kg", value=100)
-        sol_auto = Model(m_auto, m_auto.grown_from(e_auto)).solve(verbosity=0)
-
-        m_hand = Variable("m_hand", "kg")
-        e_hand = Variable("e_hand", "kg", value=100)
-        m_growth_hand = Variable("m_growth_hand", "kg")
-        f_hand = Variable("f_hand", value=0.25)
-        sol_hand = Model(
-            m_hand,
-            [m_growth_hand >= f_hand * e_hand, m_hand >= e_hand + m_growth_hand],
-        ).solve(verbosity=0)
-
-        assert sol_auto[m_auto].to("kg").magnitude == pytest.approx(
-            sol_hand[m_hand].to("kg").magnitude
-        )
+        sol = Model(m, [guess({m: 1}) >= e]).solve(verbosity=0)
+        assert kg(sol, m) == pytest.approx(125, rel=1e-4)
 
 
-if __name__ == "__main__":
-    pytest.main([__file__, "-v"])
+class TestPlain:
+    "Everywhere else, a growth variable means its total."
+
+    def test_less_side(self):
+        m = Variable("m", "kg", growth=0.25)
+        e = Variable("e", "kg", value=100)
+        total = Variable("total", "kg")
+        sol = Model(total, [m >= e, total >= m]).solve(verbosity=0)
+        assert kg(sol, total) == pytest.approx(125)
+
+    def test_never_grown(self):
+        m = Variable("m", "kg", growth=0.25)
+        cap = Variable("cap", "kg", value=100)
+        sol = Model(1 / m, [m <= cap]).solve(verbosity=0)
+        assert kg(sol, m) == pytest.approx(100)
+
+
+class TestRefused:
+    "Any other form of growth variable on a greater side is refused."
+
+    @pytest.mark.parametrize(
+        "greater",
+        [
+            lambda m, _: 2 * m,
+            lambda m, s: m**2 / s,
+            lambda m, s: m * s,
+            lambda m, s: m / s,
+        ],
+    )
+    def test_other_forms(self, greater):
+        m = Variable("m", "kg", growth=0.25)
+        s = Variable("s", "kg")
+        with pytest.raises(TypeError, match="m declares growth"):
+            _ = greater(m, s) >= s
+
+    def test_monomial_equality(self):
+        m = Variable("m", "kg", growth=0.25)
+        with pytest.raises(TypeError, match="m declares growth"):
+            Model(m, [m == Variable("e", "kg")])
+
+    def test_vector_equality(self):
+        m = VectorVariable(2, "m", "kg", growth=0.25)
+        with pytest.raises(TypeError, match="m.* declares growth"):
+            Model(m.sum(), [m == VectorVariable(2, "e", "kg")])
+
+    def test_signomial_equality(self):
+        m = Variable("m", "kg", growth=0.25)
+        a, b = Variable("a", "kg"), Variable("b", "kg")
+        with SignomialsEnabled(), pytest.raises(TypeError, match="m declares growth"):
+            SignomialEquality(m, a + b)
+
+    def test_a_guess_holding_it_with_another_term(self):
+        m = Variable("m", "kg", growth=0.25)
+        a, e = Variable("a", "kg"), Variable("e", "kg")
+        with pytest.raises(TypeError, match="m declares growth"):
+            _ = guess({m: 0.5, a: 0.5}) >= e
+
+    def test_comparing_it_isnt_a_constraint(self):
+        "== also compares, as list membership does: refused only in a model"
+        m, a = Variable("m", "kg", growth=0.25), Variable("a", "kg")
+        assert m in [a, m]
+        assert [a, m].index(m) == 1
+
+
+class TestRelaxed:
+    "Relaxing a grown constraint keeps its allowance and doesn't refuse it."
+
+    def test_constraints_relaxed(self):
+        m = Variable("m", "kg", growth=0.25)
+        e = Variable("e", "kg", value=100)
+        cap = Variable("cap", "kg", value=100)
+        relaxed = ConstraintsRelaxed([m >= e, m <= cap])
+        sol = Model(relaxed.relaxvars.prod(), relaxed).solve(verbosity=0)
+        assert kg(sol, m) == pytest.approx(125**0.5 * 100**0.5, rel=1e-3)
+
+    def test_a_fixed_growth_variable_freed(self):
+        m = Variable("m", "kg", growth=0.25, value=100)
+        e = Variable("e", "kg", value=100)
+        relaxed = ConstantsRelaxed([m >= e], include_only=["m"])
+        sol = Model(relaxed.relaxvars.prod(), relaxed).solve(verbosity=0)
+        assert kg(sol, m) == pytest.approx(125, rel=1e-3)

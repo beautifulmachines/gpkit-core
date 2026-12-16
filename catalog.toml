@@ -10,6 +10,7 @@ gpm = "gpkit/examples/minimal.gpm"
 [[models]]
 id = "air_tank"
 gpm = "gpkit/examples/air_tank.gpm"
+budget_vars = ["m"]
 
 [[models]]
 id = "beam"

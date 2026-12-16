@@ -409,7 +409,7 @@ class GrowthSpar(Model):
         e = Variable("e", "kg", "spar nominal estimate", value=50)
         self.m = Variable("m", "kg", "spar mass", growth=0.20)
         self.cost = self.m
-        return self.m.grown_from(e)
+        return [self.m >= e]
 
 
 class GrowthSkin(Model):
@@ -437,7 +437,7 @@ class GrowthWing(Model):
         self.m = Variable("m", "kg", "wing mass", growth=0.10)
         self.cost = self.m
         return [
-            self.m.grown_from(self.spar1.m + self.spar2.m),
+            self.m >= self.spar1.m + self.spar2.m,
             self.spar1,
             self.spar2,
         ]
@@ -456,7 +456,7 @@ class GrowthMixedWing(Model):
         self.m = Variable("m", "kg", "wing mass", growth=0.10)
         self.cost = self.m
         return [
-            self.m.grown_from(self.spar.m + self.skin.m),
+            self.m >= self.spar.m + self.skin.m,
             self.spar,
             self.skin,
         ]
@@ -475,7 +475,7 @@ class BareParentGrowthChild(Model):
         self.m = Variable("m", "kg", "total mass")  # NO growth declared
         self.cost = self.m
         return [
-            self.m >= self.spar.m + self.skin.m,  # bare constraint, no grown_from
+            self.m >= self.spar.m + self.skin.m,  # m declares no growth
             self.spar,
             self.skin,
         ]
@@ -525,7 +525,7 @@ class TestBudgetWithGrowth:
         b = build_budget(model, sol, model.m)
         # spar_total = 60 each; wing_cbe constraint = 120; wing.m = 132
         # leaf cbe sum (recursive) = 50 + 50 = 100
-        # ga (recursive) = 132 - 100 = 32 (Wing.m_growth=12 + 2*Spar.m_growth=20)
+        # ga (recursive) = 132 - 100 = 32 (wing's 12 + two spars' 10 each)
         assert b.total == pytest.approx(132.0, rel=1e-4)
         assert b.cbe_total == pytest.approx(100.0, rel=1e-4)
         assert b.ga_total == pytest.approx(32.0, rel=1e-4)
@@ -538,7 +538,7 @@ class TestBudgetWithGrowth:
             assert node.cbe_value + node.ga_value == pytest.approx(node.value, rel=1e-4)
 
     def test_growth_leaf_keeps_named_var(self):
-        # GrowthSpar has m >= e + m_growth; e is a bare variable so its row
+        # GrowthSpar has m >= e·(1 + f); e is a bare variable so its row
         # is kept (the user named it for a reason).
         model = GrowthSpar()
         sol, _ = solve(model)
@@ -562,7 +562,7 @@ class TestBudgetWithGrowth:
                 area = Variable("A", "m^2", value=1e-4)
                 self.m = Variable("m", "kg", growth=0.20)
                 self.cost = self.m
-                return self.m.grown_from(rho * length * area)
+                return [self.m >= rho * length * area]
 
         model = GrowthCompoundExpr()
         sol, _ = solve(model)
@@ -697,7 +697,7 @@ def _walk_all_nodes(nodes):
 
 
 class TestBareParentWithGrowthChild:
-    """Budget correctly propagates growth through bare (no grown_from) parents."""
+    """Budget correctly propagates growth through parents that declare none."""
 
     def test_budget_has_growth_true(self):
         # Budget.has_growth must be True even though the top var declares no growth
@@ -833,7 +833,7 @@ class TestBudgetUnitMismatchCoeff:
 
             def setup(self):
                 self.m = Variable("m", "g", "part mass", growth=0.20)
-                return self.m.grown_from(Variable("e", "g", "estimate", value=5000))
+                return [self.m >= Variable("e", "g", "estimate", value=5000)]
 
         class Assembly(Model):
             "A kg total over a kg payload and a gram part."

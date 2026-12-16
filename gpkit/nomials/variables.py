@@ -22,6 +22,13 @@ def addmodelstodescr(descr, addtonamedvars=None):
             NamedVariables.namedvars[descr["lineage"]].append(addtonamedvars)
 
 
+def _declare_fraction(key):
+    "Make a growth variable's fraction one of its model's variables, as it is."
+    if key.growth is not None and NamedVariables.lineage:
+        fraction = Variable(key.growth_fraction)
+        NamedVariables.namedvars[NamedVariables.lineage].append(fraction)
+
+
 def _check_scalar_value(descr):
     "Refuse a value that is not one number, a quantity or a function."
     value = descr.get("value")
@@ -118,6 +125,8 @@ class Variable(Monomial):
             _check_scalar_value(descr)
             addmodelstodescr(descr, addtonamedvars=self)
             self.key = VarKey(**descr)
+            if self.key.idx is None:  # a vector's fraction is declared with it
+                _declare_fraction(self.key)
         hmap = NomialMap({HashVector({self.key: 1}): 1.0})
         hmap.units = self.key.units
         original_class = type(self)
@@ -151,31 +160,6 @@ class Variable(Monomial):
                 args = [{self: arg}]
         return Monomial.sub(self, *args, **kwargs)
 
-    # Growth-allowance interface. Helpers live in .growth (same package);
-    # imports are deferred to break the variables.py ↔ growth.py module-load
-    # cycle. Returns a plain list so this method stays inside the nomials
-    # layer (no constraints/ dependency); wrap with
-    # GrowthAllowance.make_constraints for slack-warning diagnostics.
-    def grown_from(self, expr):
-        "Return the two bookkeeping constraints for self's growth allowance."
-        from .growth import make_growth_constraints  # noqa: PLC0415
-
-        return make_growth_constraints(self, expr)
-
-    @property
-    def growth(self):
-        "The auto-generated allowance Variable sibling."
-        from .growth import sibling_growth  # noqa: PLC0415
-
-        return sibling_growth(self.key)
-
-    @property
-    def f_growth(self):
-        "The auto-generated fraction Variable sibling."
-        from .growth import sibling_fraction  # noqa: PLC0415
-
-        return sibling_fraction(self.key)
-
 
 class ArrayVariable(NomialArray):
     """A described vector of singlet Monomials:
@@ -202,6 +186,7 @@ class ArrayVariable(NomialArray):
         if values is not None:
             veckeydescr["value"] = values
         veckey = VarKey(**veckeydescr)
+        _declare_fraction(veckey)
 
         descr["veckey"] = veckey
         vl = np.empty(shape, dtype="object")

@@ -28,6 +28,11 @@ def decorated(name: str, idx=None, shape=(), excluded=()) -> str:
     return name
 
 
+def growth_fraction_name(name: str) -> str:
+    "The name of the fixed fraction a growth variable called name declares."
+    return f"f_growth_{name}"
+
+
 @dataclass(frozen=True, eq=False)
 class VarKey:
     """An object to correspond to each 'variable name'.
@@ -59,6 +64,7 @@ class VarKey:
     value: Any = None
     choices: tuple = None
     growth: float = None
+    growth_of: "VarKey" = None  # set on a growth fraction: the key it grows
 
     # Derived fields (computed in __post_init__)
     key: "VarKey" = field(default=None, init=False, repr=False)
@@ -135,6 +141,7 @@ class VarKey:
             "value": value,
             "choices": self.choices,
             "growth": self.growth,
+            "growth_of": self.growth_of,
         }
         return (VarKey, (), {k: v for k, v in state.items() if v is not None})
 
@@ -192,6 +199,18 @@ class VarKey:
         return ir
 
     @property
+    def growth_fraction(self):
+        "f_growth_<name>: the fixed fraction of this key's growth, linked to it by key."
+        parent = self.veckey or self  # a vector's elements share one fraction
+        return VarKey(
+            name=growth_fraction_name(parent.name),
+            lineage=parent.lineage,
+            label=f"growth allowance of {parent.name}, as a fraction",
+            value=parent.growth,
+            growth_of=parent,
+        )
+
+    @property
     def models(self):
         "Returns a tuple of just the names of models in self.lineage"
         return tuple(segments(self.lineage, modelnums=False))
@@ -207,5 +226,11 @@ class VarKey:
             raise DuplicatePath(
                 f"{self.ref} is declared twice, in [{self.unitrepr}] and "
                 f"[{other.unitrepr}]; each path must name only one variable"
+            )
+        if self.growth_of != other.growth_of:
+            grown = self.growth_of or other.growth_of
+            raise DuplicatePath(
+                f"{self.ref} is the fraction of {grown}'s growth, so no other "
+                "variable may be declared there"
             )
         return True

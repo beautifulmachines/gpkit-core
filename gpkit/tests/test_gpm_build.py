@@ -704,6 +704,7 @@ class TestExtends:
             ("override r [s]", r"override r must keep \[m\]"),
             ("override rho = 8 [kg/m^2]", r"override rho must keep \[kg/m\^3\]"),
             ("override t(2) [m]", "override t must keep its shape"),
+            ("override r [m] growth 0.1", r"override r must keep its growth \(none\)"),
         ],
     )
     def test_override_errors(self, tmp_path, line, match):
@@ -755,6 +756,55 @@ class TestReached:
             """
         library = "model Steel\n  rho = 8000 [kg/m^3]\n  E = 200 [GPa]\n"
         assert cost(build(tmp_path, main, mat=library)) == pytest.approx(8000)
+
+
+class TestGrowth:
+    "A growth declaration grows the variable's bounds and names its fraction"
+
+    PART = "model Part\n  m [kg] growth 0.1\n  e = 5 [kg]\n  mass: m >= e\n"
+
+    def top(self, place="Part()", sets=""):
+        "A problem whose cost is the mass of one placed Part."
+        return (
+            f"{self.PART}model Top\n  part = {place}\n  M [kg]\n"
+            f"  total: M >= part.m\nproblem Top\n{sets}  minimize M\n"
+        )
+
+    @pytest.mark.parametrize(
+        ("place", "sets", "expected"),
+        [
+            ("Part()", "", 5.5),
+            ("Part()", "  part.f_growth_m = 0\n", 5),
+            ("Part(f_growth_m = 0.5)", "", 7.5),
+        ],
+    )
+    def test_fraction_set_like_any_value(self, tmp_path, place, sets, expected):
+        model = build(tmp_path, self.top(place, sets))
+        assert cost(model) == pytest.approx(expected, rel=1e-4)
+
+    def test_budget_splits_nominal_and_growth(self, tmp_path):
+        model = build(tmp_path, self.PART + "problem Part\n  minimize m\n")
+        budget = model.budget(model.solve(verbosity=0), model.get_var("m"))
+        assert (budget.cbe_total, budget.ga_total) == pytest.approx((5, 0.5), rel=1e-4)
+
+    def test_a_name_taken_by_a_fraction(self, tmp_path):
+        text = self.PART + "  f_growth_m = 0.2\nproblem Part\n  minimize m\n"
+        with pytest.raises(GPMError, match="f_growth_m is m's growth fraction"):
+            build(tmp_path, text)
+
+    def test_an_override_keeps_growth(self, tmp_path):
+        child = 'model Big extends Part\n  override m [kg] "mass"\nproblem Big\n'
+        with pytest.raises(GPMError, match=r"must keep its growth \(0.1\)"):
+            build(tmp_path, self.PART + child + "  minimize m\n")
+        child = child.replace('[kg] "mass"', '[kg] growth 0.1 "mass"')
+        assert cost(build(tmp_path, self.PART + child + "  minimize m\n")) == (
+            pytest.approx(5.5, rel=1e-4)
+        )
+
+    def test_a_refused_form_names_the_variable(self, tmp_path):
+        text = self.PART.replace("m >= e", "2*m >= e") + "problem Part\n  minimize m\n"
+        with pytest.raises(GPMError, match=":4: m declares growth"):
+            build(tmp_path, text)
 
 
 def warned(sol, category):
