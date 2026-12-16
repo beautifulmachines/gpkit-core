@@ -446,13 +446,9 @@ def _term_is_var(term):
 
 
 def _is_allowance_term(term, parent_vk):
-    "True if *term* is the auto-generated growth allowance term of *parent_vk*."
-    if parent_vk.growth is None or len(term.exp) != 1:
-        return False
-    (vk,) = term.exp
-    if term.exp[vk] != 1:
-        return False
-    return vk.name == f"{parent_vk.name}_growth" and vk.lineage == parent_vk.lineage
+    "True if *term* holds *parent_vk*'s growth fraction: part of its allowance."
+    grown = parent_vk.veckey or parent_vk
+    return any(vk.growth_of == grown for vk in term.exp)
 
 
 def _is_redundant_compound_leaf(nodes):
@@ -463,9 +459,9 @@ def _is_redundant_compound_leaf(nodes):
 def _build_children(top_vk, lt, constraint, ctx):
     """Recursively build BudgetNode children from the lt side of a budget constraint.
 
-    When *top_vk* declares a growth allowance, the auto-generated allowance
-    term in its budget constraint is peeled off rather than rendered as a
-    child row — its value flows into the parent's ``ga_value`` instead.
+    When *top_vk* declares a growth allowance, the terms holding its fraction
+    are peeled off rather than rendered as child rows — their value flows into
+    the parent's ``ga_value`` instead.
 
     Returns ``(nodes, peeled_frac, slack_frac)``.  ``slack_frac`` is the
     constraint's relative slack (0 when tight) so callers don't have to

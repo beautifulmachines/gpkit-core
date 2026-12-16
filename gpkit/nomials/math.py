@@ -3,7 +3,7 @@
 import numpy as np
 
 from .. import units
-from ..ast_nodes import expr, to_ast, written_ast
+from ..ast_nodes import VarNode, expr, to_ast, written_ast
 from ..exceptions import InvalidGPConstraint, InvalidPosynomial, PrimalInfeasible
 from ..units import DimensionalityError
 from ..util.globals import NamedVariables, SignomialsEnabled
@@ -158,12 +158,12 @@ class Signomial(Nomial):
 
     def __le__(self, other):
         if isinstance(other, Numbers | Signomial):
-            return SignomialInequality(self, "<=", other)
+            return SignomialInequality(_grown(other, self), "<=", other)
         return NotImplemented
 
     def __ge__(self, other):
         if isinstance(other, Numbers | Signomial):
-            return SignomialInequality(self, ">=", other)
+            return SignomialInequality(self, ">=", _grown(self, other))
         return NotImplemented
 
     def __add__(self, other, rev=False):
@@ -260,7 +260,7 @@ class Posynomial(Signomial):
 
     def __le__(self, other):
         if isinstance(other, Numbers | Monomial):
-            return PosynomialInequality(self, "<=", other)
+            return PosynomialInequality(_grown(other, self), "<=", other)
         return NotImplemented
 
     # Posynomial.__ge__ falls back on Signomial.__ge__
@@ -334,12 +334,41 @@ class Monomial(Posynomial):
 
     def __ge__(self, other):
         if isinstance(other, Numbers | Posynomial):
-            return PosynomialInequality(self, ">=", other)
+            return PosynomialInequality(self, ">=", _grown(self, other))
         # elif isinstance(other, np.ndarray):
         #     return other.__le__(self, rev=True)
         return NotImplemented
 
     # Monomial.__le__ falls back on Posynomial.__le__
+
+
+def _grown(greater, less):
+    """The less side of a written inequality, times (1 + f) when its greater side
+    is a growth variable alone. Any other form of growth variable there is refused."""
+    vks = [vk for vk in getattr(greater, "vks", ()) if vk.growth is not None]
+    if not vks:
+        return less
+    vk = vks[0]
+    if list(greater.hmap.items()) == [({vk: 1}, 1)]:  # alone, power 1, coeff 1
+        fraction = vk.growth_fraction
+        hmap = NomialMap({HashVector({fraction: 1}): 1.0})
+        hmap.units = None
+        allowance = 1 + Monomial(hmap, ast=VarNode(fraction.ref))
+        return less * allowance if isinstance(less, Signomial) else allowance * less
+    raise TypeError(
+        f"{vk} declares growth, so on the greater side of an inequality it stands"
+        f" alone, as in {vk.name} >= ...; bound {greater} with another variable"
+    )
+
+
+def _refuse_growth(equality):
+    "An equality can't hold a growth variable: its total has no direction to grow."
+    for vk in equality.vks:
+        if vk.growth is not None:
+            raise TypeError(
+                f"{vk} declares growth, so it can't be in an equality;"
+                f" bound it with {vk.name} >= ..."
+            )
 
 
 class ScalarSingleEquationConstraint(SingleEquationConstraint):
@@ -362,10 +391,11 @@ class ScalarSingleEquationConstraint(SingleEquationConstraint):
 
     def relaxed(self, relaxvar):
         "Returns the relaxation of the constraint in a list."
+        # built directly: the operators would treat a grown constraint as written anew
         if self.oper == ">=":
-            return [relaxvar * self.left >= self.right]
+            return [type(self)(relaxvar * self.left, ">=", self.right)]
         if self.oper == "<=":
-            return [self.left <= relaxvar * self.right]
+            return [type(self)(self.left, "<=", relaxvar * self.right)]
         if self.oper == "=":
             return [
                 self.left <= relaxvar * self.right,
@@ -495,6 +525,7 @@ class MonomialEquality(PosynomialInequality):
 
     def __init__(self, left, right):
         ScalarSingleEquationConstraint.__init__(self, left, self.oper, right)
+        _refuse_growth(self)
         self.unsubbed = self._gen_unsubbed(self.left, self.right)
 
     def _gen_unsubbed(self, left, right):
@@ -624,6 +655,7 @@ class SingleSignomialEquality(SignomialInequality):
         if isinstance(right, Shares):
             raise TypeError("a guess is the greater-than side of an inequality")
         SignomialInequality.__init__(self, left, "<=", right)
+        _refuse_growth(self)
         self.oper = "="
 
     def as_hmapslt1(self, substitutions):  # noqa: ARG002

@@ -19,7 +19,6 @@ from gpkit import (
 )
 from gpkit.constraints.set import fixed_values
 from gpkit.exceptions import InvalidGPConstraint, InvalidPosynomial
-from gpkit.nomials.growth import theta
 from gpkit.tests.test_margin_objective import Spar
 from gpkit.toml import apply_subs, load_subs, save_subs
 from gpkit.units import DimensionalityError
@@ -672,9 +671,9 @@ class TestDeclaredValues:
 
     def test_a_growth_substitution_on_a_submodel_reaches_the_solve(self):
         spar = Spar()
-        spar.substitutions[theta()] = 0.5
+        spar.substitutions[spar.m.key.growth_fraction] = 0.1
         sol = Model(spar.m, [spar]).solve(verbosity=0)
-        assert mag(sol.cost) == pytest.approx(13.5 * (1 + 0.2 * 0.5))
+        assert mag(sol.cost) == pytest.approx(13.5 * (1 + 0.1))
 
     def test_a_freed_variable_round_trips_through_a_subs_file(self):
         s = _Owner()

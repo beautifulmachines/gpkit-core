@@ -30,7 +30,7 @@ class Spar(Model):
         area = Variable("A", "m^2", "spar wetted area", value=1.0)
         self.m = Variable("m", "kg", "spar mass", growth=0.20)
         self.cost = self.m
-        return self.m.grown_from(rho * t * area)
+        return [self.m >= rho * t * area]
 
 
 class WingBudget(Model):
@@ -57,7 +57,7 @@ class WingBudget(Model):
             minus_var=self.m,
         )
         return [
-            self.m.grown_from(self.spar1.m + self.spar2.m),
+            self.m >= self.spar1.m + self.spar2.m,
             self.m <= m_budget,
             self.spar1,
             self.spar2,

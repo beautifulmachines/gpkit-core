@@ -23,7 +23,7 @@ Constraints
    C ≥ 1
  "relaxed constraints":
    x ≤ C⋅x_max
-   x_min ≤ C⋅x
+   C⋅x ≥ x_min
 
         ┃┓
    Cost╺┫┃
@@ -34,11 +34,11 @@ Constraints
 
        ┃┓
        ┃┃
-       ┃┣╸x ≤ C⋅x_max
+       ┃┣╸C⋅x ≥ x_min
  Model╺┫┛
        ┃┓
        ┃┃
-       ┃┣╸x_min ≤ C⋅x
+       ┃┣╸x ≤ C⋅x_max
        ┃┛
 
 
@@ -63,8 +63,8 @@ C : 1.414
 
 Most Sensitive Constraints
 --------------------------
++0.5 : C⋅x ≥ x_min
 +0.5 : x ≤ C⋅x_max
-+0.5 : x_min ≤ C⋅x
 
 C (1.41)
   breaks down into:
@@ -73,7 +73,7 @@ C (1.41)
       { through a factor of 1/x_max (1, fixed) }
       breaks down into:
         x (1.41)
-          which in: x_min ≤ C⋅x (sensitivity +0.5)
+          which in: C⋅x ≥ x_min (sensitivity +0.5)
           breaks down into:
             { through a factor of 1/C (0.707) }
             x_min (2, fixed)
@@ -91,7 +91,7 @@ Constraints
    C[:] ≥ 1
  "relaxed constraints":
    x ≤ C[0]⋅x_max
-   x_min ≤ C[1]⋅x
+   C[1]⋅x ≥ x_min
 
       ┃┓
  Cost╺┫┃
@@ -102,7 +102,7 @@ Constraints
 
        ┃┓
        ┃┃
-       ┃┣╸x_min ≤ C[1]⋅x
+       ┃┣╸C[1]⋅x ≥ x_min
  Model╺┫┛
        ┃┓
        ┃┃
@@ -117,8 +117,8 @@ Relax.C[:].prod()⋅x^0.01 : 2
 WARNINGS
 --------
 Relaxed Constraints:
-   1:  100% relaxed, from     x >= x_min
-                       to x_min <= 2⋅x
+   1:  100% relaxed, from   x >= x_min
+                       to 2⋅x >= x_min
 
 Solution
 --------
@@ -132,7 +132,7 @@ C[:] : [ 1  2 ]
 
 Most Sensitive Constraints
 --------------------------
-+1    : x_min ≤ C[1]⋅x
++1    : C[1]⋅x ≥ x_min
 +0.99 : x ≤ C[0]⋅x_max
 [ +0.01  ~0    ] : C[:] ≥ 1
 

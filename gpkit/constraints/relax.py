@@ -2,7 +2,7 @@
 
 from dataclasses import replace
 
-from ..nomials import NomialArray, Variable, VectorVariable
+from ..nomials import NomialArray, PosynomialInequality, Variable, VectorVariable
 from ..util.globals import NamedVariables, SignomialsEnabled
 from ..util.small_scripts import appendsolwarning, mag
 from ..varmap import Substitutions, VarMap
@@ -222,7 +222,15 @@ class ConstantsRelaxed(ConstraintSet):
             new_lineage = (const.lineage or ()) + (self.lineage[-1],)
             # make the relaxation variable, free to get as large as it needs
             relaxvar = Variable(
-                replace(const, veckey=None, value=None, lineage=new_lineage, units=None)
+                replace(
+                    const,
+                    veckey=None,
+                    value=None,
+                    lineage=new_lineage,
+                    units=None,
+                    growth=None,
+                    growth_of=None,
+                )
             )
             relaxvars.append(relaxvar)
             # the newly freed const can acquire a new value
@@ -236,6 +244,8 @@ class ConstantsRelaxed(ConstraintSet):
                     veckey=None,
                     value=None,
                     lineage=new_lineage + (("OriginalValues", 0),),
+                    growth=None,
+                    growth_of=None,
                 )
             )
             substitutions.register_keys([newconst.key])
@@ -245,7 +255,8 @@ class ConstantsRelaxed(ConstraintSet):
             # is proportional to the value relaxvar, and it can't antirelax
             relaxation_constraints[str(const)] = [
                 relaxvar >= 1,
-                newconst / relaxvar <= freed,
+                # built directly: a freed growth variable's floor isn't grown
+                PosynomialInequality(freed, ">=", newconst / relaxvar),
                 freed <= newconst * relaxvar,
             ]
         ConstraintSet.__init__(
