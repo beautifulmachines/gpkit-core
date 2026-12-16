@@ -17,11 +17,12 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .ast_nodes import ExprNode, VarNode, variables_of, written_ast
+from .ast_nodes import ExprNode, VarNode, evaluate, variables_of, written_ast
 from .constraints.set import constraint_senss
 from .display.naming import DisplayScope
 from .display.render import TEXT, names_of, render_ast
 from .display.spelling import MUL
+from .nomials import Variable
 from .units import DimensionalityError, qty
 from .varkey import VarKey
 
@@ -75,27 +76,23 @@ def _collect_sum_terms(node):
     return [node]
 
 
-def _vks_of_ast_term(node, variables):
-    """Return frozenset of VarKeys referenced in a monomial AST term."""
-    if isinstance(node, VarNode):
-        return frozenset({variables[node.ref]})
-    if isinstance(node, ExprNode) and node.op in ("mul", "div"):
-        vks = set()
-        for child in node.children:
-            vks.update(_vks_of_ast_term(child, variables))
-        return frozenset(vks)
-    if isinstance(node, ExprNode) and node.op == "pow":
-        return _vks_of_ast_term(node.children[0], variables)
-    return frozenset()
+def _ast_term_exp(term, variables):
+    """The exponents of an addend as written: what keys its monomial in the
+    constraint. None for an addend with no variables, or more than one term."""
+    hmap = evaluate(term, lambda ref: Variable(variables[ref])).hmap
+    if len(hmap) != 1:
+        return None
+    (exp,) = hmap.keys()
+    return exp or None
 
 
 def _ast_label_map(lt, scope):
     """Build label and is_var_node maps from lt.ast.
 
-    Returns a pair ``(labels, is_var)`` where both are
-    ``{frozenset(varkeys): value}`` dicts.  ``labels`` maps to the display
-    string for each addend term; ``is_var`` maps to ``True`` when the AST
-    term is a bare VarNode (user wrote the variable directly, no scaling)
+    Returns a pair ``(labels, is_var)`` of dicts keyed by each addend's
+    exponents, the key its monomial has in ``lt.hmap``.  ``labels`` maps to the
+    display string for each addend term; ``is_var`` maps to ``True`` when the
+    AST term is a bare VarNode (user wrote the variable directly, no scaling)
     and ``False`` otherwise.  Both dicts are empty when lt has no AST.
     """
     variables = variables_of(lt)
@@ -106,10 +103,10 @@ def _ast_label_map(lt, scope):
     labels = {}
     is_var = {}
     for term in _collect_sum_terms(tree):
-        vks = _vks_of_ast_term(term, variables)
-        if vks:
-            labels[vks] = render_ast(term, TEXT, names)
-            is_var[vks] = isinstance(term, VarNode)
+        exp = _ast_term_exp(term, variables)
+        if exp is not None:
+            labels[exp] = render_ast(term, TEXT, names)
+            is_var[exp] = isinstance(term, VarNode)
     return labels, is_var
 
 
@@ -413,9 +410,8 @@ def _make_term(mon, hmap_units, ast_labels, ast_is_var, ctx):
     """Build _TermData for one monomial term."""
     (exp,) = mon.hmap.keys()
     coeff = mon.hmap[exp]
-    vks = frozenset(exp.keys())
-    ast_label = ast_labels.get(vks)
-    is_var_node = ast_is_var.get(vks)
+    ast_label = ast_labels.get(exp)
+    is_var_node = ast_is_var.get(exp)
     phys_coeff = (
         coeff if ast_label is not None else _physical_coeff(exp, coeff, hmap_units)
     )

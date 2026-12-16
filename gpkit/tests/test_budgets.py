@@ -1302,6 +1302,16 @@ class TestScaledTermNoRecursion:
         assert b.total == pytest.approx(5.0, rel=1e-4)
 
 
+def test_terms_over_the_same_variables_keep_their_own_labels():
+    r = Variable("r", value=2)
+    a = Variable("A", value=3)
+    w, m = Variable("W"), Variable("m")
+    model = Model(w, [w >= m + r * a + r * a**2, m >= 1])
+    sol = model.solve(verbosity=0)
+    rows = {c.label: c.value for c in build_budget(model, sol, w).children}
+    assert rows == pytest.approx({"m": 1, "r⋅A": 6, "r⋅A²": 18}, rel=1e-4)
+
+
 # ---------------------------------------------------------------------------
 # Tests: multiple budget constraints (issue #185)
 # ---------------------------------------------------------------------------
