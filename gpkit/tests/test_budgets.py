@@ -7,7 +7,7 @@ import warnings
 
 import pytest
 
-from gpkit import Model, Variable, VectorVariable, units
+from gpkit import Model, Variable, VectorVariable, exp_guess, units
 from gpkit.budgets import Budget, build_budget, find_budget_constraints
 from gpkit.constraints.set import constraint_keys, constraint_senss
 
@@ -158,6 +158,13 @@ class TestFindBudgetConstraints:
         _, lt, _ = matches[0]
         # m_min is a substituted constant, so lt has exactly one constant term
         assert len(lt.hmap) == 1
+
+    def test_skips_a_function_side(self):
+        x, y, w = Variable("x"), Variable("y"), Variable("w")
+        model = Model(w, [w >= x + y + 1, y <= exp_guess(x, 1), y >= 2])
+        sol = model.localsolve(verbosity=0)
+        budget = build_budget(model, sol, w)
+        assert len(budget.children) == 3
 
 
 # ---------------------------------------------------------------------------

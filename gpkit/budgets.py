@@ -21,6 +21,7 @@ from .ast_nodes import ast_from_terms
 from .constraints.set import constraint_senss
 from .display.naming import DisplayScope
 from .display.render import TEXT, names_of, render_ast
+from .nomials.math import Monomial
 from .units import DimensionalityError, qty
 from .varkey import VarKey
 
@@ -111,7 +112,7 @@ def find_budget_constraints(vk, csenss):
     matches = []
     for c, sens in csenss.items():
         gt, lt = _get_gt_lt(c)
-        if gt is None or len(gt.hmap) != 1:
+        if not isinstance(gt, Monomial):
             continue
         (exp,) = gt.hmap
         if dict(exp) == {vk: 1}:
