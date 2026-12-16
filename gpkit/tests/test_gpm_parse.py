@@ -144,6 +144,12 @@ class TestDeclarations:
         assert eta.units == ""
         assert (x.units, show(x.shape)) == ("m/s", "N - 1")
 
+    def test_growth_after_units(self):
+        m, f, v = body('m [kg] growth 0.1 "mass"\nf growth 0\nv(3) [N] growth 0.2')
+        assert m == Var("m", "kg", None, 0.1, line=2, description="mass")
+        assert (f.units, f.growth) == ("", 0)
+        assert (v.units, v.growth) == ("N", 0.2)
+
     def test_units_keep_their_spelling_and_a_space_multiplies(self):
         "Run together, N m would be Nm, which pint reads as number*meter"
         T, rho = body("T [N m]\nrho [kg/m^3]")
@@ -236,6 +242,8 @@ class TestErrors:
             ('c: x <= "y" + z', "a string can only end a line"),
             ("c: x <= [y for y in z]", "reserved word"),
             ("x y z", "can't read this line"),
+            ("m [kg] growth f", "growth is followed by a number"),
+            ("uses m [kg] growth 0.1", "can't read this line"),
         ],
     )
     def test_each_error_names_its_line(self, line, match):

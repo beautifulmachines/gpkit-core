@@ -28,6 +28,11 @@ def decorated(name: str, idx=None, shape=(), excluded=()) -> str:
     return name
 
 
+def growth_fraction_name(name: str) -> str:
+    "The name of the fixed fraction a growth variable called name declares."
+    return f"f_growth_{name}"
+
+
 @dataclass(frozen=True, eq=False)
 class VarKey:
     """An object to correspond to each 'variable name'.
@@ -198,8 +203,9 @@ class VarKey:
         "f_growth_<name>: the fixed fraction of this key's growth, linked to it by key."
         parent = self.veckey or self  # a vector's elements share one fraction
         return VarKey(
-            name=f"f_growth_{parent.name}",
+            name=growth_fraction_name(parent.name),
             lineage=parent.lineage,
+            label=f"growth allowance of {parent.name}, as a fraction",
             value=parent.growth,
             growth_of=parent,
         )

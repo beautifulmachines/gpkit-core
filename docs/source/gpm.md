@@ -88,6 +88,7 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 | form | what it is |
 |---|---|
 | `r [m] "radius"` | a variable this model owns, free |
+| `m [kg] growth 0.10` | a free variable with a growth allowance (see below) |
 | `rho = 800 [kg/m^3]` | a variable this model owns, with a default value |
 | `x(N) [m]` | a vector variable; its length is param arithmetic |
 | `V = m_air/rho` | a named expression: a monomial or posynomial, with no variable of its own |
@@ -204,6 +205,31 @@ name, like a variable's, so prose belongs in a description. A member of a group 
 unlabeled, and is then named by its position among the group's unlabeled members,
 `geometry[0]`; outside a group, an unlabeled constraint is an error. A constraint's ref is its
 scope's path plus its name, and sensitivities and checks are reported by that ref.
+
+## Growth allowances
+
+A growth allowance is a fraction a variable's total must exceed its estimate by: margin for
+mass that the estimate leaves out, or a knockdown on a capability. It's part of the variable's
+declaration, after its units:
+
+    m [kg] growth 0.10 "mass, with an allowance for fittings and welds"
+
+    mass: m >= m_shell + m_heads
+
+- **Grown:** a constraint where the variable stands alone on the greater side, by itself, to the
+  first power, with coefficient 1. `mass` becomes `m >= (m_shell + m_heads)*(1 + f_growth_m)`.
+- **Refused:** the variable on a greater side in any other form (`2*m`, `m^2`, `m*k`), or in an
+  equality.
+- **Plain:** every other use, where `m` means the total.
+
+`f_growth_m` is a fixed variable owned with `m`, so it can be set and swept like any other: `f_growth_m = 0`
+turns the allowance off, and the model still solves. A vector's elements share one fraction. When
+`m` has several lower bounds, each is grown. A budget of `m` splits its value into nominal and
+growth columns: growth is the terms holding `f_growth_m`, so it is exactly `f_growth_m` times
+the nominal.
+
+A knockdown is growth on the capability: `I_geom [m^4] growth 0.03` with `I_geom >= I_req`
+makes the geometry provide 3% more than required.
 
 ## Computed values
 

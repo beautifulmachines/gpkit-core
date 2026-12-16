@@ -32,6 +32,7 @@ from ..constraints.tight import Tight
 from ..model import Model
 from ..nomials import ArrayVariable, NomialArray, Variable, exp_guess, guess
 from ..units import DimensionalityError, units, ureg
+from ..varkey import growth_fraction_name
 from .parse import (
     Assign,
     Constraint,
@@ -403,6 +404,12 @@ class _Scope:
                 self.sets.append(s)
             else:
                 self.statements[s.name] = s
+        for s in lines:  # a growth declaration names its fraction too
+            if isinstance(s, Var) and s.growth is not None:
+                name = growth_fraction_name(s.name)
+                if name in self.statements:
+                    raise self.error(f"{name} is {s.name}'s growth fraction", s)
+                self.statements[name] = s
 
     def check_args(self, placer):
         "Each argument names something here a value can be given to, or errs where given."
@@ -448,10 +455,20 @@ class _Scope:
             raise self.error(f"{name} depends on itself: {chain}", statement)
         self.resolving.append(name)
         try:
-            self.resolved[name] = self.resolve(statement)
+            if name == statement.name:
+                self.resolved[name] = self.resolve(statement)
+            else:
+                self.resolved[name] = self.fraction(name, statement)
         finally:
             self.resolving.pop()
         return self.resolved[name]
+
+    def fraction(self, name, s):
+        "The fixed fraction growth variable s declares, which an argument may set."
+        fraction = Variable(self[s.name].key.growth_fraction)
+        if name in self.args:
+            self.set(fraction, self.args[name], s, self.at[name])
+        return fraction
 
     def param(self, s):
         """A param's value: set by path from above, an argument, or its default.
@@ -564,12 +581,16 @@ class _Scope:
         "A variable this scope owns; an argument sets its value."
         units = None if units in ("", "-") else units
         kw = {"lineage": self.path, "value": value}
+        if isinstance(s, Var) and s.growth is not None:
+            kw["growth"] = s.growth
         if shape is None:
             v = Variable(s.name, units, s.description, **kw)
             self.own[v.key] = s
         else:
             v = ArrayVariable(shape, s.name, units, s.description, **kw)
             self.own.update((e.key, s) for e in np.ravel(v))
+        if v.key.growth is not None:  # its fraction is declared with it
+            self.own[v.key.growth_fraction] = s
         if s.name in self.args:
             self.set(v, self.args[s.name], s, self.at[s.name])
         return v
@@ -962,6 +983,8 @@ class _Source:
             if isinstance(s, Set):
                 continue
             names[s.name] = [_written_kind(s), s.line]
+            if isinstance(s, Var) and s.growth is not None:
+                names[growth_fraction_name(s.name)] = ["data", s.line]
             if isinstance(s, Group):
                 for m in s.members:
                     member = (

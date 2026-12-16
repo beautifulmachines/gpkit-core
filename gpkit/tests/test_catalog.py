@@ -36,7 +36,7 @@ from gpkit.util.small_scripts import mag
 # directly in their catalog.toml entries instead.
 _EXPECTED_COSTS = {
     "minimal": (1, 1e-6),
-    "air_tank": (2.1388, 1e-3),  # just above the thin wall's 1.5*pV*rho*SF/sigma
+    "air_tank": (2.3526, 1e-3),  # just above 1.5*pV*rho*SF/sigma, plus 10% growth
     "beam": (32.633, 1e-3),
     "pipeline": (391108.9, 0.001),
     "uav": (7105.40, 0.001),  # the thesis's 3731 N + 3374 N, to its 4 digits
