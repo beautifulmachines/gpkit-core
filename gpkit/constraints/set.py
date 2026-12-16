@@ -286,6 +286,13 @@ class ConstraintSet(list, ReprMixin):
 
     def _update(self, constraint):
         "Update parameters with a given constraint"
+        if getattr(constraint, "oper", None) == "=":
+            for vk in constraint.vks:
+                if vk.growth is not None:  # its total has no direction to grow
+                    raise TypeError(
+                        f"{vk} declares growth, so it can't be in an equality;"
+                        f" bound it with {vk.name} >= ..."
+                    )
         self.vks.update(constraint.vks)
         self.substitutions.register_keys(constraint.vks)
         if hasattr(constraint, "substitutions"):

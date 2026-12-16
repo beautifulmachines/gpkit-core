@@ -228,6 +228,9 @@ turns the allowance off, and the model still solves. A vector's elements share o
 growth columns: growth is the terms holding `f_growth_m`, so it is exactly `f_growth_m` times
 the nominal.
 
+`f_growth_m` is one of the model's names, so no other declaration may take it. An override keeps
+the growth it replaces, as it keeps units; a different allowance is a different `f_growth_m`.
+
 A knockdown is growth on the capability: `I_geom [m^4] growth 0.03` with `I_geom >= I_req`
 makes the geometry provide 3% more than required.
 

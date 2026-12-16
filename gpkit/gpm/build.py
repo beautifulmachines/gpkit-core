@@ -203,6 +203,13 @@ def _kind(s):
     return "submodel" if _places(s) else "named expression"
 
 
+def _fraction_names(lines):
+    "(name, statement) for the fraction each growth declaration in lines names."
+    for s in lines:
+        if isinstance(s, Var) and s.growth is not None:
+            yield growth_fraction_name(s.name), s
+
+
 def _places(s):
     "Whether an assignment places a submodel: calls something not built in."
     return (
@@ -227,9 +234,15 @@ def _mismatch(old, new):
 
 
 def _check_replacement(definition, old, new):
-    "An override keeps the kind it replaces, and a variable's units and shape."
+    "An override keeps the kind it replaces, and a variable's units, shape and growth."
     if why := _mismatch(old, new):
         raise definition.error(f"override {new.name} {why}", new)
+    if (growth := getattr(old, "growth", None)) != getattr(new, "growth", None):
+        raise definition.error(
+            f"override {new.name} must keep its growth ({growth or 'none'});"
+            f" set {growth_fraction_name(new.name)} to change an allowance",
+            new,
+        )
 
 
 def _units(s):
@@ -404,12 +417,10 @@ class _Scope:
                 self.sets.append(s)
             else:
                 self.statements[s.name] = s
-        for s in lines:  # a growth declaration names its fraction too
-            if isinstance(s, Var) and s.growth is not None:
-                name = growth_fraction_name(s.name)
-                if name in self.statements:
-                    raise self.error(f"{name} is {s.name}'s growth fraction", s)
-                self.statements[name] = s
+        for name, s in _fraction_names(lines):
+            if name in self.statements:
+                raise self.error(f"{name} is {s.name}'s growth fraction", s)
+            self.statements[name] = s
 
     def check_args(self, placer):
         "Each argument names something here a value can be given to, or errs where given."
@@ -983,8 +994,8 @@ class _Source:
             if isinstance(s, Set):
                 continue
             names[s.name] = [_written_kind(s), s.line]
-            if isinstance(s, Var) and s.growth is not None:
-                names[growth_fraction_name(s.name)] = ["data", s.line]
+            for name, _ in _fraction_names([s]):
+                names[name] = ["data", s.line]
             if isinstance(s, Group):
                 for m in s.members:
                     member = (
@@ -1037,6 +1048,7 @@ class _Source:
         if d not in self.declared:
             body, _ = d.body()
             self.declared[d] = {s.name: s for s in body if not isinstance(s, Set)}
+            self.declared[d].update(_fraction_names(body))
         return self.declared[d]
 
 

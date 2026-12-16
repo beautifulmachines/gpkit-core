@@ -704,6 +704,7 @@ class TestExtends:
             ("override r [s]", r"override r must keep \[m\]"),
             ("override rho = 8 [kg/m^2]", r"override rho must keep \[kg/m\^3\]"),
             ("override t(2) [m]", "override t must keep its shape"),
+            ("override r [m] growth 0.1", r"override r must keep its growth \(none\)"),
         ],
     )
     def test_override_errors(self, tmp_path, line, match):
@@ -790,6 +791,15 @@ class TestGrowth:
         text = self.PART + "  f_growth_m = 0.2\nproblem Part\n  minimize m\n"
         with pytest.raises(GPMError, match="f_growth_m is m's growth fraction"):
             build(tmp_path, text)
+
+    def test_an_override_keeps_growth(self, tmp_path):
+        child = 'model Big extends Part\n  override m [kg] "mass"\nproblem Big\n'
+        with pytest.raises(GPMError, match=r"must keep its growth \(0.1\)"):
+            build(tmp_path, self.PART + child + "  minimize m\n")
+        child = child.replace('[kg] "mass"', '[kg] growth 0.1 "mass"')
+        assert cost(build(tmp_path, self.PART + child + "  minimize m\n")) == (
+            pytest.approx(5.5, rel=1e-4)
+        )
 
     def test_a_refused_form_names_the_variable(self, tmp_path):
         text = self.PART.replace("m >= e", "2*m >= e") + "problem Part\n  minimize m\n"

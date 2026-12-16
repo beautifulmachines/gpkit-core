@@ -361,16 +361,6 @@ def _grown(greater, less):
     )
 
 
-def _refuse_growth(equality):
-    "An equality can't hold a growth variable: its total has no direction to grow."
-    for vk in equality.vks:
-        if vk.growth is not None:
-            raise TypeError(
-                f"{vk} declares growth, so it can't be in an equality;"
-                f" bound it with {vk.name} >= ..."
-            )
-
-
 class ScalarSingleEquationConstraint(SingleEquationConstraint):
     "A SingleEquationConstraint with scalar left and right sides."
 
@@ -525,7 +515,6 @@ class MonomialEquality(PosynomialInequality):
 
     def __init__(self, left, right):
         ScalarSingleEquationConstraint.__init__(self, left, self.oper, right)
-        _refuse_growth(self)
         self.unsubbed = self._gen_unsubbed(self.left, self.right)
 
     def _gen_unsubbed(self, left, right):
@@ -655,7 +644,6 @@ class SingleSignomialEquality(SignomialInequality):
         if isinstance(right, Shares):
             raise TypeError("a guess is the greater-than side of an inequality")
         SignomialInequality.__init__(self, left, "<=", right)
-        _refuse_growth(self)
         self.oper = "="
 
     def as_hmapslt1(self, substitutions):  # noqa: ARG002
@@ -736,7 +724,7 @@ class Shares:
 
     def __ge__(self, other):
         if isinstance(other, Numbers | Signomial):
-            return SignomialInequality(other, "<=", self)
+            return SignomialInequality(_grown(self.posynomial, other), "<=", self)
         return NotImplemented
 
     def __le__(self, other):

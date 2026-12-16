@@ -200,6 +200,16 @@ class TestParams:
         store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
         assert store["params"] == {"Tank": ["main.gpm:Cylindrical"]}
 
+    def test_a_growth_fraction_passed_counts(self, tmp_path):
+        "A fraction a growth declaration names fits like any declared name."
+        text = self.TANKS.replace("m [kg]\n", "m [kg] growth 0.1\n").replace(
+            "Tank(V = V)", "Tank(V = V, f_growth_m = 0.3)"
+        )
+        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
+        assert store["params"] == {
+            "Tank": ["main.gpm:Spherical", "main.gpm:Cylindrical"]
+        }
+
     def test_only_models_are_chosen(self, tmp_path):
         "A param that is a number, a quantity or a list shows in what it shapes."
         text = self.TANKS.replace(

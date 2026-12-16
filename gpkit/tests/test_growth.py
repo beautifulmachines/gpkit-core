@@ -13,6 +13,7 @@ from gpkit import (
     Variable,
     VarKey,
     VectorVariable,
+    guess,
 )
 from gpkit.constraints.relax import ConstantsRelaxed, ConstraintsRelaxed
 from gpkit.exceptions import DuplicatePath
@@ -136,6 +137,12 @@ class TestGrown:
         sol = Model(m, [constraint, b <= cap]).localsolve(verbosity=0)
         assert kg(sol, m) == pytest.approx(100, rel=1e-4)
 
+    def test_a_guess_holding_it_alone(self):
+        m = Variable("m", "kg", growth=0.25)
+        e = Variable("e", "kg", value=100)
+        sol = Model(m, [guess({m: 1}) >= e]).solve(verbosity=0)
+        assert kg(sol, m) == pytest.approx(125, rel=1e-4)
+
 
 class TestPlain:
     "Everywhere else, a growth variable means its total."
@@ -175,13 +182,30 @@ class TestRefused:
     def test_monomial_equality(self):
         m = Variable("m", "kg", growth=0.25)
         with pytest.raises(TypeError, match="m declares growth"):
-            _ = m == Variable("e", "kg")
+            Model(m, [m == Variable("e", "kg")])
+
+    def test_vector_equality(self):
+        m = VectorVariable(2, "m", "kg", growth=0.25)
+        with pytest.raises(TypeError, match="m.* declares growth"):
+            Model(m.sum(), [m == VectorVariable(2, "e", "kg")])
 
     def test_signomial_equality(self):
         m = Variable("m", "kg", growth=0.25)
         a, b = Variable("a", "kg"), Variable("b", "kg")
         with SignomialsEnabled(), pytest.raises(TypeError, match="m declares growth"):
             SignomialEquality(m, a + b)
+
+    def test_a_guess_holding_it_with_another_term(self):
+        m = Variable("m", "kg", growth=0.25)
+        a, e = Variable("a", "kg"), Variable("e", "kg")
+        with pytest.raises(TypeError, match="m declares growth"):
+            _ = guess({m: 0.5, a: 0.5}) >= e
+
+    def test_comparing_it_isnt_a_constraint(self):
+        "== also compares, as list membership does: refused only in a model"
+        m, a = Variable("m", "kg", growth=0.25), Variable("a", "kg")
+        assert m in [a, m]
+        assert [a, m].index(m) == 1
 
 
 class TestRelaxed:
