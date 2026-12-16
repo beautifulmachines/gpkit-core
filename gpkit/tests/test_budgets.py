@@ -7,7 +7,7 @@ import warnings
 
 import pytest
 
-from gpkit import Model, Variable, units
+from gpkit import Model, Variable, VectorVariable, units
 from gpkit.budgets import Budget, build_budget, find_budget_constraints
 from gpkit.constraints.set import constraint_keys, constraint_senss
 
@@ -1302,14 +1302,37 @@ class TestScaledTermNoRecursion:
         assert b.total == pytest.approx(5.0, rel=1e-4)
 
 
-def test_terms_over_the_same_variables_keep_their_own_labels():
-    r = Variable("r", value=2)
-    a = Variable("A", value=3)
+_r, _A, _a = Variable("r", value=2), Variable("A", value=3), Variable("a", value=2)
+_x = VectorVariable(2, "x", value=[1, 2])
+
+
+@pytest.mark.parametrize(
+    "rest, rows",
+    [
+        # the same variables to different powers are different terms
+        (_r * _A + _r * _A**2, {"A⋅r": 6, "A²⋅r": 18}),
+        # like terms are one term
+        (_a + 2 * _a, {"3⋅a": 6}),
+        (1, {"1": 1}),
+        (_x.sum(), {"x[0]": 1, "x[1]": 2}),
+        ((2 * _x).sum(), {"2⋅x[0]": 2, "2⋅x[1]": 4}),
+        (_x.prod(), {"x[0]⋅x[1]": 2}),
+    ],
+)
+def test_each_term_is_one_row_labelled_from_its_math(rest, rows):
     w, m = Variable("W"), Variable("m")
-    model = Model(w, [w >= m + r * a + r * a**2, m >= 1])
+    model = Model(w, [w >= m + rest, m >= 1])
     sol = model.solve(verbosity=0)
-    rows = {c.label: c.value for c in build_budget(model, sol, w).children}
-    assert rows == pytest.approx({"m": 1, "r⋅A": 6, "r⋅A²": 18}, rel=1e-4)
+    got = {c.label: c.value for c in build_budget(model, sol, w).children}
+    assert got == pytest.approx({"m": 1, **rows}, rel=1e-4)
+
+
+def test_a_constant_with_units_is_a_row():
+    w, m = Variable("W", "kg"), Variable("m", "kg")
+    model = Model(w, [w >= m + 5 * units("kg"), m >= 1 * units("kg")])
+    sol = model.solve(verbosity=0)
+    got = {c.label: c.value for c in build_budget(model, sol, w).children}
+    assert got == pytest.approx({"m": 1, "5": 5}, rel=1e-4)
 
 
 # ---------------------------------------------------------------------------

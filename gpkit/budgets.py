@@ -17,12 +17,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from .ast_nodes import ExprNode, VarNode, evaluate, variables_of, written_ast
+from .ast_nodes import ast_from_terms
 from .constraints.set import constraint_senss
 from .display.naming import DisplayScope
 from .display.render import TEXT, names_of, render_ast
-from .display.spelling import MUL
-from .nomials import Variable
 from .units import DimensionalityError, qty
 from .varkey import VarKey
 
@@ -52,62 +50,12 @@ def _scope(parent_vk):
     return DisplayScope(anchor=parent_vk.lineage, excluded={"units"})
 
 
-def _format_term_label(exp, coeff, scope):
-    """Format a monomial term's exponent dict + coefficient as a string.
-
-    Example: coeff=0.1, exp={m: 1, f: 1} → "0.1⋅m⋅f"
-    """
-    parts = []
-    if abs(coeff - 1.0) > 1e-10:
-        parts.append(f"{coeff:.4g}")
-    for vk, pow_ in exp.items():
-        name = scope.text(vk)
-        parts.append(name if pow_ == 1 else f"{name}^{pow_:.4g}")
-    return MUL.join(parts) if parts else f"{coeff:.4g}"
-
-
-def _collect_sum_terms(node):
-    """Flatten nested 'add' AST nodes into a list of per-addend subtrees."""
-    if isinstance(node, ExprNode) and node.op == "add":
-        result = []
-        for child in node.children:
-            result.extend(_collect_sum_terms(child))
-        return result
-    return [node]
-
-
-def _ast_term_exp(term, variables):
-    """The exponents of an addend as written: what keys its monomial in the
-    constraint. None for an addend with no variables, or more than one term."""
-    hmap = evaluate(term, lambda ref: Variable(variables[ref])).hmap
-    if len(hmap) != 1:
-        return None
-    (exp,) = hmap.keys()
-    return exp or None
-
-
-def _ast_label_map(lt, scope):
-    """Build label and is_var_node maps from lt.ast.
-
-    Returns a pair ``(labels, is_var)`` of dicts keyed by each addend's
-    exponents, the key its monomial has in ``lt.hmap``.  ``labels`` maps to the
-    display string for each addend term; ``is_var`` maps to ``True`` when the
-    AST term is a bare VarNode (user wrote the variable directly, no scaling)
-    and ``False`` otherwise.  Both dicts are empty when lt has no AST.
-    """
-    variables = variables_of(lt)
-    tree = written_ast(lt, variables) if lt.ast is not None else None
-    if tree is None:
-        return {}, {}
-    names = names_of(variables, TEXT, scope)
-    labels = {}
-    is_var = {}
-    for term in _collect_sum_terms(tree):
-        exp = _ast_term_exp(term, variables)
-        if exp is not None:
-            labels[exp] = render_ast(term, TEXT, names)
-            is_var[exp] = isinstance(term, VarNode)
-    return labels, is_var
+def _term_label(exp, coeff, scope):
+    """A term as the model's other displays spell it, from its exponents and
+    coefficient. Like terms are already one term, so siblings never collide."""
+    variables = {vk.ref: vk for vk in exp}
+    term = {"coeff": coeff, "exps": {vk.ref: x for vk, x in exp.items()}}
+    return render_ast(ast_from_terms([term]), TEXT, names_of(variables, TEXT, scope))
 
 
 def _physical_coeff(exp, coeff, hmap_units):
@@ -401,20 +349,13 @@ class _TermData:
     exp: object
     phys_coeff: float
     term_val: float
-    ast_label: str | None
-    is_var_node: bool | None = None  # True iff AST term is a bare VarNode
     term_qty: object = None  # pint Quantity from solution[mon], or None on failure
 
 
-def _make_term(mon, hmap_units, ast_labels, ast_is_var, ctx):
+def _make_term(mon, hmap_units, ctx):
     """Build _TermData for one monomial term."""
     (exp,) = mon.hmap.keys()
-    coeff = mon.hmap[exp]
-    ast_label = ast_labels.get(exp)
-    is_var_node = ast_is_var.get(exp)
-    phys_coeff = (
-        coeff if ast_label is not None else _physical_coeff(exp, coeff, hmap_units)
-    )
+    phys_coeff = _physical_coeff(exp, mon.hmap[exp], hmap_units)
     term_qty = None
     try:
         term_qty = ctx.solution[mon]
@@ -425,8 +366,6 @@ def _make_term(mon, hmap_units, ast_labels, ast_is_var, ctx):
         exp=exp,
         phys_coeff=phys_coeff,
         term_val=term_val,
-        ast_label=ast_label,
-        is_var_node=is_var_node,
         term_qty=term_qty,
     )
 
@@ -462,15 +401,9 @@ def _process_term(top_vk, term, ctx):
     drops them when they're the only child of their parent.
     """
     scope = _scope(top_vk)
-    is_var = _term_is_var(term)
-    if not is_var:
-        label = (
-            term.ast_label
-            if term.ast_label is not None
-            else _format_term_label(term.exp, term.phys_coeff, scope)
-        )
+    if not _term_is_var(term):
         return BudgetNode(
-            label=label,
+            label=_term_label(term.exp, term.phys_coeff, scope),
             vk=None,
             value=term.term_val,
             fraction=0.0,
@@ -478,7 +411,7 @@ def _process_term(top_vk, term, ctx):
             units=ctx.level_units,
         )
     (child_vk,) = term.exp.keys()
-    label = term.ast_label if term.ast_label is not None else scope.text(child_vk)
+    label = scope.text(child_vk)
     # Render in the variable's own declared units when they differ from
     # the parent's level units.
     units = child_vk.unitrepr if child_vk.unitrepr != "-" else ctx.level_units
@@ -505,10 +438,7 @@ def _process_term(top_vk, term, ctx):
 
 
 def _term_is_var(term):
-    "True when *term* is a bare variable reference."
-    if term.ast_label is not None:
-        # AST tracked the term — trust its var/expression classification.
-        return term.is_var_node is True
+    "True when *term* is one variable to the first power, unscaled."
     if len(term.exp) != 1:
         return False
     (exp_value,) = term.exp.values()
@@ -543,11 +473,10 @@ def _build_children(top_vk, lt, constraint, ctx):
     """
     total_val = float(ctx.solution[top_vk].to(ctx.level_units).magnitude)
     is_tight = abs(ctx.csenss.get(constraint, 0.0)) > 1e-5
-    ast_labels, ast_is_var = _ast_label_map(lt, _scope(top_vk))
     nodes = []
     peeled_frac = 0.0
     for mon in lt.chop():
-        term = _make_term(mon, lt.hmap.units, ast_labels, ast_is_var, ctx)
+        term = _make_term(mon, lt.hmap.units, ctx)
         if _is_allowance_term(term, top_vk):
             peeled_frac += term.term_val / total_val if total_val else 0.0
             continue
