@@ -72,17 +72,20 @@ class MarginSolution:
     plus_value: float  # A*
     minus_value: float  # B*
     units: str  # unit string from plus_var.key.units (may be empty)
-    sensitivities: dict  # {VarKey: ∂(margin)/∂c} for each constant
+    sensitivities: dict  # {VarKey: ∂(margin)/∂c} for each constant; NaN if unknown
 
     def to_ir(self) -> dict:
-        "Serialize to a dict, with sensitivities keyed by VarKey.ref."
+        "Serialize to a dict, with sensitivities keyed by VarKey.ref; null if unknown."
         return {
             "name": self.name,
             "value": float(self.value),
             "plus_value": float(self.plus_value),
             "minus_value": float(self.minus_value),
             "units": self.units,
-            "sensitivities": {vk.ref: float(s) for vk, s in self.sensitivities.items()},
+            "sensitivities": {
+                vk.ref: None if np.isnan(s) else float(s)
+                for vk, s in self.sensitivities.items()
+            },
         }
 
     def table(self, cost_sens=None) -> str:
@@ -111,10 +114,14 @@ class MarginSolution:
         else:
             label = "most negative first"
             rank = self.sensitivities
-        # rounded so that ties print as ties, then broken by ref
+        # unknowns last; rounded so that ties print as ties, then broken by ref
         items = sorted(
             self.sensitivities.items(),
-            key=lambda kv: (float(f"{rank[kv[0]]:.4g}"), kv[0].ref),
+            key=lambda kv: (
+                bool(np.isnan(kv[1])),
+                float(f"{np.nan_to_num(rank[kv[0]]):.4g}"),
+                kv[0].ref,
+            ),
         )
         lines.append(f"  ∂({self.name})/∂c [{label}]:")
         names = display_names([vk for vk, _ in items])
@@ -125,7 +132,8 @@ class MarginSolution:
                 su = f" {self.units}/{c_fmt}"
             else:
                 su = u
-            lines.append(f"    {names[vk]:20s}  {s:+.4g}{su}")
+            value = "unknown" if np.isnan(s) else f"{s:+.4g}{su}"
+            lines.append(f"    {names[vk]:20s}  {value}")
         return "\n".join(lines)
 
 
