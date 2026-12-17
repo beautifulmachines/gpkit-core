@@ -1,30 +1,27 @@
-"MarginObjective: user-facing signed-difference objective with sensitivity tracking"
+"MarginObjective: maximize a fixed variable less a posynomial"
 
-from dataclasses import dataclass
-
-from .varkey import VarKey
+from .units import DimensionalityError
 
 
-@dataclass
 class MarginObjective:
-    """Specifies a maximize(plus_var − minus_var) user-facing objective.
+    """Maximize plus_var − minus: a fixed variable less a posynomial.
 
-    Attach as ``self.margin_objective = MarginObjective(...)`` in ``Model.setup()``.
-    After solving, ``Solution.derived`` holds the value and per-constant sensitivities.
-    plus_var and minus_var may be Variable or VarKey; they are normalized to VarKey.
+    Set it as a model's cost, ``self.cost = MarginObjective(...)``. With plus_var
+    fixed, maximizing the margin is minimizing minus, so minus, in plus_var's
+    units, is the cost the solver gets. ``Solution.derived`` holds the margin's
+    value and its sensitivity to each constant.
     """
 
-    name: str
-    plus_var: VarKey
-    minus_var: VarKey
-
-    def __post_init__(self):
-        if hasattr(self.plus_var, "key"):
-            self.plus_var = self.plus_var.key
-        if hasattr(self.minus_var, "key"):
-            self.minus_var = self.minus_var.key
-        for key in (self.plus_var, self.minus_var):
-            if key.shape and key.idx is None:
-                raise ValueError(f"{self.name}: {key.name} is a whole vector")
-        if self.plus_var.units != self.minus_var.units:
-            raise ValueError(f"{self.name}: its two variables have different units")
+    def __init__(self, name, plus_var, minus):
+        self.name = name
+        self.plus_var = getattr(plus_var, "key", plus_var)
+        if self.plus_var.shape and self.plus_var.idx is None:
+            raise ValueError(f"{name}: {self.plus_var.name} is a whole vector")
+        self.minus = minus
+        if minus.units != self.plus_var.units:
+            try:
+                self.minus = minus.to(self.plus_var.units or "dimensionless")
+            except DimensionalityError:
+                raise ValueError(
+                    f"{name}: {minus} doesn't share {self.plus_var.name}'s units"
+                ) from None

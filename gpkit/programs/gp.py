@@ -32,7 +32,7 @@ from ..solutions import MarginSolution, Sensitivities, Solution, SolveStatus
 from ..solvers import default_solver
 from ..util.lineage import lineagestr
 from ..util.small_classes import CootMatrix, HashVector, SolverLog
-from ..util.small_scripts import appendsolwarning
+from ..util.small_scripts import appendsolwarning, mag
 from ..varmap import Substitutions, VarMap
 
 DEFAULT_SOLVER_KWARGS = {"cvxopt": {"kktsolver": "ldl"}}
@@ -556,66 +556,6 @@ class GeometricProgram:
             },
         )
 
-    def _compute_free_var_adjoints(self, nu, free_varkeys):
-        """Compute per-variable adjoint vectors for each vk in free_varkeys.
-
-        Three phases:
-
-        1. Build ac (n_tight × n_vars): one row per active constraint,
-           ac[i,:] = (A_i^T nu_i) / lambda_i.  Slack constraints are skipped.
-           This loop is unavoidable — m_idxs is an irregular per-constraint
-           slice structure that must be read entry by entry.
-
-        2. Batched linear solve: ac^T V = W, where each column of W is a unit
-           vector selecting one free variable.  One lstsq call solves all
-           free_varkeys simultaneously.  adjoint_cols[i,j] is how much
-           tight constraint i's activity shifts per unit change in log(x_j*).
-
-        3. Scatter adjoint_cols, one row per tight constraint, back to one
-           entry per solved posynomial; slack ones get 0.
-
-        Returns {VarKey: adjoint per solved posynomial} for each vk in
-        free_varkeys that is present in self.varcols.
-        """
-        obj_end = self.data.m_idxs[0].stop
-        exponent_block = self.data.A.tocsr()[obj_end:, :]
-        nu_constr = np.asarray(nu[obj_end:], dtype=float)
-        n_vars = len(self.vars)
-        n_constr = len(self.data.m_idxs) - 1
-
-        nu_scale = float(nu_constr.sum()) + 1.0
-        ac_rows = []
-        tight = []
-        for constr_i, m_idx in enumerate(self.data.m_idxs[1:]):
-            q_start = m_idx.start - obj_end
-            q_end = m_idx.stop - obj_end
-            nu_i = nu_constr[q_start:q_end]
-            lambda_i = float(nu_i.sum())
-            if lambda_i < 1e-5 * nu_scale:
-                continue
-            ac_row = np.asarray(exponent_block[q_start:q_end, :].T.dot(nu_i)).ravel()
-            ac_rows.append(ac_row / lambda_i)
-            tight.append(constr_i)
-
-        valid_vks = [vk for vk in free_varkeys if vk in self.varcols]
-        result = {vk: np.zeros(n_constr) for vk in valid_vks}
-
-        if not ac_rows or not valid_vks:
-            return result
-
-        ac = np.vstack(ac_rows)  # (n_tight × n_vars)
-
-        # Each column selects one free variable (unit vector at its index).
-        weight_cols = np.zeros((n_vars, len(valid_vks)))
-        for j, vk in enumerate(valid_vks):
-            weight_cols[self.varcols[vk], j] = 1.0
-
-        adjoint_cols, _, _, _ = np.linalg.lstsq(ac.T, weight_cols, rcond=None)
-
-        for j, vk in enumerate(valid_vks):
-            result[vk][tight] = adjoint_cols[:, j]
-        return result
-
     def _propagate_computed_derivs(self, sens_dict):
         """Apply the chain rule through computed values to sens_dict in-place.
 
@@ -627,72 +567,31 @@ class GeometricProgram:
             for c, dlogv_dlogc in self.computed_derivs[v].items():
                 sens_dict[c] = sens_dict.get(c, 0) + dsens_dlogv * dlogv_dlogc
 
-    def _compute_margin_sensitivity(self, nu, varvals, margin_obj):
-        """Compute ∂(A−B)/∂c for every constant c via one batched adjoint solve.
-
-        Parameters
-        ----------
-        nu : array
-            Full dual variable vector from the solver.
-        varvals : VarMap
-            Combined free-variable primal values and substituted constants.
-        margin_obj : MarginObjective
-            Specifies plus_var and minus_var; margin = plus_val - minus_val.
-
-        Returns
-        -------
-        MarginSolution
-        """
-        plus_vk = getattr(margin_obj.plus_var, "key", margin_obj.plus_var)
-        minus_vk = getattr(margin_obj.minus_var, "key", margin_obj.minus_var)
-
+    def _margin_solution(self, margin, varvals, cost_senss):
+        """A margin A − B whose B was the cost, and each constant c's
+        ∂(A − B)/∂c = (A·[c is A] − B·∂log B/∂log c) / c."""
+        plus_vk = margin.plus_var
         plus_val = float(varvals[plus_vk])
-        minus_val = float(varvals[minus_vk])
-
-        # Compute per-variable adjoints for the free variables among plus/minus.
-        free_margin_vks = [vk for vk in [plus_vk, minus_vk] if vk in self.varcols]
-        adjoints = self._compute_free_var_adjoints(nu, free_margin_vks)
-
-        # Combine linearly: margin = plus - minus → weights are +plus_val, -minus_val.
-        weights = {plus_vk: plus_val, minus_vk: -minus_val}
-        adjoint = sum(
-            (weights[vk] * cv for vk, cv in adjoints.items()),
-            np.zeros(len(self.hmaps) - 1),
-        )
-
-        # Each solved posynomial's adjoint stands where its lambda would, so it
-        # maps back to the written constraints as lambda does; each column's
-        # constants are ∂(A−B)/∂log(c).
-        const_senss = defaultdict(float)
-        for *_, column in self._written(adjoint, varvals).values():
-            for vk, x in column.items():
-                if vk not in self.varcols:
-                    const_senss[vk] -= x
-
-        # Direct contributions when plus_var or minus_var are constants.
-        if plus_vk not in self.varcols:
-            const_senss[plus_vk] += plus_val
-        if minus_vk not in self.varcols:
-            const_senss[minus_vk] -= minus_val
-
+        # B itself, not the solved cost: an SGP's slack rides on that
+        minus_val = float(mag(margin.minus.sub(varvals).value))
+        const_senss = {plus_vk: plus_val}
         self._propagate_computed_derivs(const_senss)
-
-        # Convert ∂(margin)/∂log(c) → ∂(margin)/∂c by dividing by c*.
+        for vk, s in cost_senss.items():
+            if vk not in self.varcols:
+                const_senss[vk] = const_senss.get(vk, 0.0) - minus_val * s
         with pywarnings.catch_warnings():
             pywarnings.simplefilter("ignore")
-            for vk in list(const_senss):
+            for vk, s in const_senss.items():
                 c_val = float(self.substitutions[vk])
                 # at zero, the terms c scales were dropped, so its derivative is unknown
-                const_senss[vk] = const_senss[vk] / c_val if c_val else np.nan
-
-        units = unitstr(plus_vk) if plus_vk.units else ""
+                const_senss[vk] = s / c_val if c_val else np.nan
         return MarginSolution(
-            name=margin_obj.name,
+            name=margin.name,
             value=plus_val - minus_val,
             plus_value=plus_val,
             minus_value=minus_val,
-            units=units,
-            sensitivities=dict(const_senss),
+            units=unitstr(plus_vk) if plus_vk.units else "",
+            sensitivities=const_senss,
         )
 
     def _compile_result(self, solver_out):
@@ -702,18 +601,17 @@ class GeometricProgram:
         varvals = VarMap(zip(self.vars, np.exp(primal)))
         varvals.update(self.substitutions)
 
-        margin_obj = getattr(self.model, "margin_objective", None)
+        sens = self._calculate_sensitivities(solver_out.la, varvals)
+        margin = getattr(self.model, "margin_objective", None)
         derived = None
-        if margin_obj is not None:
-            derived = self._compute_margin_sensitivity(
-                solver_out.nu, varvals, margin_obj
-            )
+        if margin is not None:
+            derived = self._margin_solution(margin, varvals, sens.variables)
 
         result = Solution(
             cost=float(solver_out.cost) * (self.cost.units or DIMLESS_QUANTITY),
             primal=VarMap(zip(self.vars, np.exp(primal))),
             constants=VarMap(self.substitutions),
-            sens=self._calculate_sensitivities(solver_out.la, varvals),
+            sens=sens,
             meta={
                 "soltime": solver_out.meta["soltime"],
                 "warnings": {},
