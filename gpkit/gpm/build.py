@@ -11,7 +11,7 @@ import json
 import operator
 import os
 from dataclasses import replace
-from functools import cached_property
+from functools import cached_property, reduce
 from pathlib import Path
 
 import numpy as np
@@ -567,26 +567,32 @@ class _Scope:
         return key.value is not None or bool({key, key.veckey} & self.values.keys())
 
     def objective(self, s):
-        "The cost s minimizes, and its MarginObjective if it is a margin."
+        "The cost s minimizes, or its MarginObjective if it is a margin."
         if s.sense == "margin":
             return self.margin(s)
         cost = self.eval(s.expr, s)
-        return 1 / cost if s.sense == "maximize" else cost, None
+        return 1 / cost if s.sense == "maximize" else cost
 
     def margin(self, s):
-        "maximize margin A - B minimizes B, A being fixed: B and its MarginObjective."
-        e = s.expr
-        if not (isinstance(e, ast.BinOp) and isinstance(e.op, ast.Sub)):
+        """maximize margin A - B: A, a fixed variable, less each term the line
+        subtracts, which together are B, a posynomial. A - C - D is A - (C + D)."""
+        node, subtracted = s.expr, []
+        while isinstance(node, ast.BinOp) and isinstance(node.op, ast.Sub):
+            subtracted.insert(0, node.right)
+            node = node.left
+        if not subtracted:
             raise self.error("a margin is written maximize margin A - B", s)
-        plus, minus = self.eval(e.left, s), self.eval(e.right, s)
-        if not (isinstance(plus, Variable) and isinstance(minus, Variable)):
-            raise self.error("a margin is the difference of two variables", s)
+        plus = self.eval(node, s)
+        if not isinstance(plus, Variable):
+            raise self.error("a margin is taken from one variable, A", s)
         if not self.fixed(plus.key):
             raise self.error(
                 f"a margin is taken from a fixed value: fix {plus.key.name}", s
             )
+        added = reduce(lambda b, c: ast.BinOp(b, ast.Add(), c), subtracted)
+        minus = self.eval(added, s)
         try:
-            return minus, MarginObjective(ast.unparse(e), plus, minus)
+            return MarginObjective(ast.unparse(s.expr), plus, minus)
         except ValueError as err:
             raise self.error(str(err), s) from None
 
@@ -886,11 +892,9 @@ def _problem(module, pdef, modules, settings):
         root.apply(s)
     root.check_inputs()
     (objective,) = objectives
-    cost, margin = root.objective(objective)
-    model = root.node(cost=cost)
+    model = root.node(cost=root.objective(objective))
     root.check_reached(model.problem_varkeys())
     model.substitutions.update(root.values)
-    model.margin_objective = margin
     # every name is read now, the objective's too
     model._gpm_source = json.dumps(_Source(module, modules).document(pdef, root))
     return model

@@ -11,9 +11,9 @@ from gpkit import (
     Variable,
     VectorVariable,
     exp_guess,
+    ureg,
 )
 from gpkit.constraints.set import fixed_values
-from gpkit.varmap import VarMap
 
 # ---------------------------------------------------------------------------
 # Simple models used across multiple tests
@@ -51,12 +51,7 @@ class WingBudget(Model):
         self.spar2 = Spar()
         self.m = Variable("m", "kg", "wing mass", growth=0.10)
         m_budget = Variable("m_budget", "kg", "mass budget", value=40.0)
-        self.cost = self.m
-        self.margin_objective = MarginObjective(
-            "mass margin",
-            plus_var=m_budget,
-            minus_var=self.m,
-        )
+        self.cost = MarginObjective("mass margin", m_budget, self.m)
         return [
             self.m >= self.spar1.m + self.spar2.m,
             self.m <= m_budget,
@@ -66,72 +61,45 @@ class WingBudget(Model):
 
 
 class SimpleMarginModel(Model):
-    """B >= c * A_allow, cost = B/A, margin = A_allow - B."""
+    """B >= c * A_allow, margin = A_allow - B."""
 
     def setup(self):
         a = Variable("A_allow", "kg", "Allowable mass", value=100.0)
         b = Variable("B_mass", "kg", "System mass")
         c = Variable("c_frac", "", "Mass fraction", value=0.8)
-        self.cost = b / a
-        self.margin_objective = MarginObjective(
-            name="mass margin",
-            plus_var=a,
-            minus_var=b,
-        )
+        self.cost = MarginObjective("mass margin", a, b)
         return [b >= c * a]
 
 
-class BothFreeModel(Model):
-    """A and B both free, each bounded by separate constants."""
+class NegativeMarginModel(Model):
+    """B >= c * A with c > 1, so the best margin A - B is negative."""
 
     def setup(self):
-        a = Variable("A", "kg", "allowable")
-        b = Variable("B", "kg", "actual")
-        a_max = Variable("A_max", "kg", "A upper bound", value=120.0)
-        b_min = Variable("B_min", "kg", "B lower bound", value=50.0)
-        alpha = Variable("alpha", "", "A–B ratio floor", value=1.5)
-        self.cost = b / a
-        self.margin_objective = MarginObjective("gap", plus_var=a, minus_var=b)
-        return [a <= a_max, b >= b_min, a >= alpha * b]
+        a, b = Variable("A", "kg", value=100.0), Variable("B", "kg")
+        c = Variable("c", "", value=1.25)
+        self.cost = MarginObjective("margin", a, b)
+        return [b >= c * a]
 
 
-class ConstantMovedModel(Model):
-    """Constraint with an additive constant term, moved across sides.
-
-    P_prop + P_avionics <= P_max, margin = P_max - P_prop.
-    After substitution P_avionics and P_max are both constants, so the
-    pure-constant monomial P_avionics/P_max moves to the greater side.
-    Cost P_max/P_prop (budget per propulsion) drives P_prop to its upper bound.
-    """
+class PosynomialMarginModel(Model):
+    """A - (x + y + k): x is a fraction of A, x*y at least k^2."""
 
     def setup(self):
-        p_prop = Variable("P_prop", "W", "propulsion power")
-        p_avionics = Variable("P_avionics", "W", "avionics power (fixed)", value=50.0)
-        p_max = Variable("P_max", "W", "total power limit", value=200.0)
-        self.cost = p_max / p_prop  # minimize budget/propulsion → p_prop at upper bound
-        self.margin_objective = MarginObjective(
-            "power margin",
-            plus_var=p_max,
-            minus_var=p_prop,
-        )
-        return [p_prop + p_avionics <= p_max]
+        a = Variable("A", "kg", value=100.0)
+        x, y = Variable("x", "kg"), Variable("y", "kg")
+        k, f = Variable("k", "kg", value=10.0), Variable("f", "", value=0.3)
+        self.cost = MarginObjective("margin", a, x + y + k)
+        return [x >= f * a, x * y >= k**2]
 
 
 class MonomialEqualityMarginModel(Model):
-    """B == c * A_allow (equality), cost = B/A, margin = A_allow - B.
-
-    The binding constraint is a MonomialEquality, so its adjoint comes back
-    through both of its directions.
-    """
+    """B == c * A_allow (equality), margin = A_allow - B."""
 
     def setup(self):
         a = Variable("A_allow", "kg", "Allowable mass", value=100.0)
         b = Variable("B_mass", "kg", "System mass")
         c = Variable("c_frac", "", "Mass fraction", value=0.8)
-        self.cost = b / a
-        self.margin_objective = MarginObjective(
-            name="mass margin", plus_var=a, minus_var=b
-        )
+        self.cost = MarginObjective("mass margin", a, b)
         return [b == c * a]
 
 
@@ -142,45 +110,41 @@ class MovedThroughEqualityModel(Model):
         a = Variable("A", "kg", value=100.0)
         b, w = Variable("B", "kg"), Variable("W", "kg")
         f, p = Variable("f", "", value=0.25), Variable("p", "kg", value=30.0)
-        self.cost = b
-        self.margin_objective = MarginObjective("margin", plus_var=a, minus_var=b)
+        self.cost = MarginObjective("margin", a, b)
         return [w >= p + f * w, b == w]
 
 
 class SignomialMarginModel(Model):
-    "x + B >= c*A, with x capped: B = c*A - x_max, cost B, margin A - B"
+    "x + B >= c*A, with x capped: B = c*A - x_max, margin A - B"
 
     def setup(self):
         a, b = Variable("A", "kg", value=100.0), Variable("B", "kg")
         x, x_max = Variable("x", "kg"), Variable("x_max", "kg", value=30.0)
         c = Variable("c", "", value=0.8)
-        self.cost = b
-        self.margin_objective = MarginObjective("margin", plus_var=a, minus_var=b)
+        self.cost = MarginObjective("margin", a, b)
         with SignomialsEnabled():
             return [x + b >= c * a, x <= x_max]
 
 
 class SignomialEqualityMarginModel(Model):
-    "x + B = c*A, with x capped: B = c*A - x_max, cost B, margin A - B"
+    "x + B = c*A, with x capped: B = c*A - x_max, margin A - B"
 
     def setup(self):
         a, b = Variable("A", "kg", value=100.0), Variable("B", "kg")
         x, x_max = Variable("x", "kg"), Variable("x_max", "kg", value=30.0)
         c = Variable("c", "", value=0.8)
-        self.cost = b
-        self.margin_objective = MarginObjective("margin", plus_var=a, minus_var=b)
+        self.cost = MarginObjective("margin", a, b)
         with SignomialsEnabled():
             return [SignomialEquality(x + b, c * a), x <= x_max]
 
 
 class FunctionGuessMarginModel(Model):
-    "k <= exp(B): B = ln k, cost B, margin A - B"
+    "k <= exp(B): B = ln k, margin A - B"
 
     def setup(self):
         a, b = Variable("A", "", value=5.0), Variable("B", "")
         k = Variable("k", "", value=2.0)
-        self.cost = b
-        self.margin_objective = MarginObjective("margin", plus_var=a, minus_var=b)
+        self.cost = MarginObjective("margin", a, b)
         return [k <= exp_guess(b, 1)]
 
 
@@ -253,36 +217,63 @@ def test_simple_margin_sensitivities_fd():
         )
 
 
-def test_both_free_model_fd():
-    """Finite-difference cross-check for BothFreeModel."""
-    sol = BothFreeModel().solve(verbosity=0)
-    assert sol.derived is not None
-    for vk, sens in sol.derived.sensitivities.items():
-        fd = _fd_margin_sens(BothFreeModel, vk.name)
-        # Use absolute tolerance for near-zero sensitivities (slack constraints)
-        tol = max(1e-3 * max(abs(sens), abs(fd)), 1e-4)
-        assert abs(sens - fd) < tol, (
-            f"FD check failed for {vk.name}: computed={sens:.4g}, fd={fd:.4g}"
-        )
+def test_a_negative_margin():
+    "B* = 1.25 A, so the margin is -25 kg; it solves as any other."
+    derived = NegativeMarginModel().solve(verbosity=0).derived
+    assert derived.value == pytest.approx(-25)
+    senss = {vk.name: s for vk, s in derived.sensitivities.items()}
+    assert senss == pytest.approx({"A": -0.25, "c": -100})
 
 
-def test_constant_moved_fd():
-    """Finite-difference check for a constant moved across sides
-    (P_prop + P_avionics <= P_max).
+def test_b_converts_to_a_units():
+    "B in grams is rescaled to A's kilograms, so the margin reads 100 - 80 kg."
 
-    P_avionics appears only in the moved term after substitution, so it
-    reaches its sensitivity only through the share of the less side kept.
-    """
-    sol = ConstantMovedModel().solve(verbosity=0)
-    assert sol.derived is not None
-    # P_prop* = P_max - P_avionics = 150; margin = P_max - P_prop* = 50
-    assert abs(sol.derived.value - 50.0) < 1e-4
-    for vk, sens in sol.derived.sensitivities.items():
-        fd = _fd_margin_sens(ConstantMovedModel, vk.name)
-        tol = max(1e-3 * max(abs(sens), abs(fd)), 1e-4)
-        assert abs(sens - fd) < tol, (
-            f"FD check failed for {vk.name}: computed={sens:.4g}, fd={fd:.4g}"
-        )
+    class Grams(Model):
+        "A [kg] - B [g]"
+
+        def setup(self):
+            a, b = Variable("A", "kg", value=100.0), Variable("B", "g")
+            self.cost = MarginObjective("margin", a, b)
+            return [b >= 0.8 * a]
+
+    derived = Grams().solve(verbosity=0).derived
+    assert (derived.value, derived.units) == (pytest.approx(20), "kg")
+
+
+def test_a_free_a_is_refused():
+    "With A free, maximizing A - B isn't minimizing B."
+
+    class Free(Model):
+        "A has no value"
+
+        def setup(self):
+            a, b = Variable("A", "kg"), Variable("B", "kg")
+            self.cost = MarginObjective("margin", a, b)
+            return [b >= 0.8 * a, a <= 100 * b]
+
+    with pytest.raises(ValueError, match="A is free"):
+        Free().solve(verbosity=0)
+    m = Free()
+    (a,) = (vk for vk in m.vks if vk.name == "A")
+    sol = m.solve(verbosity=0, constants={a: 100.0})  # fixed where it's solved
+    assert sol.derived.value == pytest.approx(20)
+
+
+def test_a_computed_a():
+    "A = 2k, so the margin 0.2 A is 0.4 k: A's own term reaches k."
+
+    class Computed(Model):
+        "A computed from k"
+
+        def setup(self):
+            k = Variable("k", "kg", value=50.0)
+            a = Variable("A", "kg", value=lambda c: 2 * c[k] * ureg.kg)
+            b = Variable("B", "kg")
+            self.cost = MarginObjective("margin", a, b)
+            return [b >= 0.8 * a]
+
+    senss = Computed().solve(verbosity=0).derived.sensitivities
+    assert {vk.name: s for vk, s in senss.items()} == pytest.approx({"k": 0.4})
 
 
 def test_no_margin_objective():
@@ -360,30 +351,18 @@ def test_a_zero_allowance_sensitivity_is_unknown():
     assert last.endswith("unknown")
 
 
-def test_its_two_variables_share_units():
-    "A margin subtracts their values, so 1 kg - 1 g would read as 0."
-    with pytest.raises(ValueError, match="different units"):
-        MarginObjective("m", Variable("A", "kg"), Variable("B", "g"))
+def test_its_two_sides_share_units():
+    "A margin subtracts B from A, so B must convert to A's units."
+    with pytest.raises(ValueError, match="doesn't share A's units"):
+        MarginObjective("m", Variable("A", "kg"), Variable("B", "s"))
 
 
-def test_each_variable_is_one_value():
+def test_a_is_one_value():
     "An element is one value; a whole vector isn't."
     a = VectorVariable(2, "A", "kg")
     MarginObjective("m", a[0], Variable("B", "kg"))
     with pytest.raises(ValueError, match="A is a whole vector"):
         MarginObjective("m", a, Variable("B", "kg"))
-
-
-def test_to_ir_includes_margin_objective():
-    """to_ir() includes margin_objective dict with correct refs."""
-    model = SimpleMarginModel()
-    ir = model.to_ir()
-    assert "margin_objective" in ir
-    mo_ir = ir["margin_objective"]
-    assert mo_ir["name"] == "mass margin"
-    # plus_var ref should end with "A_allow"
-    assert "A_allow" in mo_ir["plus_var"]
-    assert "B_mass" in mo_ir["minus_var"]
 
 
 def test_to_ir_no_margin_objective():
@@ -411,49 +390,13 @@ def test_margin_solution_table():
 
 
 def test_margin_objective_in_ir():
-    """to_ir() names the margin objective's two variables by ref."""
+    """to_ir() names A by ref; B is the cost."""
     model = SimpleMarginModel()
-    mo = model.margin_objective
     assert model.to_ir()["margin_objective"] == {
         "name": "mass margin",
-        "plus_var": mo.plus_var.ref,
-        "minus_var": mo.minus_var.ref,
+        "plus_var": model.margin_objective.plus_var.ref,
     }
-
-
-def test_margin_and_sensitivities_are_order_independent():
-    """_compute_margin_sensitivity and _calculate_sensitivities may be called
-    in either order on the same GeometricProgram instance.
-
-    Both read what substitution recorded on each solved posynomial; neither
-    may consume it (see historical issue #200). This asserts both orders
-    produce identical margin sensitivities.
-    """
-
-    def _solve_raw(model):
-        gp = model.gp()
-        solver_out = gp.solve(verbosity=0, gen_result=False)
-        varvals = VarMap(zip(gp.vars, np.exp(solver_out.x)))
-        varvals.update(gp.substitutions)
-        return gp, solver_out, varvals
-
-    model = SimpleMarginModel()
-
-    gp1, out1, varvals1 = _solve_raw(model)
-    derived_first = gp1._compute_margin_sensitivity(
-        out1.nu, varvals1, model.margin_objective
-    )
-    gp1._calculate_sensitivities(out1.la, varvals1)  # normal order
-
-    gp2, out2, varvals2 = _solve_raw(model)
-    gp2._calculate_sensitivities(out2.la, varvals2)  # reversed order
-    derived_second = gp2._compute_margin_sensitivity(
-        out2.nu, varvals2, model.margin_objective
-    )
-
-    assert derived_first.sensitivities.keys() == derived_second.sensitivities.keys()
-    for vk, sens in derived_first.sensitivities.items():
-        assert sens == pytest.approx(derived_second.sensitivities[vk], rel=1e-9)
+    assert [vk.name for vk in model.cost.vks] == ["B_mass"]
 
 
 def test_monomial_equality_margin_fd():
@@ -472,6 +415,8 @@ def test_monomial_equality_margin_fd():
 @pytest.mark.parametrize(
     ("model_cls", "solve"),
     [
+        (NegativeMarginModel, _solve),
+        (PosynomialMarginModel, _solve),
         (MovedThroughEqualityModel, _solve),
         (SignomialMarginModel, _localsolve),
         (SignomialEqualityMarginModel, _localsolve),
@@ -479,8 +424,9 @@ def test_monomial_equality_margin_fd():
     ],
 )
 def test_margin_fd(model_cls, solve):
-    """A margin's adjoint goes back through the same stages as lambda: a
-    constant moved across sides, a signomial's split, a local approximation."""
+    """Margin sensitivities match finite differences: a negative margin, a
+    posynomial B, a constant moved across sides, a signomial's split, a local
+    approximation."""
     derived = solve(model_cls()).derived
     assert derived.sensitivities
     for vk, sens in derived.sensitivities.items():

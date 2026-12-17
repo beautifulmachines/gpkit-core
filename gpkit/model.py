@@ -68,7 +68,6 @@ class Model(CostedConstraintSet):
     program = None
     solution = None
     computed = None  # dict of {VarKey: fn(solution) -> value} for post-solve
-    margin_objective = None
     # A root built from GPM: its IR's gpm section and each tree node's additions,
     # as JSON text, so the stored form can't be edited and is valid JSON
     _gpm_source = None
@@ -402,12 +401,8 @@ class Model(CostedConstraintSet):
         ir["model_tree"] = build_model_tree(self, additions)
 
         if self.margin_objective is not None:
-            mo = self.margin_objective
-            ir["margin_objective"] = {
-                "name": mo.name,
-                "plus_var": mo.plus_var.ref,
-                "minus_var": mo.minus_var.ref,
-            }
+            mo = self.margin_objective  # its minus is the cost above
+            ir["margin_objective"] = {"name": mo.name, "plus_var": mo.plus_var.ref}
 
         return ir
 

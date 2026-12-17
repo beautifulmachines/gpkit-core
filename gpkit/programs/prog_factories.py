@@ -86,6 +86,12 @@ def progify(program, return_attr=None):
                 computed_derivs = evaluate_computed(constants, computed)
                 if computed_derivs:
                     initargs.setdefault("computed_derivs", computed_derivs)
+        margin = self.margin_objective
+        if margin is not None and margin.plus_var not in constants:
+            raise ValueError(
+                f"{margin.name}: {margin.plus_var.name} is free, and a margin is"
+                " taken from a fixed value"
+            )
         prog = program(self.cost, self, constants, **initargs)
         prog.model = self  # NOTE SIDE EFFECTS
         if return_attr:

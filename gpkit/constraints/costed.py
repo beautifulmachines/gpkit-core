@@ -6,6 +6,7 @@ import numpy as np
 
 from ..display.render import LATEX, TEXT, render
 from ..display.spelling import unitstr
+from ..margin_objective import MarginObjective
 from ..nomials import Variable
 from ..util.lineage import lineagestr
 from .set import ConstraintSet, fixed_values
@@ -42,14 +43,17 @@ class CostedConstraintSet(ConstraintSet):
 
     Arguments
     ---------
-    cost : gpkit.Posynomial
+    cost : gpkit.Posynomial, or a MarginObjective, whose minus becomes the cost
     constraints : Iterable
     substitutions : dict
     """
 
     lineage = None
+    margin_objective = None
 
     def __init__(self, cost, constraints, substitutions=None):
+        if isinstance(cost, MarginObjective):
+            self.margin_objective, cost = cost, cost.minus
         if isinstance(cost, np.ndarray):
             if cost.ndim:
                 raise TypeError(f"Cost must be scalar, not the vector {cost}.")

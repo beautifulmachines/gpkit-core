@@ -300,8 +300,10 @@ not how: sweeping a value is done on the compiled model, as for any gpkit model.
 
 - **The objective** is a posynomial to minimize or a monomial to maximize. It belongs to the
   problem, not to a model.
-- **`maximize margin A - B`** maximizes what B leaves of a fixed value A: the solver minimizes
-  B, and the solution reports A − B and its sensitivity to each constant.
+- **`maximize margin A - B`** maximizes what B leaves of a fixed variable A, where B is any
+  posynomial. `A - C - D` and `A - (C + D)` are the same margin: A is the first term, and
+  everything subtracted after it is B. The solver minimizes B, and the solution reports A − B
+  and its sensitivity to each constant, taken from B's. The margin may be negative.
 - **The root may be imported,** `problem lib.Aircraft`. A problem is named by its root model's
   name.
 - **The root model's uses become the problem's variables,** so any model runs alone as the root of

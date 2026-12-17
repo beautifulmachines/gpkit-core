@@ -512,12 +512,26 @@ class TestMargin:
         assert derived.value == pytest.approx(20)
 
     @pytest.mark.parametrize(
+        ("old", "new"),
+        [
+            ("B [kg]", "B [g]"),  # rescaled into A's units
+            ("A - B", "A - B/2 - B/2"),
+            ("A - B", "A - (B/2 + B/2)"),
+        ],
+    )
+    def test_b_is_a_posynomial(self, tmp_path, old, new):
+        derived = build(tmp_path, self.TEXT.replace(old, new)).solve(verbosity=0)
+        assert derived.derived.value == pytest.approx(20)
+
+    @pytest.mark.parametrize(
         ("old", "new", "match"),
         [
             ("A - B", "A / B", "written maximize margin A - B"),
-            ("A - B", "A - 2*B", "difference of two variables"),
+            ("A - B", "A - B + c*A", "written maximize margin A - B"),
+            ("A - B", "c*A - B", "taken from one variable, A"),
+            ("A - B", "A - B*(c - c/2)", "subtraction isn't GP-compatible"),
             ("A = 100 [kg]", "A [kg]", "from a fixed value: fix A"),
-            ("B [kg]", "B [g]", "different units"),
+            ("A - B", "A - B * 1 [s/kg]", "doesn't share A's units"),
         ],
     )
     def test_errors(self, tmp_path, old, new, match):
