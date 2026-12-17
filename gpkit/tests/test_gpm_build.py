@@ -499,6 +499,18 @@ class TestMargin:
         senss = {vk.name: s for vk, s in derived.sensitivities.items()}
         assert senss == pytest.approx({"A": 0.2, "c": -100})
 
+    def test_a_is_one_element_of_a_vector(self, tmp_path):
+        text = """\
+            model M
+              A = [100, 90] [kg]
+              B [kg]
+              mass: B >= 0.8*A[0]
+            problem M
+              maximize margin A[0] - B
+            """
+        derived = build(tmp_path, text).solve(verbosity=0).derived
+        assert derived.value == pytest.approx(20)
+
     @pytest.mark.parametrize(
         ("old", "new", "match"),
         [

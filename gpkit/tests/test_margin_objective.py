@@ -9,6 +9,7 @@ from gpkit import (
     SignomialEquality,
     SignomialsEnabled,
     Variable,
+    VectorVariable,
     exp_guess,
 )
 from gpkit.constraints.set import fixed_values
@@ -363,6 +364,14 @@ def test_its_two_variables_share_units():
     "A margin subtracts their values, so 1 kg - 1 g would read as 0."
     with pytest.raises(ValueError, match="different units"):
         MarginObjective("m", Variable("A", "kg"), Variable("B", "g"))
+
+
+def test_each_variable_is_one_value():
+    "An element is one value; a whole vector isn't."
+    a = VectorVariable(2, "A", "kg")
+    MarginObjective("m", a[0], Variable("B", "kg"))
+    with pytest.raises(ValueError, match="A is a whole vector"):
+        MarginObjective("m", a, Variable("B", "kg"))
 
 
 def test_to_ir_includes_margin_objective():
