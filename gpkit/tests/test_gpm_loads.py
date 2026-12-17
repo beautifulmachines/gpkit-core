@@ -138,6 +138,13 @@ class TestSettings:
         match = r"settings\['Wall'\]: <text>:Thin2 names no model"
         with pytest.raises(GPMError, match=match):
             loads(CHOICE, settings={"Wall": "<text>:Thin2"})
+        with pytest.raises(GPMError, match="expected a name, or a dotted path"):
+            loads(CHOICE, settings={"Wall": "2 [m] : bad"})  # not a key
+
+    def test_a_model_is_no_value(self, lib):
+        settings = {"tank.SF": "<text>:SphericalTank"}
+        with pytest.raises(GPMError, match="SF takes a fixed value, not model Sph"):
+            loads(FIRST_LOOK, root=lib, settings=settings)
 
     def test_outermost_of_all(self, lib):
         "A setting wins over the problem's own line for the same path."

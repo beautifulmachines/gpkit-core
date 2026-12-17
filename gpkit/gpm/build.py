@@ -112,6 +112,9 @@ class _Def:
         self.model, self.module = model, module
         self.merged = None  # (body, files): its lines, and each line's file by id
 
+    def __str__(self):
+        return f"model {self.model.name}"
+
     def error(self, message, s):
         return GPMError(message, str(self.module.path), s.line)
 
@@ -836,7 +839,7 @@ def _given(module, settings, onto_model, models):
             (problem,) = parse(f"problem\n  {line}\n", source.path).problems
             (s,) = problem.body
         except GPMError as e:
-            if ":" in text:  # unreadable, with a colon: meant as a key
+            if text.rpartition(":")[2].isidentifier():  # meant as file:Model
                 message = f"{text} names no model the problem loads"
                 raise GPMError(message, source.path) from None
             raise GPMError(e.message, source.path) from None
