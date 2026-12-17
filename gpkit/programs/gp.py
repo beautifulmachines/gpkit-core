@@ -645,12 +645,6 @@ class GeometricProgram:
         """
         plus_vk = getattr(margin_obj.plus_var, "key", margin_obj.plus_var)
         minus_vk = getattr(margin_obj.minus_var, "key", margin_obj.minus_var)
-        assert not plus_vk.shape, (
-            f"MarginObjective plus_var must be scalar, got shape {plus_vk.shape!r}"
-        )
-        assert not minus_vk.shape, (
-            f"MarginObjective minus_var must be scalar, got shape {minus_vk.shape!r}"
-        )
 
         plus_val = float(varvals[plus_vk])
         minus_val = float(varvals[minus_vk])

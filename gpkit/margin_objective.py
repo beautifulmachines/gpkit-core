@@ -23,3 +23,8 @@ class MarginObjective:
             self.plus_var = self.plus_var.key
         if hasattr(self.minus_var, "key"):
             self.minus_var = self.minus_var.key
+        for key in (self.plus_var, self.minus_var):
+            if key.shape and key.idx is None:
+                raise ValueError(f"{self.name}: {key.name} is a whole vector")
+        if self.plus_var.units != self.minus_var.units:
+            raise ValueError(f"{self.name}: its two variables have different units")

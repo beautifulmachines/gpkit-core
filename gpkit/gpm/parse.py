@@ -130,7 +130,7 @@ class Group(Statement):
 
 @dataclass(frozen=True)
 class Objective(Statement):
-    "minimize expr, or maximize expr."
+    "minimize expr, maximize expr, or maximize margin A - B (sense margin)."
 
     sense: str
     expr: ast.expr
@@ -433,8 +433,12 @@ class _Parser:
         return Param(self.name(toks[1]), default, **common)
 
     def minimize_statement(self, toks, common):
-        line = common["line"]
-        return Objective(toks[0].string, self.expr(toks[1:], line), line=line)
+        "A name after margin makes a margin: two names in a row aren't an expression."
+        line, sense, toks = common["line"], toks[0].string, toks[1:]
+        margin = len(toks) > 1 and toks[0].string == "margin"
+        if sense == "maximize" and margin and toks[1].type == tokenize.NAME:
+            sense, toks = "margin", toks[1:]
+        return Objective(sense, self.expr(toks, line), line=line)
 
     maximize_statement = minimize_statement
 
