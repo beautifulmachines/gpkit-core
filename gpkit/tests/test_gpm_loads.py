@@ -30,6 +30,25 @@ problem Part
 """
 
 
+TAILS = """\
+model Lumped
+  W [N]
+  floor: W >= 1 [N]
+model Boom
+  W [N]
+  floor: W >= 2 [N]
+"""
+
+AIRCRAFT = """\
+import "tail.gpm" as tails
+model Gas
+  param Tail = tails.Lumped
+  tail = Tail()
+  W [N]
+  total: W >= tail.W
+"""
+
+
 @pytest.fixture(name="lib")
 def fixture_lib(tmp_path):
     "A folder holding materials.gpm, for text to import."
@@ -90,6 +109,35 @@ class TestSettings:
         chosen = loads(CHOICE, settings={"Wall": "Thick"})
         assert cost(chosen) == pytest.approx(6e-3)
         assert chosen.to_ir()["model_tree"]["params"] == {"Wall": "<text>:Thick"}
+
+    @pytest.mark.parametrize(
+        ("problem", "path"),
+        [
+            ("problem aircraft.Gas\n  minimize W\n", "Tail"),
+            ("problem\n  plane = aircraft.Gas()\n  minimize plane.W\n", "plane.Tail"),
+        ],
+    )
+    def test_a_model_by_its_key_in_the_ir(self, tmp_path, problem, path):
+        "Each model the IR lists for a param, though the problem's file can't name it."
+        (tmp_path / "tail.gpm").write_text(TAILS)
+        (tmp_path / "aircraft.gpm").write_text(AIRCRAFT)
+        level = tmp_path / "level.gpm"
+        level.write_text(f'import "aircraft.gpm" as aircraft\n{problem}')
+        ir = load(level).to_ir()
+        fits = ir["gpm"]["definitions"]["aircraft.gpm:Gas"]["params"]["Tail"]
+        assert {"tail.gpm:Lumped", "tail.gpm:Boom"} <= set(fits)
+        for fit in fits:
+            node = load(level, settings={path: fit}).to_ir()["model_tree"]
+            node = node if path == "Tail" else node["children"][0]
+            assert node["params"] == {"Tail": fit}
+        assert cost(load(level, settings={path: "tail.gpm:Boom"})) == pytest.approx(2)
+
+    def test_a_key_that_names_no_model(self):
+        thick = loads(CHOICE, settings={"Wall": "<text>:Thick"})
+        assert cost(thick) == pytest.approx(6e-3)
+        match = r"settings\['Wall'\]: <text>:Thin2 names no model"
+        with pytest.raises(GPMError, match=match):
+            loads(CHOICE, settings={"Wall": "<text>:Thin2"})
 
     def test_outermost_of_all(self, lib):
         "A setting wins over the problem's own line for the same path."

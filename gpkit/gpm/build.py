@@ -65,7 +65,8 @@ def load(path, problem=None, *, root=None, settings=None) -> Model:
     problem names the problem's root model, when the file has more than one.
     root, if given, is a folder every file read must be inside. settings maps
     paths to values, each read as a line of the problem would be and set after
-    all of them: {"Tank": "CylindricalTank", "tank.SF": "2", "L": "3 [m]"}.
+    all of them: {"Tank": "CylindricalTank", "tank.SF": "2", "L": "3 [m]"}. A model
+    param also takes a model by its key in the IR, as {"Tank": "tanks.gpm:Sphere"}.
     """
     root = None if root is None else Path(root).resolve()
     return _load(Path(path), None, root, problem, settings)
@@ -810,27 +811,42 @@ class _Given:
 
     def __init__(self, module, key):
         self.module, self.path = module, f"settings[{key!r}]"
+        self.names = {}  # a model the setting names by its IR key
 
     def __getitem__(self, name):
+        if name in self.names:
+            return self.names[name]
         return self.module[name]
 
 
-def _given(module, settings, onto_model):
+def _given(module, settings, onto_model, models):
     """Each setting as the line of the problem it stands for, and where it was
     given. On a problem with a root model a plain name is an argument to it, as
-    the problem's own such lines are; otherwise every setting is a Set line."""
+    the problem's own such lines are; otherwise every setting is a Set line.
+
+    A value that is a model's key in the IR, file:Model, names that model, which
+    the problem's file need not import: models holds every loaded one by key.
+    """
     out = []
     for key, value in settings.items():
-        source = _Given(module, key)
+        source, text = _Given(module, key), str(value)
+        model = models.get(text)
         try:
-            (problem,) = parse(f"problem\n  {key} = {value}\n", source.path).problems
+            line = f"{key} = {text if model is None else model.model.name}"
+            (problem,) = parse(f"problem\n  {line}\n", source.path).problems
             (s,) = problem.body
         except GPMError as e:
+            if ":" in text:  # unreadable, with a colon: meant as a key
+                message = f"{text} names no model the problem loads"
+                raise GPMError(message, source.path) from None
             raise GPMError(e.message, source.path) from None
         except ValueError:  # more lines than one
             raise GPMError("a setting is one value", source.path) from None
         if not isinstance(s, Set | Assign) or getattr(s, "computed", False):
             raise GPMError("a setting is a path and its value", source.path)
+        if model is not None:
+            source.names[text] = model
+            s = replace(s, expr=ast.Name(id=text, ctx=ast.Load()))
         if isinstance(s, Assign) and not onto_model:
             s = Set(ast.Name(id=s.name, ctx=ast.Load()), s.expr, line=None)
         out.append((replace(s, line=None), source))
@@ -856,7 +872,9 @@ def _problem(module, pdef, modules, settings):
     A problem with no root model is the root itself, as atop a component and
     performance split: its body declares what a model's would.
     """
-    given = _given(module, settings, onto_model=pdef.model is not None)
+    written = _Source(module, modules)
+    models = {written.key(d): d for d in written.defs}
+    given = _given(module, settings, pdef.model is not None, models)
     args, at = {}, {}
     if pdef.model is None:
         body = tuple(s for s in pdef.body if not isinstance(s, Objective | Set))
@@ -896,7 +914,7 @@ def _problem(module, pdef, modules, settings):
     root.check_reached(model.problem_varkeys())
     model.substitutions.update(root.values)
     # every name is read now, the objective's too
-    model._gpm_source = json.dumps(_Source(module, modules).document(pdef, root))
+    model._gpm_source = json.dumps(written.document(pdef, root))
     return model
 
 
