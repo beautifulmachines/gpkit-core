@@ -1066,11 +1066,12 @@ class _Source:
         return out
 
     def fits(self, owner, param):
-        """The models that can fill a model param, its default first: each declares
-        every name the param's placements pass it or read from it, as an override
-        of the default's declaration would have to. Empty for a param that isn't a
-        model, or that this problem never places. Read from the source alone: a
-        model that fits may still not build or solve."""
+        """The models that can fill a model param, its default first: each extends
+        the default's parent (or the default, if it has none), at any depth, and
+        declares every name the param's placements pass it or read from it, as an
+        override of the default's declaration would have to. Empty for a param that
+        isn't a model, or that this problem never places. Read from the source
+        alone: a model that fits may still not build or solve."""
         if id(param) not in self.fitting:
             self.fitting[id(param)] = self.find_fits(owner, param)
         return self.fitting[id(param)]
@@ -1083,9 +1084,10 @@ class _Source:
             return []
         if needed is None:
             return []
+        family = default.parent() if default.model.extends else default
         wanted = self.names(default)
-        others = (d for d in self.defs if d is not default)
-        return [default, *(d for d in others if self.fit(d, needed, wanted))]
+        kin = (d for d in self.defs if d is not default and family in _ancestors(d))
+        return [default, *(d for d in kin if self.fit(d, needed, wanted))]
 
     def fit(self, d, needed, wanted):
         "Whether d declares each needed name as wanted declares it."
@@ -1101,6 +1103,13 @@ class _Source:
             self.declared[d] = {s.name: s for s in body if not isinstance(s, Set)}
             self.declared[d].update(_fraction_names(body))
         return self.declared[d]
+
+
+def _ancestors(d):
+    "Each model d extends, nearest first."
+    while d.model.extends:
+        d = d.parent()
+        yield d
 
 
 _WRITTEN_KINDS = {

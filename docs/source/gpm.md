@@ -285,6 +285,11 @@ names are resolved, so the parent's constraints see the child's declarations.
 - A replacement keeps the kind, units and shape.
 - One member of a group is overridden by its label: `override geometry.volume: ...`.
 
+An `extends` family is how a model declares its variants. The model IR lists, for each model
+param, the models that fit it: the default, then each model below the default's parent (or below
+the default, if it extends nothing) that has every name the param is read for. A model with the
+same names but no shared parent, such as a payload that only has a mass `m`, is not a variant.
+
 ## Problems and values
 
 ```text

@@ -154,20 +154,21 @@ class TestDefinitions:
 
 class TestParams:
     TANKS = """\
-        model Spherical
+        model Vessel
           uses V [m^3]
+        model Spherical extends Vessel
           m [kg]
           mass: m >= 1 [kg/m^3]*V
-        model Cylindrical
-          uses V [m^3]
+        model Cylindrical extends Vessel
           m [kg]
           L [m]
           mass: m >= 2 [kg/m^3]*V
           long: L >= 1 [m]
-        model Massless
+        model Massless extends Vessel
+        model Squared extends Vessel
+          m [kg^2]
+        model Payload
           uses V [m^3]
-        model Liters
-          uses V [L^2]
           m [kg]
         model Store
           param Tank = Spherical
@@ -184,9 +185,27 @@ class TestParams:
         store = ir["gpm"]["definitions"]["main.gpm:Store"]
         assert store["params"] == {
             "Tank": ["main.gpm:Spherical", "main.gpm:Cylindrical"]
-        }  # Massless has no m to read, and Liters' V isn't a volume
+        }  # Massless has no m to read, Squared's m isn't a mass, Vessel is the base
+        # Payload has every name Store uses, but it is no Vessel: a fit is a variant
         assert ir["model_tree"]["params"] == {"Tank": "main.gpm:Spherical"}
         assert "main.gpm:Cylindrical" in ir["gpm"]["definitions"]
+
+    def test_a_model_never_fits_its_own_param(self, tmp_path):
+        "The owner declares the name its param is read for, but isn't a variant."
+        text = """\
+            model Lumped
+              W [N]
+              floor: W >= 1 [N]
+            model Gas
+              param Tail = Lumped
+              tail = Tail()
+              W [N]
+              total: W >= tail.W
+            problem Gas
+              minimize W
+            """
+        gas = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Gas"]
+        assert gas["params"] == {"Tail": ["main.gpm:Lumped"]}
 
     def test_read_from_anywhere(self, tmp_path):
         "What the problem reads or sets through the placed model counts too."

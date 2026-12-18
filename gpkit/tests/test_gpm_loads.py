@@ -31,11 +31,11 @@ problem Part
 
 
 TAILS = """\
-model Lumped
+model Tail
   W [N]
+model Lumped extends Tail
   floor: W >= 1 [N]
-model Boom
-  W [N]
+model Boom extends Tail
   floor: W >= 2 [N]
 """
 
