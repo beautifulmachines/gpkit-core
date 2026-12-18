@@ -80,7 +80,7 @@ def optimize(prob, **kwargs):  # noqa: PLR0912, PLR0915
         log_c_lin = log_c[lin_idxs]
     else:
         log_c_lin = None  # A_lin won't be referenced later,
-        A_lse = A  # so no need to define it.
+        A_lse = prob.A.tocoo()  # so no need to define it.
         log_c_lse = log_c
     k_lse = [prob.k[i] for i in lse_posys]
     n_lse = sum(k_lse)
@@ -112,7 +112,7 @@ def optimize(prob, **kwargs):  # noqa: PLR0912, PLR0915
     #
     env = mosek.Env()
     task = env.Task(0, 0)
-    m = A.shape[1]
+    m = A_lse.shape[1]
     msk_nvars = m + 3 * n_lse + p_lse
     task.appendvars(msk_nvars)
     # "x" is free
