@@ -83,17 +83,14 @@ class TestValues:
         )
 
     def test_a_problem_chooses_a_model_param(self, tmp_path):
-        "A tank whose mass is 1 kg per cubic metre held: 10 kg of air needs 0.416."
+        "A tank whose wall weighs half as much: its 21.23 kg becomes 10.61."
         light = """\
-            model LightTank
-              uses V [m^3]
-              uses p [Pa]
-              m [kg]
-              mass: m >= 1 [kg/m^3]*V
+            model LightTank extends SphericalTank
+              override mass: m >= 0.5*wall.rho*(4*pi*r_m^2*t + pi*t^3/3)
             """
         text = FIRST_LOOK + "  Tank = LightTank\n" + textwrap.dedent(light)
         model = build(tmp_path, text, materials=MATERIALS)
-        assert cost(model) == pytest.approx(10.416, rel=1e-3)
+        assert cost(model) == pytest.approx(20.613, rel=1e-3)
         assert model.to_ir()["model_tree"]["children"][0]["class"] == "LightTank"
 
 
@@ -351,9 +348,8 @@ model Rod
 model A
   x [m]
   lo: x >= 1 [m]
-model B
-  x [m]
-  lo: x >= 2 [m]
+model B extends A
+  override lo: x >= 2 [m]
 model Store
   param M = A
   part = M()

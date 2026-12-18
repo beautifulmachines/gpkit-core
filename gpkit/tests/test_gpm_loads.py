@@ -18,9 +18,8 @@ CHOICE = """\
 model Thin
   t [m]
   floor: t >= 1 [mm]
-model Thick
-  t [m]
-  floor: t >= 3 [mm]
+model Thick extends Thin
+  override floor: t >= 3 [mm]
 model Part
   param Wall = Thin
   wall = Wall()
@@ -131,6 +130,31 @@ class TestSettings:
             node = node if path == "Tail" else node["children"][0]
             assert node["params"] == {"Tail": fit}
         assert cost(load(level, settings={path: "tail.gpm:Boom"})) == pytest.approx(2)
+
+    @pytest.mark.parametrize(
+        ("problem", "settings", "where"),
+        [
+            (
+                "problem Part\n  minimize wall.t\n",
+                {"Wall": "Other"},
+                r"settings\['Wall'\]",
+            ),
+            ("problem Part\n  Wall = Other\n  minimize wall.t\n", None, "<text>:13"),
+            (
+                "problem\n  part = Part(Wall = Other)\n  minimize part.wall.t\n",
+                None,
+                "<text>:13",
+            ),
+        ],
+    )
+    def test_a_model_outside_the_family(self, problem, settings, where):
+        "A setting, a problem's line or an argument: each must stay in the family."
+        models, _, _ = CHOICE.partition("problem")
+        text = models + "model Other\n  t [m]\n" + problem
+        with pytest.raises(
+            GPMError, match=f"{where}: Other isn't in Thin's extends family"
+        ):
+            loads(text, settings=settings)
 
     def test_a_key_that_names_no_model(self):
         thick = loads(CHOICE, settings={"Wall": "<text>:Thick"})

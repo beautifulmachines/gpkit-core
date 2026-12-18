@@ -164,9 +164,6 @@ class TestParams:
           L [m]
           mass: m >= 2 [kg/m^3]*V
           long: L >= 1 [m]
-        model Massless extends Vessel
-        model Squared extends Vessel
-          m [kg^2]
         model Payload
           uses V [m^3]
           m [kg]
@@ -180,17 +177,62 @@ class TestParams:
           minimize tank.m
         """
 
-    def test_the_models_that_fit_the_default_first(self, tmp_path):
+    def test_the_defaults_family_default_first(self, tmp_path):
         ir = build(tmp_path, self.TANKS).to_ir()
         store = ir["gpm"]["definitions"]["main.gpm:Store"]
         assert store["params"] == {
-            "Tank": ["main.gpm:Spherical", "main.gpm:Cylindrical"]
-        }  # Massless has no m to read, Squared's m isn't a mass, Vessel is the base
-        # Payload has every name Store uses, but it is no Vessel: a fit is a variant
+            "Tank": ["main.gpm:Spherical", "main.gpm:Vessel", "main.gpm:Cylindrical"]
+        }  # the base is listed though it has no m for Store to read
+        # Payload has every name Store uses, but it is no Vessel: a choice is a variant
         assert ir["model_tree"]["params"] == {"Tank": "main.gpm:Spherical"}
         assert "main.gpm:Cylindrical" in ir["gpm"]["definitions"]
 
-    def test_a_model_never_fits_its_own_param(self, tmp_path):
+    def test_from_the_topmost_ancestor(self, tmp_path):
+        "A model the default extends is a choice too, and the family starts at the top."
+        text = """\
+            model Spherical
+              uses V [m^3]
+              m [kg]
+              mass: m >= 1 [kg/m^3]*V
+            model Welded extends Spherical
+              override mass: m >= 1.2 [kg/m^3]*V
+            model Strapped extends Welded
+              override mass: m >= 1.1 [kg/m^3]*V
+            model Store
+              param Tank = Welded
+              tank = Tank(V = 1 [m^3])
+            problem Store
+              minimize tank.m
+            """
+        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
+        assert store["params"] == {
+            "Tank": ["main.gpm:Welded", "main.gpm:Spherical", "main.gpm:Strapped"]
+        }
+
+    def test_a_param_nothing_places(self, tmp_path):
+        "A choice not taken still lists its own params' choices: what it would bring."
+        text = """\
+            model Fixed
+              D [N]
+              drag: D >= 1 [N]
+            model Lumped
+              param Aero = Fixed
+              W [N]
+              weight: W >= 1 [N]
+            model Boom extends Lumped
+              override weight: W >= 2 [N]
+            model Gas
+              param Tail = Boom
+              tail = Tail()
+              W [N]
+              total: W >= tail.W
+            problem Gas
+              minimize W
+            """
+        defs = build(tmp_path, text).to_ir()["gpm"]["definitions"]
+        assert defs["main.gpm:Lumped"]["params"] == {"Aero": ["main.gpm:Fixed"]}
+
+    def test_a_model_never_fills_its_own_param(self, tmp_path):
         "The owner declares the name its param is read for, but isn't a variant."
         text = """\
             model Lumped
@@ -206,28 +248,6 @@ class TestParams:
             """
         gas = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Gas"]
         assert gas["params"] == {"Tail": ["main.gpm:Lumped"]}
-
-    def test_read_from_anywhere(self, tmp_path):
-        "What the problem reads or sets through the placed model counts too."
-        text = self.TANKS.replace("          total: tank.m <= 10 [kg]\n", "")
-        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
-        assert "main.gpm:Massless" not in store["params"]["Tank"]  # minimize tank.m
-        text = text.replace(
-            "          minimize", "          tank.L = 2 [m]\n          minimize"
-        )
-        text = text.replace("param Tank = Spherical", "param Tank = Cylindrical")
-        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
-        assert store["params"] == {"Tank": ["main.gpm:Cylindrical"]}
-
-    def test_a_growth_fraction_passed_counts(self, tmp_path):
-        "A fraction a growth declaration names fits like any declared name."
-        text = self.TANKS.replace("m [kg]\n", "m [kg] growth 0.1\n").replace(
-            "Tank(V = V)", "Tank(V = V, f_growth_m = 0.3)"
-        )
-        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
-        assert store["params"] == {
-            "Tank": ["main.gpm:Spherical", "main.gpm:Cylindrical"]
-        }
 
     def test_only_models_are_chosen(self, tmp_path):
         "A param that is a number, a quantity or a list shows in what it shapes."
