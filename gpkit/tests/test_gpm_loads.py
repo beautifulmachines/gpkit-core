@@ -84,8 +84,17 @@ class TestText:
         text = FIRST_LOOK.replace('"materials.gpm"', '"../materials.gpm"')
         (lib / "app" / "main.gpm").write_text(text)
         assert cost(load(lib / "app" / "main.gpm")) == pytest.approx(31.226, rel=1e-3)
-        with pytest.raises(GPMError, match="leaves its root"):
+        with pytest.raises(GPMError, match="leaves its root") as err:
             load(lib / "app" / "main.gpm", root=lib / "app")
+        assert str(err.value) == 'main.gpm:1: import "../materials.gpm" leaves its root'
+
+    def test_an_error_names_its_file_from_the_problems_folder(self, lib):
+        (lib / "parts").mkdir()
+        (lib / "parts" / "bad.gpm").write_text("model Bad\n  x [m]\n  x [m]\n")
+        (lib / "main.gpm").write_text('import "parts/bad.gpm"\n' + ALONE)
+        with pytest.raises(GPMError) as err:
+            load(lib.resolve() / "main.gpm")
+        assert str(err.value).startswith("parts/bad.gpm:3: ")
 
 
 class TestSettings:

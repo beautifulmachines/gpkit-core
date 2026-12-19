@@ -757,8 +757,11 @@ class TestExtends:
             ("override geometry.area: r >= 1 [m]", "geometry.area matches nothing"),
             ("override rho = 8000 [kg/m^3]*r/r", "override rho must stay a variable"),
             ("override wall = 3 [MPa]", "override wall must stay a submodel"),
-            ("override r [s]", r"override r must keep \[m\]"),
-            ("override rho = 8 [kg/m^2]", r"override rho must keep \[kg/m\^3\]"),
+            ("override r [s]", r"override r must have the same dimensions as \[m\]"),
+            (
+                "override rho = 8 [kg/m^2]",
+                r"override rho must have the same dimensions as \[kg/m\^3\]",
+            ),
             ("override t(2) [m]", "override t must keep its shape"),
             ("override r [m] growth 0.1", r"override r must keep its growth \(none\)"),
         ],
@@ -766,6 +769,11 @@ class TestExtends:
     def test_override_errors(self, tmp_path, line, match):
         with pytest.raises(GPMError, match=match):
             tank_cost(tmp_path, f"model Welded extends tanks.Tank\n  {line}\n")
+
+    def test_an_override_converts_units_of_the_same_dimensions(self, tmp_path):
+        assert tank_cost(
+            tmp_path, "model Welded extends tanks.Tank\n  override r [ft]\n"
+        )
 
     def test_a_cycle_and_a_parent_that_isnt_a_model(self, tmp_path):
         text = "model A extends B\n  x [m]\nmodel B extends A\n  y [m]\n"
