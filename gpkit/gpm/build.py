@@ -96,7 +96,7 @@ def _load(path, text, root, problem, settings):
     found = [p for p in module.file.problems if problem is None or problem in p.names]
     if len(found) != 1:
         which = "problem" if problem is None else f"problem {problem}"
-        raise GPMError(f"expected one {which}, found {len(found)}", str(path))
+        raise GPMError(f"expected one {which}, found {len(found)}", module.name)
     return _problem(module, found[0], list(loaded.values()), settings or {})
 
 
@@ -116,7 +116,7 @@ class _Def:
         return f"model {self.model.name}"
 
     def error(self, message, s):
-        return GPMError(message, str(self.module.path), s.line)
+        return GPMError(message, self.module.name, s.line)
 
     def parent(self):
         "The definition this one extends."
@@ -230,7 +230,7 @@ def _mismatch(old, new):
     if _kind(new) not in ("variable", "use"):
         return None
     if _dims(_units(old)) != _dims(_units(new)):
-        return f"must keep [{_units(old)}]"
+        return f"must have the same dimensions as [{_units(old)}]"
     declared = isinstance(old, Var | Use) and isinstance(new, Var | Use)
     if declared and _text(old.shape) != _text(new.shape):  # data's is its value's
         return "must keep its shape"
@@ -272,12 +272,17 @@ class _Module:
 
     def __init__(self, path, loaded, consts, root, text=None):
         """root is a folder every file read must be inside, None for anywhere, or
-        _NOWHERE for text given no root; text, if given, is what path holds."""
+        _NOWHERE for text given no root; text, if given, is what path holds.
+
+        Its name, in errors and the IR, is its path from the problem's folder: the
+        folder of the first file loaded."""
+        base = next(iter(loaded), path.resolve()).parent
+        self.name = Path(os.path.relpath(path.resolve(), base)).as_posix()
         if isinstance(root, Path) and not path.resolve().is_relative_to(root):
-            raise GPMError(f"{path} isn't inside its root, {root}", str(path))
+            raise GPMError("this file isn't inside its root", self.name)
         loaded[path.resolve()] = self
         text = path.read_text() if text is None else text
-        self.path, self.file = path, parse(text, str(path))
+        self.path, self.file = path, parse(text, self.name)
         self.names, self.consts = {}, consts  # every file's, by name: a const's ref
         for imp in self.file.imports:
             if root is _NOWHERE:
@@ -286,8 +291,8 @@ class _Module:
                 )
             target = path.parent / imp.path
             if isinstance(root, Path) and not target.resolve().is_relative_to(root):
-                message = f'import "{imp.path}" leaves its root, {root}'
-                raise GPMError(message, str(path), imp.line)
+                message = f'import "{imp.path}" leaves its root'
+                raise GPMError(message, self.name, imp.line)
             module = loaded.get(target.resolve()) or _Module(
                 target, loaded, consts, root
             )
@@ -298,7 +303,7 @@ class _Module:
     def claim(self, names, line=None):
         for name, value in names.items():
             if self.names.get(name, value) is not value:
-                raise GPMError(f"{name} is defined twice", str(self.path), line)
+                raise GPMError(f"{name} is defined twice", self.name, line)
             self.names[name] = value
 
     def definition(self, qualified):
@@ -439,13 +444,13 @@ class _Scope:
         "An error where an argument was given: at is (file's module, line)."
         file, line = at
         where = f" (in {'.'.join(self.path)})" if self.path else ""
-        return GPMError(message + where, str(file.path), line)
+        return GPMError(message + where, file.name, line)
 
     def error(self, message, s):
         "An error at statement s, naming its file, its line and this scope's path."
         where = f" (in {'.'.join(self.path)})" if self.path else ""
-        file = self.files.get(id(s), self.module).path
-        return GPMError(message + where, str(file), s.line)
+        file = self.files.get(id(s), self.module)
+        return GPMError(message + where, file.name, s.line)
 
     def reading(self, s):
         "This scope as statement s reads it: its names, then those of s's file."
@@ -810,7 +815,7 @@ class _Given:
     the IR name the setting, and its names read as the problem's file reads them."""
 
     def __init__(self, module, key):
-        self.module, self.path = module, f"settings[{key!r}]"
+        self.module, self.name = module, f"settings[{key!r}]"
         self.names = {}  # a model the setting names by its IR key
 
     def __getitem__(self, name):
@@ -833,17 +838,17 @@ def _given(module, settings, onto_model, models):
         model = models.get(text)
         try:
             line = f"{key} = {text if model is None else model.model.name}"
-            (problem,) = parse(f"problem\n  {line}\n", source.path).problems
+            (problem,) = parse(f"problem\n  {line}\n", source.name).problems
             (s,) = problem.body
         except GPMError as e:
             if text.rpartition(":")[2].isidentifier():  # meant as file:Model
                 message = f"{text} names no model the problem loads"
-                raise GPMError(message, source.path) from None
-            raise GPMError(e.message, source.path) from None
+                raise GPMError(message, source.name) from None
+            raise GPMError(e.message, source.name) from None
         except ValueError:  # more lines than one
-            raise GPMError("a setting is one value", source.path) from None
+            raise GPMError("a setting is one value", source.name) from None
         if not isinstance(s, Set | Assign) or getattr(s, "computed", False):
-            raise GPMError("a setting is a path and its value", source.path)
+            raise GPMError("a setting is a path and its value", source.name)
         if model is not None:
             source.names[text] = model
             s = replace(s, expr=ast.Name(id=text, ctx=ast.Load()))
@@ -861,7 +866,7 @@ def _arguments(lines):
         try:
             args[s.name] = _Eval(source).visit(s.expr)
         except (DimensionalityError, TypeError, ValueError) as e:
-            raise GPMError(str(e), str(source.path), s.line) from None
+            raise GPMError(str(e), source.name, s.line) from None
         at[s.name] = (source, s.line)
     return args, at
 
@@ -872,7 +877,7 @@ def _problem(module, pdef, modules, settings):
     A problem with no root model is the root itself, as atop a component and
     performance split: its body declares what a model's would.
     """
-    written = _Source(module, modules)
+    written = _Source(modules)
     models = {written.key(d): d for d in written.defs}
     given = _given(module, settings, pdef.model is not None, models)
     args, at = {}, {}
@@ -884,7 +889,7 @@ def _problem(module, pdef, modules, settings):
         try:
             root_def = module.definition(pdef.model)
         except (ValueError, TypeError) as e:
-            raise GPMError(str(e), str(module.path), pdef.line) from None
+            raise GPMError(str(e), module.name, pdef.line) from None
         lines = [(s, module) for s in pdef.body if isinstance(s, Assign)]
         args, at = _arguments(lines + [g for g in given if isinstance(g[0], Assign)])
     root = _Scope(root_def, (), args, ({}, {}, {}), at)
@@ -946,15 +951,13 @@ class _Source:
     expression) and array ([name, count], on each element).
     """
 
-    def __init__(self, module, modules):
-        self.base, self.modules = module.path.resolve().parent, modules
+    def __init__(self, modules):
+        self.modules = modules
         self.defs = [m.names[d.name] for m in modules for d in m.file.models]
 
     def file(self, module):
         "A file's name relative to the problem's, or <settings> for load's caller."
-        if isinstance(module, _Given):
-            return "<settings>"
-        return Path(os.path.relpath(module.path.resolve(), self.base)).as_posix()
+        return "<settings>" if isinstance(module, _Given) else module.name
 
     def key(self, definition):
         return f"{self.file(definition.module)}:{definition.model.name}"
