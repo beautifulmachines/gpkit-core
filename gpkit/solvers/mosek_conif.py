@@ -79,8 +79,9 @@ def optimize(prob, **kwargs):  # noqa: PLR0912, PLR0915
         A_lin = A[lin_idxs, :].tocoo()
         log_c_lin = log_c[lin_idxs]
     else:
-        log_c_lin = None  # A_lin won't be referenced later,
-        A_lse = prob.A.tocoo()  # so no need to define it.
+        # A_lin won't be referenced later, so no need to define it.
+        log_c_lin = None
+        A_lse = prob.A.tocoo()
         log_c_lse = log_c
     k_lse = [prob.k[i] for i in lse_posys]
     n_lse = sum(k_lse)
