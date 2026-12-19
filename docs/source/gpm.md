@@ -263,8 +263,18 @@ are allowed; anywhere else they aren't GP-compatible.
 ## Model params and inheritance
 
 `param Tank = SphericalTank` declares a model param with a default. Like any param, it is set as
-an argument or by path from anywhere above: `store.Tank = CylindricalTank`. The chosen model must
-accept the arguments the owner passes and have every path the owner reads through the submodel.
+an argument or by path from anywhere above: `store.Tank = WeldedTank`. A model param can be set to
+any model at or below its default's topmost ancestor in `extends`. The build fails, naming the
+cause, if:
+
+- the owner passes an argument the chosen model doesn't declare,
+- the chosen model declares a use the owner doesn't bind, or
+- a path doesn't exist where it's read: one the owner reads through the chosen model, or one the
+  chosen model reads through a submodel it's given.
+
+A choice that builds can still leave a variable unbounded, as a family's interface does; the solve
+says which.
+
 Name a model param by its role: two pumps chosen separately are two params, `param FeedPump` and
 `param ReturnPump`. A param may share its model's name, `param Wing = Wing`: a param's own name as
 its default means the model of that name in the file the line is written in.
@@ -285,6 +295,15 @@ names are resolved, so the parent's constraints see the child's declarations.
 - A replacement keeps the kind, units and shape.
 - One member of a group is overridden by its label: `override geometry.volume: ...`.
 
+An `extends` family is how a model declares its variants, and two shapes of family swap well:
+
+- If one variant is a simpler version of the others, make it the top of the family and let detail
+  extend it, so every choice builds and solves. `WeldedTank` refines `SphericalTank` this way.
+- If the variants are peers, such as a gas and a solar aircraft, the top is an interface that
+  declares only what they share: the uses its variants need, and the names the owner reads.
+
+Either way, read few, shallow paths through a given submodel, as "Owned and given submodels" says.
+
 ## Problems and values
 
 ```text
@@ -292,7 +311,7 @@ problem AirStore
   minimize m
   m_air = 10 [kg]
   tank.SF = 2
-  Tank = CylindricalTank
+  Tank = WeldedTank
 ```
 
 A problem is a root model plus an objective, values and param choices. It states what to solve,
@@ -360,6 +379,7 @@ Building a model is an error, with a message that names the file, line and path,
 - a value is set on a path that doesn't exist, or on a computed value or named expression;
 - a computed value has an input that isn't fixed;
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;
+- a model param is set to a model outside its default's `extends` family;
 - a given submodel or a chosen model lacks a path its reader names;
 - a constraint marked `tight` or `loose` is an equality, or is marked both;
 - a free variable reaches no constraint and not the objective, so it would have no value. A

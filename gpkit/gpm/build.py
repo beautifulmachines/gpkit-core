@@ -224,8 +224,7 @@ def _places(s):
 
 def _mismatch(old, new):
     """Why new can't stand where old is, or None: it keeps old's kind, and a
-    variable's units and shape. The rule for an override, and for a model filling
-    a model param in place of its default."""
+    variable's units and shape."""
     if _kind(old) != _kind(new):
         return f"must stay a {_kind(old)}"
     if _kind(new) not in ("variable", "use"):
@@ -412,8 +411,6 @@ class _Scope:
         self.resolving, self.computed_inputs, self.sets = [], [], []
         self.params, self.bindings = {}, {}  # each param's value; each use's path
         self.array = None  # (name, count), for one element of an array
-        self.chosen_by = None  # the Param line that chose its model, if one did
-        self.read = set()  # each name read here through a path, from anywhere
         lines, files = definition.body()
         self.files = dict(files)  # each line's file, by id
         for s in lines:
@@ -458,7 +455,6 @@ class _Scope:
         "A name declared in this scope, read through a path: pipe.D."
         if name not in self.statements:
             raise ValueError(f"{'.'.join(self.path)} has no {name}")
-        self.read.add(name)
         return self[name]
 
     def __getitem__(self, name):
@@ -490,16 +486,28 @@ class _Scope:
         """A param's value: set by path from above, an argument, or its default.
 
         A default that is the param's own name means the model of that name in
-        its file, as in param Wing = Wing.
+        its file, as in param Wing = Wing. A model param is set only to a model
+        in its default's extends family.
         """
         path = ".".join((*self.path, s.name))
+        default = self.default(s)
         if (setter := self.chosen.get((*self.path, s.name))) is not None:
             scope, line = setter
             self.settings[path] = scope.where(line)
-            return scope.eval(line.expr, line)
+            value = scope.eval(line.expr, line)
+            if why := _outside(value, default):
+                raise scope.error(why, line)
+            return value
         if s.name in self.args:
             self.settings[path] = self.at[s.name]
-            return self.args[s.name]
+            value = self.args[s.name]
+            if why := _outside(value, default):
+                raise self.error_at(why, self.at[s.name])
+            return value
+        return default
+
+    def default(self, s):
+        "A param's default, as its line writes it."
         if isinstance(s.default, ast.Name) and s.default.id == s.name:
             try:
                 return self.files.get(id(s), self.module)[s.name]
@@ -692,11 +700,8 @@ class _Scope:
         if s.expr.args:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
-        param = self.param_named(s.expr.func, s)
         if s.count is None:
-            child = self.child(s.name, definition, args, s, ())
-            child.chosen_by = param
-            return child
+            return self.child(s.name, definition, args, s, ())
         n = self.eval(s.count, s)
         if not isinstance(n, int) or isinstance(n, bool) or n < 0:
             raise self.error(f"{s.name} needs a whole number of elements", s)
@@ -715,17 +720,9 @@ class _Scope:
             element_args = {k: v[i] if k in each else v for k, v in args.items()}
             name = f"{s.name}[{i}]"
             element = self.child(name, definition, element_args, s, each)
-            element.array, element.chosen_by = (s.name, n), param
+            element.array = (s.name, n)
             elements.append(element)
         return _Array(elements)
-
-    def param_named(self, func, s):
-        "The Param line a placement's model is chosen by, as in Tank(...) or wing.Aero(...)."
-        owner, name = self, getattr(func, "id", None)
-        if isinstance(func, ast.Attribute):
-            owner, name = self.eval(func.value, s), func.attr
-        param = getattr(owner, "statements", {}).get(name)
-        return param if isinstance(param, Param) else None
 
     def child(self, name, definition, args, s, each):
         """One submodel placed here, under name, by statement s; each names the
@@ -937,8 +934,8 @@ class _Source:
       also what a definition's entry holds
     - definitions, by "file:Model": its lines, extends, description; names,
       each name it writes itself as [kind, line], a group's constraints as
-      their refs name them; inputs of each computed value; and params, the
-      models that fit each model param
+      their refs name them; inputs of each computed value; and params, each
+      model param's choices
     - consts, by name: [file, line]
     - settings, by the path each value or param choice sets: [file, line] of
       the one that won. They describe the files: a value changed after the
@@ -952,8 +949,6 @@ class _Source:
     def __init__(self, module, modules):
         self.base, self.modules = module.path.resolve().parent, modules
         self.defs = [m.names[d.name] for m in modules for d in m.file.models]
-        self.fitting, self.declared = {}, {}
-        self.needs = {}  # by id of a Param line: what its placed models give or are read for
 
     def file(self, module):
         "A file's name relative to the problem's, or <settings> for load's caller."
@@ -967,8 +962,8 @@ class _Source:
     def document(self, pdef, root):
         """(section, nodes): the gpm section, and each tree node's additions.
 
-        It defines the models the problem places, those that could fill their
-        model params, and every model these extend."""
+        It defines the models the problem places, each of their model params'
+        choices, and every model these extend."""
         nodes, reached = {}, []
         self.nodes(root, nodes, reached)
         problem = {"file": self.file(root.module), "lines": [pdef.line, pdef.end]}
@@ -978,7 +973,7 @@ class _Source:
         for d in reached:  # grows as it goes
             more = [d.parent()] if d.model.extends else []
             for s in d.model.body:
-                more += self.fits(d, s) if isinstance(s, Param) else []
+                more += self.choices(d, s) if isinstance(s, Param) else []
             reached.extend(m for m in more if m not in reached)
         section = {
             "files": [self.file(m) for m in self.modules],
@@ -1000,16 +995,12 @@ class _Source:
 
     def nodes(self, scope, out, reached):
         """What scope and each scope below it adds to its model_tree node; each
-        one's definition joins reached, and what a scope chosen by a param was
-        given or read for joins that param's needs."""
+        one's definition joins reached."""
         node = {}
         if scope.definition.model.name:
             node["definition"] = self.key(scope.definition)
             if scope.definition not in reached:
                 reached.append(scope.definition)
-        if scope.chosen_by:
-            needs = self.needs.setdefault(id(scope.chosen_by), set())
-            needs.update(scope.args, scope.read)
         chosen = {
             k: self.key(v) for k, v in scope.params.items() if isinstance(v, _Def)
         }
@@ -1036,7 +1027,7 @@ class _Source:
 
     def written(self, d):
         """Each name a definition writes itself, as [kind, line]; a computed value's
-        inputs; and the models that can fill each model param, its default first.
+        inputs; and each model param's choices, its default first.
 
         A constraint in a group is named as its ref names it: group[0], group.label.
         Inherited names are its parent's to say."""
@@ -1057,50 +1048,46 @@ class _Source:
                     names[member] = ["constraint", m.line]
             if isinstance(s, Assign) and s.computed:
                 inputs[s.name] = list(dict.fromkeys(_paths(s.expr)))
-            if isinstance(s, Param) and (fits := self.fits(d, s)):
-                params[s.name] = [self.key(f) for f in fits]
+            if isinstance(s, Param) and (choices := self.choices(d, s)):
+                params[s.name] = [self.key(c) for c in choices]
         out = {"names": names}
         for name, value in (("inputs", inputs), ("params", params)):
             if value:
                 out[name] = value
         return out
 
-    def fits(self, owner, param):
-        """The models that can fill a model param, its default first: each declares
-        every name the param's placements pass it or read from it, as an override
-        of the default's declaration would have to. Empty for a param that isn't a
-        model, or that this problem never places. Read from the source alone: a
-        model that fits may still not build or solve."""
-        if id(param) not in self.fitting:
-            self.fitting[id(param)] = self.find_fits(owner, param)
-        return self.fitting[id(param)]
-
-    def find_fits(self, owner, param):
-        needed = self.needs.get(id(param))
+    def choices(self, owner, param):
+        """A model param's choices, its default first: the default's extends family,
+        every model below its topmost ancestor, that ancestor included. Empty for a
+        param that isn't a model. A choice may still not build or solve; the build
+        says why when it is chosen."""
         try:
             default = owner.module.definition(_text(param.default))
         except (ValueError, TypeError):  # a number
             return []
-        if needed is None:
-            return []
-        wanted = self.names(default)
-        others = (d for d in self.defs if d is not default)
-        return [default, *(d for d in others if self.fit(d, needed, wanted))]
+        top = _top(default)
+        return [default, *(d for d in self.defs if d is not default and _top(d) is top)]
 
-    def fit(self, d, needed, wanted):
-        "Whether d declares each needed name as wanted declares it."
-        have = self.names(d)
-        if not needed <= have.keys():
-            return False
-        return not any(_mismatch(wanted[n], have[n]) for n in needed if n in wanted)
 
-    def names(self, d):
-        "A definition's names, its parent's merged in."
-        if d not in self.declared:
-            body, _ = d.body()
-            self.declared[d] = {s.name: s for s in body if not isinstance(s, Set)}
-            self.declared[d].update(_fraction_names(body))
-        return self.declared[d]
+def _ancestors(d):
+    "Each model d extends, nearest first."
+    while d.model.extends:
+        d = d.parent()
+        yield d
+
+
+def _top(d):
+    "The topmost model d extends, or d itself: what names its extends family."
+    *_, top = d, *_ancestors(d)
+    return top
+
+
+def _outside(value, default):
+    "Why value can't fill a model param whose default is default, or None."
+    models = isinstance(default, _Def) and isinstance(value, _Def)
+    if models and _top(value) is not _top(default):
+        return f"{value.model.name} isn't in {default.model.name}'s extends family"
+    return None
 
 
 _WRITTEN_KINDS = {
