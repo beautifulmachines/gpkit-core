@@ -292,7 +292,9 @@ names are resolved, so the parent's constraints see the child's declarations.
 - A child changes a parent's declaration or constraint only with `override`.
 - `override` with no matching parent name is an error, and so is reusing a parent's name without
   `override`.
-- A replacement keeps the kind, units and shape.
+- A replacement keeps the kind, dimensions and shape.
+- An override replaces one line and nothing else. A value only the replaced line read stays in the
+  child, fixed and unused, as any model's unread value does.
 - One member of a group is overridden by its label: `override geometry.volume: ...`.
 
 An `extends` family is how a model declares its variants, and two shapes of family swap well:
