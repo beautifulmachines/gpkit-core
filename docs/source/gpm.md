@@ -43,8 +43,9 @@ model SphericalTank "A spherical pressure vessel."
   mass: m >= wall.rho*(4*pi*r_m^2*t + pi*t^3/3)
 
 model AirStore "Compressed air and the tank that holds it."
+  minimize m
   param Tank = SphericalTank
-  uses m_air [kg] "mass of air to store"
+  m_air = 10 [kg] "mass of air to store"
   p = 2 [MPa] "storage pressure"
   T = 290 [K] "storage temperature"
   R_air = 287 [J/(kg*K)] "gas constant of air"
@@ -54,15 +55,11 @@ model AirStore "Compressed air and the tank that holds it."
   m [kg] "total mass"
 
   mass: m >= m_air + tank.m
-
-problem AirStore
-  m_air = 10 [kg]
-  minimize m
 ```
 
 ## Files
 
-A file holds `import`, `const`, `model` and `problem` blocks. Comments start with `#`.
+A file holds `import`, `const` and `model` blocks. Comments start with `#`.
 Indentation marks a block's body and a constraint group's members. A line continues while a
 bracket is open. Declarations inside a block are order-independent.
 
@@ -112,11 +109,11 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
 - **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
-  `problem`, `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`
+  `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`
   and `maximize`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
-- **A ref is a path from the problem's root.** Units are an attribute, not part of the ref, so a
+- **A ref is a path from the root.** Units are an attribute, not part of the ref, so a
   ref survives a change of units. A vector's length is part of its elements' refs: element 2 of 3
   and element 2 of 4 are different points.
 - **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
@@ -133,7 +130,7 @@ which. In `pipe = Pipe(Q = 2*Q_in, eps = 0.05 [mm], N = 10)`, where `Pipe` decla
 - `eps` is an **owned variable**, set to 0.05 mm in this submodel.
 - `N` is a **param**, fixed at 10 in this submodel.
 
-Every use must be bound; a model with unbound uses runs only as the root of a problem.
+Every use must be bound; a model with unbound uses runs only as the root.
 
 ### Arrays and vectors
 
@@ -306,41 +303,38 @@ An `extends` family is how a model declares its variants, and two shapes of fami
 
 Either way, read few, shallow paths through a given submodel, as "Owned and given submodels" says.
 
-## Problems and values
+## Objectives, roots and values
 
 ```text
-problem AirStore
-  minimize m
-  m_air = 10 [kg]
-  tank.SF = 2
-  Tank = WeldedTank
+model Fleet "Two stores, at least their total mass."
+  minimize big.m + small.m
+  big = AirStore(m_air = 20 [kg])
+  small = AirStore()
+  small.Tank = WeldedTank
 ```
 
-A problem is a root model plus an objective, values and param choices. It states what to solve,
-not how: sweeping a value is done on the compiled model, as for any gpkit model.
+A model may state one objective, its default: what to solve for when it is the root. It says what
+to solve, not how: sweeping a value is done on the compiled model, as for any gpkit model.
 
-- **The objective** is a posynomial to minimize or a monomial to maximize. It belongs to the
-  problem, not to a model.
+- **The objective** is a posynomial to minimize or a monomial to maximize. Write it first, after
+  the model's line, so the model reads as the problem it poses.
+- **Only the root's objective counts.** `AirStore` minimizes its own `m`, but placed in `Fleet`
+  its objective is ignored, as a param's default is when another choice is made.
+- **A child inherits its parent's objective,** or states its own in its place.
 - **`maximize margin A - B`** maximizes what B leaves of a fixed variable A, where B is any
   posynomial. `A - C - D` and `A - (C + D)` are the same margin: A is the first term, and
   everything subtracted after it is B. The solver minimizes B, and the solution reports A − B
   and its sensitivity to each constant, taken from B's. The margin may be negative.
-- **The root may be imported,** `problem lib.Aircraft`. A problem is named by its root model's
-  name.
-- **The root model's uses become the problem's variables,** so any model runs alone as the root of
-  a problem.
-- **A problem with no root model is the root itself:** its body places submodels, and may declare
-  anything a model does. At the top of a component and performance split, neither owns the
-  other:
-
-  ```text
-  problem
-    aircraft = Aircraft()
-    mission = Mission(aircraft = aircraft)
-    minimize mission.fuel
-  ```
+- **Loading names the root:** `load("store.gpm", "Fleet")`, or `lib.Tank` for an imported model.
+  With no name, the root is the file's one model that states an objective. A root's uses become
+  variables, so any model runs alone.
+- **Settings are lines of the root, given from outside:**
+  `load(path, settings={"tank.SF": "2", "Tank": "WeldedTank", "minimize": "tank.m"})`. Each
+  replaces what the files set on the same path, and an objective replaces the root's, so trying
+  another objective needs no new model.
+- **Name a model for what it is, never for its objective,** which is the easiest thing to change.
 - **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
-  an enclosing model or the problem. That fixes a free variable, or replaces a default. Computed
+  an enclosing model or a setting. That fixes a free variable, or replaces a default. Computed
   values and named expressions can't be set. A value of zero drops the terms it multiplies, as
   at a boundary. A vector takes values whole or by element, not both.
 
@@ -366,7 +360,7 @@ solution by constraint ref.
 
 ## Errors
 
-Every file read is checked whole, whether or not the problem uses all of it: its units must
+Every file read is checked whole, whether or not the root uses all of it: its units must
 read as units, and each model's `extends` and `override`s must hold. An error anywhere stops the
 load, naming the file and line.
 

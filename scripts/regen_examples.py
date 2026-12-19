@@ -38,9 +38,9 @@ def _catalog_examples():
     for entry in data.get("models", []):
         if "gpm" in entry:
             path = REPO_ROOT / entry["gpm"]
-            problem = entry.get("problem", "")
-            name = f"{path.stem}_{problem}" if problem else path.stem
-            examples[name] = [sys.executable, "-c", _GPM_RUN, problem, str(path)]
+            model = entry.get("model", "")
+            name = f"{path.stem}_{model}" if model else path.stem
+            examples[name] = [sys.executable, "-c", _GPM_RUN, model, str(path)]
         elif entry.get("module", "").startswith(_EXAMPLES_PREFIX):
             stem = entry["module"][len(_EXAMPLES_PREFIX) :]
             examples[stem] = [sys.executable, str(EXAMPLES_DIR / f"{stem}.py")]
@@ -50,7 +50,7 @@ def _catalog_examples():
 _GPM_RUN = """\
 import sys
 from gpkit.gpm import load
-m = load(sys.argv[2], problem=sys.argv[1] or None)
+m = load(sys.argv[2], sys.argv[1] or None)
 print(m.table(m.solve(verbosity=0)))
 """
 

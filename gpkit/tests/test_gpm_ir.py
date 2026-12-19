@@ -42,14 +42,11 @@ def fixture_ir(tmp_path):
 def test_every_ref_joins_a_written_name(entry):
     """A node's instance_id and a name its definition writes give each ref it holds,
     a vector's with its shape after #."""
-    ir = load(entry["gpm"], entry.get("problem")).to_ir()
+    ir = load(entry["gpm"], entry.get("model")).to_ir()
     gpm = ir["gpm"]
     for node in nodes(ir["model_tree"]):
         iid = node["instance_id"]
-        if "definition" in node:
-            written = names(gpm, node["definition"])
-        else:
-            written = gpm["problem"]["names"]
+        written = names(gpm, node["definition"])
         refs = [ir["variables"][r].get("veckey_ref", r) for r in node["variables"]]
         for ref in refs + node["constraints"]:
             name = (ref[len(iid) + 1 :] if iid else ref).partition("#")[0]
@@ -57,12 +54,13 @@ def test_every_ref_joins_a_written_name(entry):
 
 
 class TestDefinitions:
-    def test_files_relative_to_the_problems_first(self, ir):
+    def test_files_relative_to_the_loaded_files_first(self, ir):
         assert ir["gpm"]["files"] == ["main.gpm", "materials.gpm"]
-        assert ir["gpm"]["problem"] == {
-            "file": "main.gpm",
-            "lines": [line_of(FIRST_LOOK, "problem"), line_of(FIRST_LOOK, "minimize")],
-        }
+
+    def test_the_root_is_a_definition_like_any_other(self, ir):
+        assert ir["model_tree"]["definition"] == "main.gpm:AirStore"
+        store = ir["gpm"]["definitions"]["main.gpm:AirStore"]
+        assert store["lines"][0] == line_of(FIRST_LOOK, "model AirStore")
 
     def test_each_name_by_kind_and_line(self, ir):
         tank = ir["gpm"]["definitions"]["main.gpm:SphericalTank"]
@@ -80,7 +78,7 @@ class TestDefinitions:
         ]
         assert [store["names"][k][0] for k in ("Tank", "m_air", "V")] == [
             "param",
-            "use",
+            "data",
             "expression",
         ]
         assert tank["names"]["asme_range"] == ["group", line_of(FIRST_LOOK, "loose")]
@@ -89,8 +87,10 @@ class TestDefinitions:
             line_of(FIRST_LOOK, "p <= 0.665"),
         ]
 
-    def test_only_what_the_problem_reaches(self, tmp_path):
-        text = FIRST_LOOK.replace("problem", "model Unused\n  x [m]\n\nproblem")
+    def test_only_what_the_root_reaches(self, tmp_path):
+        text = FIRST_LOOK.replace(
+            "model AirStore", "model Unused\n  x [m]\n\nmodel AirStore"
+        )
         gpm = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]
         assert "main.gpm:Unused" not in gpm["definitions"]
 
@@ -111,25 +111,26 @@ class TestDefinitions:
         ).replace(
             "  loose asme_range:\n", "  loose asme_range:\n    wide: t <= 0.5*r\n"
         )
-        text = text.replace("problem AirStore\n", "problem AirStore\n  Tank = Welded\n")
+        text = text.replace("param Tank = SphericalTank", "param Tank = Welded")
         ir = build(tmp_path, text, materials=MATERIALS).to_ir()
         welded = ir["gpm"]["definitions"]["main.gpm:Welded"]
         assert welded["extends"] == "main.gpm:SphericalTank"
         assert set(welded["names"]) == {"asme_range.wide", "e"}
         assert "tank.asme_range.wide" in ir["constraints"]
 
-    def test_a_problem_with_no_root_model_writes_the_names(self, tmp_path):
+    def test_an_objective_is_no_name(self, tmp_path):
         text = """\
             model Aircraft
               W [N]
               floor: W >= 100 [N]
-            problem
-              aircraft = Aircraft()
+            model Top
               minimize aircraft.W
+              aircraft = Aircraft()
             """
         ir = build(tmp_path, text).to_ir()
-        assert ir["gpm"]["problem"]["names"] == {"aircraft": ["submodel", 5]}
-        assert "definition" not in ir["model_tree"]
+        assert ir["gpm"]["definitions"]["main.gpm:Top"]["names"] == {
+            "aircraft": ["submodel", 6]
+        }
 
     def test_a_python_model_has_none(self):
         "even with a variable named gpm"
@@ -168,13 +169,12 @@ class TestParams:
           uses V [m^3]
           m [kg]
         model Store
+          minimize tank.m
           param Tank = Spherical
           param N = 2
           V = 1 [m^3]
           tank = Tank(V = V)
           total: tank.m <= 10 [kg]
-        problem Store
-          minimize tank.m
         """
 
     def test_the_defaults_family_default_first(self, tmp_path):
@@ -199,10 +199,9 @@ class TestParams:
             model Strapped extends Welded
               override mass: m >= 1.1 [kg/m^3]*V
             model Store
+              minimize tank.m
               param Tank = Welded
               tank = Tank(V = 1 [m^3])
-            problem Store
-              minimize tank.m
             """
         store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
         assert store["params"] == {
@@ -222,12 +221,11 @@ class TestParams:
             model Boom extends Lumped
               override weight: W >= 2 [N]
             model Gas
+              minimize W
               param Tail = Boom
               tail = Tail()
               W [N]
               total: W >= tail.W
-            problem Gas
-              minimize W
             """
         defs = build(tmp_path, text).to_ir()["gpm"]["definitions"]
         assert defs["main.gpm:Lumped"]["params"] == {"Aero": ["main.gpm:Fixed"]}
@@ -239,12 +237,11 @@ class TestParams:
               W [N]
               floor: W >= 1 [N]
             model Gas
+              minimize W
               param Tail = Lumped
               tail = Tail()
               W [N]
               total: W >= tail.W
-            problem Gas
-              minimize W
             """
         gas = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Gas"]
         assert gas["params"] == {"Tail": ["main.gpm:Lumped"]}
@@ -275,10 +272,10 @@ class TestParams:
               aero = wing.Aero(S = wing.S)
               D [N]
               drag: D >= aero.D
-            problem
+            model Top
+              minimize flight.D
               wing = Wing()
               flight = Flight(wing = wing)
-              minimize flight.D
             """
         ir = build(tmp_path, text).to_ir()
         wing = ir["gpm"]["definitions"]["main.gpm:Wing"]
@@ -288,12 +285,18 @@ class TestParams:
         assert flight["children"][0]["bindings"] == {"S": "wing.S"}
 
     def test_chosen_from_above_is_a_setting(self, tmp_path):
-        chosen = "          Tank = Cylindrical\n"
-        text = self.TANKS.replace("          minimize", chosen + "          minimize")
+        text = self.TANKS.replace("          minimize tank.m\n", "").rstrip(" ") + (
+            "        model Top\n"
+            "          minimize store.tank.m\n"
+            "          store = Store()\n"
+            "          store.Tank = Cylindrical\n"
+        )
         ir = build(tmp_path, text).to_ir()
-        assert ir["model_tree"]["params"]["Tank"] == "main.gpm:Cylindrical"
-        line = line_of(text, "Tank = Cylindrical")
-        assert ir["gpm"]["settings"]["Tank"] == ["main.gpm", line]
+        assert ir["model_tree"]["children"][0]["params"]["Tank"] == (
+            "main.gpm:Cylindrical"
+        )
+        line = line_of(text, "store.Tank = Cylindrical")
+        assert ir["gpm"]["settings"]["store.Tank"] == ["main.gpm", line]
 
 
 class TestSettingsAndBindings:
@@ -303,10 +306,8 @@ class TestSettingsAndBindings:
         assert tank["bindings"] == {"V": "V", "p": "p"}  # V is an expression
         assert "V" not in ir["variables"] and "p" in ir["variables"]
 
-    def test_where_each_value_was_set(self, ir):
-        assert ir["gpm"]["settings"] == {
-            "m_air": ["main.gpm", line_of(FIRST_LOOK, "m_air =")]
-        }
+    def test_a_default_is_no_setting(self, ir):
+        assert "settings" not in ir["gpm"]
 
     def test_the_outermost_setting_wins(self, tmp_path):
         text = FIRST_LOOK.replace(
@@ -315,11 +316,13 @@ class TestSettingsAndBindings:
         )
         settings = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]["settings"]
         assert settings["tank.SF"] == ["main.gpm", line_of(text, "tank.SF = 1.4")]
-        text = text.replace("  minimize", "  tank.SF = 1.6\n  minimize")
-        settings = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]["settings"]
-        assert settings["tank.SF"] == ["main.gpm", line_of(text, "tank.SF = 1.6")]
+        text += "model Top\n  minimize store.m\n  store = AirStore()\n"
+        text += "  store.tank.SF = 1.6\n"
+        model = build(tmp_path, text, "Top", materials=MATERIALS)
+        settings = model.to_ir()["gpm"]["settings"]
+        assert settings["store.tank.SF"] == ["main.gpm", line_of(text, "store.tank")]
 
-    def test_an_imported_file_outside_the_problems_folder(self, tmp_path):
+    def test_an_imported_file_outside_the_loaded_files_folder(self, tmp_path):
         (tmp_path / "lib").mkdir()
         (tmp_path / "lib" / "materials.gpm").write_text(MATERIALS)
         (tmp_path / "app").mkdir()

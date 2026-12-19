@@ -208,7 +208,7 @@ class TestExamples:
         # the handling rule, not stress, sets the wall
         assert mag(sol["pipe.t"]) == pytest.approx(mag(sol["pipe.D"]) / 240, rel=1e-6)
 
-    def test_beam(self, tmp_path):
+    def test_beam(self):
         "Stiffness, not strength, sizes it, and each deflection step is exact."
         sol = load_example("beam").solve(verbosity=0)
         assert not sol.meta.get("warnings")  # the tip load row is tight
@@ -218,9 +218,8 @@ class TestExamples:
         # Weightless, the moment is linear along each segment, so the GP's tip
         # deflection is the closed form for its radii: the sum over segments of
         # F/(E*I) times the integral of (L - x)^2.
-        text = Path(gpkit.examples.__file__).with_name("beam.gpm").read_text()
-        (tmp_path / "beam.gpm").write_text(text + "  rho = 1e-9 [lb/in^3]\n")
-        sol = load(tmp_path / "beam.gpm").solve(verbosity=0)
+        path = Path(gpkit.examples.__file__).with_name("beam.gpm")
+        sol = load(path, settings={"rho": "1e-9 [lb/in^3]"}).solve(verbosity=0)
         F, E, L, N = 200, 1e7, 72, 8  # lbf, psi, in
         x = L - np.linspace(0, L, N + 1)  # distance to the tip, from the wall
         integral = (x[:-1] ** 3 - x[1:] ** 3) / 3

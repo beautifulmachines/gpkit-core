@@ -7,12 +7,10 @@ import textwrap
 import pytest
 
 from gpkit.gpm.parse import (
-    Assign,
     Constraint,
     GPMError,
     Group,
     Import,
-    Objective,
     Param,
     Set,
     Use,
@@ -44,8 +42,9 @@ model SphericalTank "A spherical pressure vessel."
   mass: m >= wall.rho*(4*pi*r_m^2*t + pi*t^3/3)
 
 model AirStore "Compressed air and the tank that holds it."
+  minimize m
   param Tank = SphericalTank
-  uses m_air [kg] "mass of air to store"
+  m_air = 10 [kg] "mass of air to store"
   p = 2 [MPa] "storage pressure"
   T = 290 [K] "storage temperature"
   R_air = 287 [J/(kg*K)] "gas constant of air"
@@ -55,10 +54,6 @@ model AirStore "Compressed air and the tank that holds it."
   m [kg] "total mass"
 
   mass: m >= m_air + tank.m
-
-problem AirStore
-  m_air = 10 [kg]
-  minimize m
 """
 
 
@@ -108,12 +103,10 @@ class TestFile:
             "V", "m^3", None, line=4, description="volume to hold"
         )
         assert show(tank.body[9].expr) == "V <= 4 / 3 * pi * r ** 3"
-        assert isinstance(store.body[0], Param)
-        assert show(store.body[4].expr) == "(287 [J/(kg*K)])"
-        assert show(store.body[7].expr) == "Tank(V=V, p=p)"
-        (problem,) = f.problems
-        assert problem.model == "AirStore"
-        assert [type(s) for s in problem.body] == [Assign, Objective]
+        assert (store.body[0].sense, show(store.body[0].expr)) == ("minimize", "m")
+        assert isinstance(store.body[1], Param)
+        assert show(store.body[5].expr) == "(287 [J/(kg*K)])"
+        assert show(store.body[8].expr) == "Tank(V=V, p=p)"
 
     def test_a_const_is_an_assign_owned_by_no_model(self):
         (g,) = parse('const g = 9.81 [m/s^2] "gravity"').consts
@@ -123,10 +116,9 @@ class TestFile:
             "gravity",
         )
 
-    def test_extends_and_a_dotted_root(self):
-        f = parse("model B extends lib.A\n  x [m]\nproblem lib.A\n  minimize x")
+    def test_extends_a_dotted_name(self):
+        f = parse("model B extends lib.A\n  x [m]")
         assert f.models[0].extends == "lib.A"
-        assert f.problems[0].model == "lib.A"
 
     def test_comments_and_continued_lines(self):
         (c,) = body("""\
@@ -145,8 +137,7 @@ class TestFile:
         ],
     )
     def test_a_name_after_margin_makes_a_margin(self, line, sense, expr):
-        (problem,) = parse(f"model M\nproblem M\n  {line}").problems
-        (objective,) = problem.body
+        (objective,) = body(line)
         assert (objective.sense, show(objective.expr)) == (sense, expr)
 
 
@@ -263,7 +254,8 @@ class TestErrors:
         raises(f"model M\n  r [m]\n  {line}", match, 3)
 
     def test_a_file_holds_only_blocks(self):
-        raises("x [m]", "a file holds import, const, model and problem", 1)
+        raises("x [m]", "a file holds import, const and model", 1)
+        raises("problem M\n  minimize x", "a file holds import, const and model", 1)
 
     def test_an_unclosed_bracket(self):
         raises("model M\n  c: x <= (y", "never closed", 2)
@@ -271,5 +263,6 @@ class TestErrors:
     def test_a_group_needs_members(self):
         raises("model M\n  walls:", "needs indented constraints", 2)
 
-    def test_objectives_belong_to_problems(self):
-        raises("model M\n  minimize x", "can't read this line", 2)
+    def test_a_model_states_its_objective(self):
+        (objective,) = body("minimize x")
+        assert (objective.sense, show(objective.expr)) == ("minimize", "x")

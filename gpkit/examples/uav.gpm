@@ -179,10 +179,7 @@ model Landing "Landing at full weight after an aborted takeoff."
 
 
 model UAV "A reconnaissance UAV, from Chapter 6 of Hoburg's 2013 PhD thesis."
+  minimize mission.outbound.W_fuel + mission.inbound.W_fuel
   aircraft = Aircraft()
   mission = Mission(ac = aircraft)
   landing = Landing(ac = aircraft)
-
-
-problem UAV
-  minimize mission.outbound.W_fuel + mission.inbound.W_fuel

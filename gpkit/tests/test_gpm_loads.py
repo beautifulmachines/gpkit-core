@@ -8,10 +8,9 @@ from gpkit.tests.test_gpm_parse import FIRST_LOOK
 
 ALONE = """\
 model Box
+  minimize x
   x [m]
   floor: x >= 1 [m]
-problem Box
-  minimize x
 """
 
 CHOICE = """\
@@ -21,11 +20,10 @@ model Thin
 model Thick extends Thin
   override floor: t >= 3 [mm]
 model Part
+  minimize scale*wall.t
   param Wall = Thin
   wall = Wall()
   scale = 2
-problem Part
-  minimize scale*wall.t
 """
 
 
@@ -64,9 +62,13 @@ class TestText:
     def test_text_alone_needs_no_root(self):
         assert cost(loads(ALONE)) == pytest.approx(1)
 
-    def test_a_problem_by_name_as_load_takes_it(self):
-        text = ALONE + "problem\n  box = Box()\n  minimize 2*box.x\n"
+    def test_a_model_by_name_as_load_takes_it(self):
+        "A placed model's objective is ignored: only the root's counts."
+        text = ALONE + "model Twice\n  minimize 2*box.x\n  box = Box()\n"
         assert cost(loads(text, "Box")) == pytest.approx(1)
+        assert cost(loads(text, "Twice")) == pytest.approx(2)
+        with pytest.raises(GPMError, match="found Box, Twice: name one"):
+            loads(text)
 
     def test_without_a_root_it_imports_nothing(self):
         with pytest.raises(GPMError, match="imports nothing without a root") as err:
@@ -88,7 +90,7 @@ class TestText:
             load(lib / "app" / "main.gpm", root=lib / "app")
         assert str(err.value) == 'main.gpm:1: import "../materials.gpm" leaves its root'
 
-    def test_an_error_names_its_file_from_the_problems_folder(self, lib):
+    def test_an_error_names_its_file_from_the_loaded_files_folder(self, lib):
         (lib / "parts").mkdir()
         (lib / "parts" / "bad.gpm").write_text("model Bad\n  x [m]\n  x [m]\n")
         (lib / "main.gpm").write_text('import "parts/bad.gpm"\n' + ALONE)
@@ -98,14 +100,20 @@ class TestText:
 
 
 class TestSettings:
-    "Each is read as a line of the problem would be, and set after all of them."
+    "Each is read as a line of the root would be, and set after all of them."
 
-    def test_a_value_as_a_problem_line_sets_it(self, tmp_path):
+    def test_a_value_as_a_line_of_the_root_sets_it(self, tmp_path):
         plain = build(tmp_path, FIRST_LOOK, materials=MATERIALS)  # writes main.gpm
         given = load(tmp_path / "main.gpm", settings={"tank.SF": "2"})
         assert cost(given) != pytest.approx(cost(plain))
-        text = FIRST_LOOK.replace("  minimize m", "  tank.SF = 2\n  minimize m")
+        text = FIRST_LOOK.replace("  minimize m", "  minimize m\n  tank.SF = 2")
         assert cost(given) == pytest.approx(cost(build(tmp_path, text)))
+
+    def test_an_objective_replaces_the_roots(self):
+        assert cost(loads(CHOICE, settings={"minimize": "wall.t"})) == (
+            pytest.approx(1e-3)
+        )
+        assert cost(loads(ALONE, settings={"maximize": "1/x"})) == pytest.approx(1)
 
     def test_a_number_reads_as_its_text(self, lib):
         by_number = loads(FIRST_LOOK, root=lib, settings={"tank.SF": 2})
@@ -119,18 +127,21 @@ class TestSettings:
         assert chosen.to_ir()["model_tree"]["params"] == {"Wall": "<text>:Thick"}
 
     @pytest.mark.parametrize(
-        ("problem", "path"),
+        ("root", "path"),
         [
-            ("problem aircraft.Gas\n  minimize W\n", "Tail"),
-            ("problem\n  plane = aircraft.Gas()\n  minimize plane.W\n", "plane.Tail"),
+            ("model Level extends aircraft.Gas\n  minimize W\n", "Tail"),
+            (
+                "model Level\n  minimize plane.W\n  plane = aircraft.Gas()\n",
+                "plane.Tail",
+            ),
         ],
     )
-    def test_a_model_by_its_key_in_the_ir(self, tmp_path, problem, path):
-        "Each model the IR lists for a param, though the problem's file can't name it."
+    def test_a_model_by_its_key_in_the_ir(self, tmp_path, root, path):
+        "Each model the IR lists for a param, though the root's file can't name it."
         (tmp_path / "tail.gpm").write_text(TAILS)
         (tmp_path / "aircraft.gpm").write_text(AIRCRAFT)
         level = tmp_path / "level.gpm"
-        level.write_text(f'import "aircraft.gpm" as aircraft\n{problem}')
+        level.write_text(f'import "aircraft.gpm" as aircraft\n{root}')
         ir = load(level).to_ir()
         fits = ir["gpm"]["definitions"]["aircraft.gpm:Gas"]["params"]["Tail"]
         assert {"tail.gpm:Lumped", "tail.gpm:Boom"} <= set(fits)
@@ -141,29 +152,24 @@ class TestSettings:
         assert cost(load(level, settings={path: "tail.gpm:Boom"})) == pytest.approx(2)
 
     @pytest.mark.parametrize(
-        ("problem", "settings", "where"),
+        ("root", "settings", "where"),
         [
-            (
-                "problem Part\n  minimize wall.t\n",
-                {"Wall": "Other"},
-                r"settings\['Wall'\]",
-            ),
-            ("problem Part\n  Wall = Other\n  minimize wall.t\n", None, "<text>:13"),
-            (
-                "problem\n  part = Part(Wall = Other)\n  minimize part.wall.t\n",
-                None,
-                "<text>:13",
-            ),
+            ("", {"Wall": "Other"}, r"settings\['Wall'\]"),
+            ("  part = Part()\n  part.Wall = Other\n", None, "<text>:16"),
+            ("  part = Part(Wall = Other)\n", None, "<text>:15"),
         ],
     )
-    def test_a_model_outside_the_family(self, problem, settings, where):
-        "A setting, a problem's line or an argument: each must stay in the family."
-        models, _, _ = CHOICE.partition("problem")
-        text = models + "model Other\n  t [m]\n" + problem
+    def test_a_model_outside_the_family(self, root, settings, where):
+        "A setting, a line of a model or an argument: each must stay in the family."
+        text = CHOICE + "model Other\n  t [m]\n"
+        name = "Part"
+        if root:
+            text += "model Top\n  minimize part.wall.t\n" + root
+            name = "Top"
         with pytest.raises(
             GPMError, match=f"{where}: Other isn't in Thin's extends family"
         ):
-            loads(text, settings=settings)
+            loads(text, name, settings=settings)
 
     def test_a_key_that_names_no_model(self):
         thick = loads(CHOICE, settings={"Wall": "<text>:Thick"})
@@ -180,18 +186,22 @@ class TestSettings:
             loads(FIRST_LOOK, root=lib, settings=settings)
 
     def test_outermost_of_all(self, lib):
-        "A setting wins over the problem's own line for the same path."
-        text = CHOICE.replace("problem Part\n", "problem Part\n  Wall = Thick\n")
-        assert cost(loads(text, settings={"Wall": "Thin"})) == pytest.approx(2e-3)
+        "A setting wins over the root's own line for the same path."
+        text = CHOICE + "model Top\n  minimize part.wall.t\n  part = Part()\n"
+        text += "  part.Wall = Thick\n"
+        assert cost(loads(text, "Top")) == pytest.approx(3e-3)
+        thin = loads(text, "Top", settings={"part.Wall": "Thin"})
+        assert cost(thin) == pytest.approx(1e-3)
         heavier = loads(FIRST_LOOK, root=lib, settings={"m_air": "20 [kg]"})
         assert cost(heavier) > cost(loads(FIRST_LOOK, root=lib))
 
     def test_where_each_came_from(self, lib):
-        model = loads(FIRST_LOOK, root=lib, settings={"tank.SF": "2"})
+        text = FIRST_LOOK.replace("  minimize m", "  minimize m\n  tank.t_min = 2 [mm]")
+        model = loads(text, root=lib, settings={"tank.SF": "2"})
         settings = model.to_ir()["gpm"]["settings"]
         assert settings["tank.SF"] == ["<settings>", None]
-        line = FIRST_LOOK.splitlines().index("  m_air = 10 [kg]") + 1
-        assert settings["m_air"] == ["<text>", line]
+        line = text.splitlines().index("  tank.t_min = 2 [mm]") + 1
+        assert settings["tank.t_min"] == ["<text>", line]
 
     @pytest.mark.parametrize(
         ("settings", "match"),

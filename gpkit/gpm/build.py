@@ -39,7 +39,6 @@ from .parse import (
     Constraint,
     GPMError,
     Group,
-    ModelDef,
     Objective,
     Param,
     Quantity,
@@ -59,45 +58,44 @@ _BUILTINS = {"pi": pi}
 _CALLS = {"linspace", "sum", "guess", "exp_guess", *FUNCTIONS}
 
 
-def load(path, problem=None, *, root=None, settings=None) -> Model:
-    """The Model a GPM file's problem describes, ready to solve.
+def load(path, model=None, *, root=None, settings=None) -> Model:
+    """A model in a GPM file, ready to solve, as the root of everything it places.
 
-    problem names the problem's root model, when the file has more than one.
-    root, if given, is a folder every file read must be inside. settings maps
-    paths to values, each read as a line of the problem would be and set after
-    all of them: {"Tank": "CylindricalTank", "tank.SF": "2", "L": "3 [m]"}. A model
-    param also takes a model by its key in the IR, as {"Tank": "tanks.gpm:Sphere"}.
+    model names it, as Tank or lib.Tank; with no name, the file's one model that
+    states an objective. Only the root's objective counts. root, if given, is a
+    folder every file read must be inside. settings maps paths to values, each
+    read as a line of the root would be and set after all of them: {"Tank":
+    "CylindricalTank", "tank.SF": "2", "L": "3 [m]"}. A model param also takes a
+    model by its key in the IR, as {"Tank": "tanks.gpm:Sphere"}, and "minimize"
+    or "maximize" replaces the objective, as {"minimize": "tank.m"}.
     """
     root = None if root is None else Path(root).resolve()
-    return _load(Path(path), None, root, problem, settings)
+    return _load(Path(path), None, root, model, settings)
 
 
-def loads(text, problem=None, *, root=None, settings=None) -> Model:
-    """The Model GPM text's problem describes, as load reads a file's.
+def loads(text, model=None, *, root=None, settings=None) -> Model:
+    """A model in GPM text, as load reads one from a file.
 
     Its imports resolve inside the folder root and may not leave it; without a
     root, text imports nothing.
     """
     root = _NOWHERE if root is None else Path(root).resolve()
     path = Path("<text>") if root is _NOWHERE else root / "<text>"
-    return _load(path, text, root, problem, settings)
+    return _load(path, text, root, model, settings)
 
 
 _NOWHERE = object()  # the root of text given none: it imports nothing
 
 
-def _load(path, text, root, problem, settings):
-    "The Model a problem describes: in text, or else in the file at path."
+def _load(path, text, root, model, settings):
+    "The model to solve: in text, or else in the file at path."
     loaded = {}  # every file read, by resolved path, this one first
     module = _Module(path, loaded, {}, root, text)
     for m in loaded.values():  # every model read is well-formed, used or not
-        for model in m.file.models:
-            m.names[model.name].body()
-    found = [p for p in module.file.problems if problem is None or problem in p.names]
-    if len(found) != 1:
-        which = "problem" if problem is None else f"problem {problem}"
-        raise GPMError(f"expected one {which}, found {len(found)}", module.name)
-    return _problem(module, found[0], list(loaded.values()), settings or {})
+        for definition in m.file.models:
+            m.names[definition.name].body()
+    root_def = _root(module, model)
+    return _problem(module, root_def, list(loaded.values()), settings or {})
 
 
 class _Def:
@@ -151,16 +149,23 @@ def _merge(definition, lines, files):
 
     A line reusing an inherited name must override it, keeping what it replaces;
     override group.label replaces one member of a group. The definition's Set lines
-    come first, so where both it and its parent set one path, it wins.
+    come first, so where both it and its parent set one path, it wins. Its
+    objective, if it states one, stands in place of an inherited one.
     """
-    named = {s.name: s for s in lines if not isinstance(s, Set)}
+    named = {s.name: s for s in lines if not isinstance(s, Set | Objective)}
     sets, own_sets, files = [s for s in lines if isinstance(s, Set)], [], dict(files)
-    own = set()
+    objective = [s for s in lines if isinstance(s, Objective)]
+    own, own_objective = set(), []
     nothing = f"nothing in {definition.model.extends}" if lines else "nothing"
     for s in definition.model.body:
         files[id(s)] = definition.module
         if isinstance(s, Set):
             own_sets.append(s)
+            continue
+        if isinstance(s, Objective):
+            if own_objective:
+                raise definition.error("a model has one minimize or maximize", s)
+            own_objective = objective = [s]
             continue
         files.update((id(m), definition.module) for m in getattr(s, "members", ()))
         group, _, label = s.name.partition(".")
@@ -189,7 +194,7 @@ def _merge(definition, lines, files):
         if old is not None:
             _check_replacement(definition, old, s)
         named[s.name] = s
-    return (*own_sets, *sets, *named.values()), files
+    return (*objective, *own_sets, *sets, *named.values()), files
 
 
 _KINDS = {
@@ -416,10 +421,13 @@ class _Scope:
         self.resolving, self.computed_inputs, self.sets = [], [], []
         self.params, self.bindings = {}, {}  # each param's value; each use's path
         self.array = None  # (name, count), for one element of an array
+        self.objective_line = None  # what it minimizes, counted only at the root
         lines, files = definition.body()
         self.files = dict(files)  # each line's file, by id
         for s in lines:
-            if isinstance(s, Set):  # the outermost setter wins: it is created first
+            if isinstance(s, Objective):
+                self.objective_line = s
+            elif isinstance(s, Set):  # the outermost setter wins: it is created first
                 self.chosen.setdefault((*path, *_names(s.target)), (self, s))
                 self.sets.append(s)
             else:
@@ -824,43 +832,45 @@ class _Given:
         return self.module[name]
 
 
-def _given(module, settings, onto_model, models):
-    """Each setting as the line of the problem it stands for, and where it was
-    given. On a problem with a root model a plain name is an argument to it, as
-    the problem's own such lines are; otherwise every setting is a Set line.
+def _given(module, settings, models):
+    """Each setting as the line of the root model it stands for, and where it was
+    given: a plain name is an argument to the root, a path is a Set line, and
+    minimize or maximize is an objective.
 
     A value that is a model's key in the IR, file:Model, names that model, which
-    the problem's file need not import: models holds every loaded one by key.
+    the root's file need not import: models holds every loaded one by key.
     """
     out = []
     for key, value in settings.items():
         source, text = _Given(module, key), str(value)
         model = models.get(text)
         try:
-            line = f"{key} = {text if model is None else model.model.name}"
-            (problem,) = parse(f"problem\n  {line}\n", source.name).problems
-            (s,) = problem.body
+            if key in ("minimize", "maximize"):
+                line = f"{key} {text}"
+            else:
+                line = f"{key} = {text if model is None else model.model.name}"
+            (setting,) = parse(f"model Setting\n  {line}\n", source.name).models
+            (s,) = setting.body
         except GPMError as e:
             if text.rpartition(":")[2].isidentifier():  # meant as file:Model
-                message = f"{text} names no model the problem loads"
+                message = f"{text} names no model the root loads"
                 raise GPMError(message, source.name) from None
             raise GPMError(e.message, source.name) from None
         except ValueError:  # more lines than one
             raise GPMError("a setting is one value", source.name) from None
-        if not isinstance(s, Set | Assign) or getattr(s, "computed", False):
+        computed = getattr(s, "computed", False)
+        if not isinstance(s, Set | Assign | Objective) or computed:
             raise GPMError("a setting is a path and its value", source.name)
         if model is not None:
             source.names[text] = model
             s = replace(s, expr=ast.Name(id=text, ctx=ast.Load()))
-        if isinstance(s, Assign) and not onto_model:
-            s = Set(ast.Name(id=s.name, ctx=ast.Load()), s.expr, line=None)
         out.append((replace(s, line=None), source))
     return out
 
 
 def _arguments(lines):
-    """(args, at): what each line gives the problem's root model, read in its
-    file, and where it was given. A setting after the problem's own line wins."""
+    """(args, at): what each setting gives the root model, read where it was
+    given, and where that was."""
     args, at = {}, {}
     for s, source in lines:
         try:
@@ -871,41 +881,50 @@ def _arguments(lines):
     return args, at
 
 
-def _problem(module, pdef, modules, settings):
-    """The root model, the problem's objective, and every value set from above.
+def _root(module, name):
+    """The model to solve: the one named, or else the file's one model that
+    states an objective of its own."""
+    if name is not None:
+        try:
+            return module.definition(name)
+        except (ValueError, TypeError) as e:
+            raise GPMError(str(e), module.name) from None
+    found = [
+        module.names[m.name]
+        for m in module.file.models
+        if any(isinstance(s, Objective) for s in m.body)
+    ]
+    if len(found) != 1:
+        names = ", ".join(d.model.name for d in found) or "none"
+        message = f"expected one model with an objective, found {names}: name one"
+        raise GPMError(message, module.name)
+    return found[0]
 
-    A problem with no root model is the root itself, as atop a component and
-    performance split: its body declares what a model's would.
+
+def _problem(module, root_def, modules, settings):
+    """The root model, its objective, and every value set from above.
+
+    Settings are outermost of all: each replaces what the root, or any model it
+    places, sets on the same thing, and an objective among them replaces the
+    root's.
     """
     written = _Source(modules)
     models = {written.key(d): d for d in written.defs}
-    given = _given(module, settings, pdef.model is not None, models)
-    args, at = {}, {}
-    if pdef.model is None:
-        body = tuple(s for s in pdef.body if not isinstance(s, Objective | Set))
-        root_model = ModelDef("", None, body, pdef.end, line=pdef.line)
-        root_def = _Def(root_model, module)
-    else:
-        try:
-            root_def = module.definition(pdef.model)
-        except (ValueError, TypeError) as e:
-            raise GPMError(str(e), module.name, pdef.line) from None
-        lines = [(s, module) for s in pdef.body if isinstance(s, Assign)]
-        args, at = _arguments(lines + [g for g in given if isinstance(g[0], Assign)])
+    given = _given(module, settings, models)
+    args, at = _arguments([g for g in given if isinstance(g[0], Assign)])
     root = _Scope(root_def, (), args, ({}, {}, {}), at)
-    root.files.update((id(s), module) for s in (pdef, *pdef.body))  # its own file
     root.files.update((id(s), source) for s, source in given)
     root.check_args(root)
-    sets = [s for s in pdef.body if isinstance(s, Set)]
-    sets += [s for s, _ in given if isinstance(s, Set)]  # the caller's are outermost
-    for s in pdef.body:
-        if pdef.model and not isinstance(s, Assign | Objective | Set):
-            raise root.error("a problem on a model holds values and an objective", s)
-    for s in sets:  # the problem is outermost of all, and the last setter wins
+    sets = [s for s, _ in given if isinstance(s, Set)]
+    for s in sets:  # the caller's are outermost, and the last setter wins
         root.chosen[_names(s.target)] = (root, s)
-    objectives = [s for s in pdef.body if isinstance(s, Objective)]
-    if len(objectives) != 1:
-        raise root.error("a problem has one minimize or maximize", pdef)
+    objective = root.objective_line
+    for s, _ in given:
+        if isinstance(s, Objective):
+            objective = s
+    if objective is None:
+        message = f"{root_def.model.name} has no objective: minimize or maximize"
+        raise GPMError(message, module.name)
     root.finish()
     for key in root.own:
         if key.name in module.consts:
@@ -914,12 +933,11 @@ def _problem(module, pdef, modules, settings):
     for s in sets:
         root.apply(s)
     root.check_inputs()
-    (objective,) = objectives
     model = root.node(cost=root.objective(objective))
     root.check_reached(model.problem_varkeys())
     model.substitutions.update(root.values)
     # every name is read now, the objective's too
-    model._gpm_source = json.dumps(written.document(pdef, root))
+    model._gpm_source = json.dumps(written.document(root))
     return model
 
 
@@ -931,12 +949,10 @@ class _Source:
     model_tree node adds, by instance_id.
 
     It points into the source by file and line rather than copying its text:
-    files are named relative to the problem's, and names and paths are the
+    files are named relative to the loaded file's, and names and paths are the
     identity, so lines only say where each is written. The section holds:
 
-    - files: every file read, the problem's first
-    - problem: its file and [first, last] lines; for one with no root model,
-      also what a definition's entry holds
+    - files: every file read, the loaded file first
     - definitions, by "file:Model": its lines, extends, description; names,
       each name it writes itself as [kind, line], a group's constraints as
       their refs name them; inputs of each computed value; and params, each
@@ -962,17 +978,13 @@ class _Source:
     def key(self, definition):
         return f"{self.file(definition.module)}:{definition.model.name}"
 
-    def document(self, pdef, root):
+    def document(self, root):
         """(section, nodes): the gpm section, and each tree node's additions.
 
-        It defines the models the problem places, each of their model params'
+        It defines the root, the models it places, each of their model params'
         choices, and every model these extend."""
         nodes, reached = {}, []
         self.nodes(root, nodes, reached)
-        problem = {"file": self.file(root.module), "lines": [pdef.line, pdef.end]}
-        if pdef.model is None:  # the problem is the root's definition
-            problem.update(self.written(root.definition))
-            reached.append(root.definition)
         for d in reached:  # grows as it goes
             more = [d.parent()] if d.model.extends else []
             for s in d.model.body:
@@ -980,7 +992,6 @@ class _Source:
             reached.extend(m for m in more if m not in reached)
         section = {
             "files": [self.file(m) for m in self.modules],
-            "problem": problem,
             "definitions": {
                 self.key(d): self.definition(d) for d in self.defs if d in reached
             },
@@ -999,11 +1010,9 @@ class _Source:
     def nodes(self, scope, out, reached):
         """What scope and each scope below it adds to its model_tree node; each
         one's definition joins reached."""
-        node = {}
-        if scope.definition.model.name:
-            node["definition"] = self.key(scope.definition)
-            if scope.definition not in reached:
-                reached.append(scope.definition)
+        node = {"definition": self.key(scope.definition)}
+        if scope.definition not in reached:
+            reached.append(scope.definition)
         chosen = {
             k: self.key(v) for k, v in scope.params.items() if isinstance(v, _Def)
         }
@@ -1036,7 +1045,7 @@ class _Source:
         Inherited names are its parent's to say."""
         names, inputs, params = {}, {}, {}
         for s in d.model.body:
-            if isinstance(s, Set):
+            if isinstance(s, Set | Objective):
                 continue
             names[s.name] = [_written_kind(s), s.line]
             for name, _ in _fraction_names([s]):
