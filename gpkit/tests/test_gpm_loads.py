@@ -114,6 +114,8 @@ class TestSettings:
             pytest.approx(1e-3)
         )
         assert cost(loads(ALONE, settings={"maximize": "1/x"})) == pytest.approx(1)
+        with pytest.raises(GPMError, match=r"settings\['minimize'\]: a bracket is"):
+            loads(ALONE, settings={"minimize": "x*(2"})
 
     def test_a_number_reads_as_its_text(self, lib):
         by_number = loads(FIRST_LOOK, root=lib, settings={"tank.SF": 2})

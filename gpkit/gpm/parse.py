@@ -345,6 +345,10 @@ class _Parser:
         if len(checks) > 1:
             raise self.error("a constraint is tight or loose, not both", ln.line)
         check = next(iter(checks), None)
+        if toks[0].string in ("minimize", "maximize") and (
+            mods or unlabeled is not None
+        ):
+            raise self.error("an objective is a plain line of a model's body", ln.line)
         if _find(toks, ":") is not None or unlabeled is not None:
             return self.constraint(toks, ln, check, common, unlabeled)
         if ln.block:

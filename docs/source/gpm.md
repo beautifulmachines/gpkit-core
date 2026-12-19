@@ -326,7 +326,7 @@ to solve, not how: sweeping a value is done on the compiled model, as for any gp
   everything subtracted after it is B. The solver minimizes B, and the solution reports A − B
   and its sensitivity to each constant, taken from B's. The margin may be negative.
 - **Loading names the root:** `load("store.gpm", "Fleet")`, or `lib.Tank` for an imported model.
-  With no name, the root is the file's one model that states an objective. A root's uses become
+  With no name, the root is the file's one model with an objective. A root's uses become
   variables, so any model runs alone.
 - **Settings are lines of the root, given from outside:**
   `load(path, settings={"tank.SF": "2", "Tank": "WeldedTank", "minimize": "tank.m"})`. Each

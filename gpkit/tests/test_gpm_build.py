@@ -475,6 +475,13 @@ class TestObjectives:
         with pytest.raises(GPMError, match="expected one model with an objective"):
             build(tmp_path, "model M\n  x [m]\n")
 
+    def test_an_inherited_objective_counts_toward_the_default_root(self, tmp_path):
+        parent = "model A\n  minimize x\n  x [m]\n  c: x >= 1 [m]\n"
+        child = 'import "a.gpm" as a\nmodel B extends a.A\n'
+        assert cost(build(tmp_path, child, a=parent)) == pytest.approx(1)
+        with pytest.raises(GPMError, match="found A, B: name one"):
+            build(tmp_path, parent + "model B extends A\n")
+
 
 class TestMargin:
     "maximize margin A - B minimizes B under a fixed A, and reports A - B"

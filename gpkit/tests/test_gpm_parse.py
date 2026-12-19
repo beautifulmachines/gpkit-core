@@ -248,6 +248,7 @@ class TestErrors:
             ("x y z", "can't read this line"),
             ("m [kg] growth f", "growth is followed by a number"),
             ("uses m [kg] growth 0.1", "can't read this line"),
+            ("override minimize r", "an objective is a plain line"),
         ],
     )
     def test_each_error_names_its_line(self, line, match):
@@ -259,6 +260,9 @@ class TestErrors:
 
     def test_an_unclosed_bracket(self):
         raises("model M\n  c: x <= (y", "never closed", 2)
+
+    def test_an_objective_isnt_a_group_member(self):
+        raises("model M\n  walls:\n    minimize x", "an objective is a plain line", 3)
 
     def test_a_group_needs_members(self):
         raises("model M\n  walls:", "needs indented constraints", 2)

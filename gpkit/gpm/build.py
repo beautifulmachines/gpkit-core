@@ -882,8 +882,8 @@ def _arguments(lines):
 
 
 def _root(module, name):
-    """The model to solve: the one named, or else the file's one model that
-    states an objective of its own."""
+    """The model to solve: the one named, or else the file's one model with an
+    objective, its own or inherited."""
     if name is not None:
         try:
             return module.definition(name)
@@ -892,7 +892,7 @@ def _root(module, name):
     found = [
         module.names[m.name]
         for m in module.file.models
-        if any(isinstance(s, Objective) for s in m.body)
+        if any(isinstance(s, Objective) for s in module.names[m.name].body()[0])
     ]
     if len(found) != 1:
         names = ", ".join(d.model.name for d in found) or "none"
