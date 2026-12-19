@@ -80,6 +80,7 @@ model Span "Bending of a full pipe, simply supported between supports."
 
 
 model Pipeline "A pipe and pump sized for a duty cycle of flows, at least life-cycle cost."
+  minimize LCC
   C_nrg [-] "lifetime energy cost"
   LCC [-] "life-cycle cost"
   c_nrg = 0.10 [1/(kW*hr)] "energy price"
@@ -94,7 +95,3 @@ model Pipeline "A pipe and pump sized for a duty cycle of flows, at least life-c
   pump_rating: pump.P_rated >= points.P
   energy: C_nrg >= c_nrg*sum(points.P*points.hours)
   cost: LCC >= pipe.C + pump.C + C_nrg
-
-
-problem Pipeline
-  minimize LCC

@@ -35,13 +35,10 @@ model SphericalTank "A spherical pressure vessel."
 
 
 model AirTank "Compressed air and the tank that holds it."
+  minimize tank.m
   m_air = 1 [kg] "mass of air to store"
   p [MPa] "storage pressure"
   T = 293 [K] "storage temperature"
   R_air = 287 [J/(kg*K)] "gas constant of air"
   V = m_air*R_air*T/p
   tank = SphericalTank(V = V, p = p)
-
-
-problem AirTank
-  minimize tank.m

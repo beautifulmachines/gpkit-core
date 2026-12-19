@@ -19,7 +19,7 @@ from tokenize import TokenError
 from ..units import qty
 
 KEYWORDS = frozenset(
-    ["import", "const", "model", "problem", "extends", "uses", "param", "override"]
+    ["import", "const", "model", "extends", "uses", "param", "override"]
     + ["tight", "loose", "minimize", "maximize", "computed"]
 )
 _UNITS = "_gpm_units_"  # stands in for a units bracket while ast reads the line
@@ -155,29 +155,12 @@ class ModelDef(Statement):
 
 
 @dataclass(frozen=True)
-class ProblemDef(Statement):
-    "problem, optionally naming a root model, and its body, which ends at line end."
-
-    model: str | None
-    body: tuple
-    end: int
-
-    @property
-    def names(self):
-        "What the problem is called: its root's name, whole or its last part."
-        if self.model is None:
-            return set()
-        return {self.model, self.model.rpartition(".")[2]}
-
-
-@dataclass(frozen=True)
 class File:
     "Everything one file defines; consts are Assigns owned by no model."
 
     imports: tuple
     consts: tuple
     models: tuple
-    problems: tuple
 
 
 def parse(text, file="<string>") -> File:
@@ -295,13 +278,12 @@ class _Parser:
     # ── Blocks ───────────────────────────────────────────────────────────
 
     def file(self, text):
-        out = {"import": [], "const": [], "model": [], "problem": []}
+        out = {"import": [], "const": [], "model": []}
         for ln in self.lines(text):
             head = ln.tokens[0].string
             if head not in out:
                 raise self.error(
-                    f"a file holds import, const, model and problem, not {head!r}",
-                    ln.line,
+                    f"a file holds import, const and model, not {head!r}", ln.line
                 )
             if ln.block and head in ("import", "const"):
                 raise self.error("an indented block can't follow this line", ln.line)
@@ -344,15 +326,10 @@ class _Parser:
             description=description,
         )
 
-    def problem_block(self, ln):
-        model = self.path(ln.tokens[1:], ln.line) if ln.tokens[1:] else None
-        body = tuple(self.statement(line, problem=True) for line in ln.block)
-        return ProblemDef(model, body, ln.end, line=ln.line)
-
     # ── Statements ───────────────────────────────────────────────────────
 
-    def statement(self, ln, problem=False, unlabeled=None):
-        """One line of a model or problem body.
+    def statement(self, ln, unlabeled=None):
+        """One line of a model's body.
 
         unlabeled, inside a group's block, numbers its unlabeled members.
         """
@@ -368,6 +345,10 @@ class _Parser:
         if len(checks) > 1:
             raise self.error("a constraint is tight or loose, not both", ln.line)
         check = next(iter(checks), None)
+        if toks[0].string in ("minimize", "maximize") and (
+            mods or unlabeled is not None
+        ):
+            raise self.error("an objective is a plain line of a model's body", ln.line)
         if _find(toks, ":") is not None or unlabeled is not None:
             return self.constraint(toks, ln, check, common, unlabeled)
         if ln.block:
@@ -383,7 +364,7 @@ class _Parser:
                 raise self.error("computed is written computed name = value", ln.line)
             expr = self.expr(toks[3:], ln.line)
             return Assign(self.name(toks[1]), expr, computed=True, **common)
-        if head in ("uses", "param") or (problem and head in ("minimize", "maximize")):
+        if head in ("uses", "param", "minimize", "maximize"):
             return getattr(self, f"{head}_statement")(toks, common)
         eq = _find(toks, "=")
         if eq is not None:

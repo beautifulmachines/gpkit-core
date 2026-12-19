@@ -125,15 +125,13 @@ class TestGPM:
     def test_it_solves_to_the_closed_form(self, tmp_path):
         text = f"""\
             model Shield "A shield at a fixed distance from a point source."
+              minimize t
               S = {S:g} [1/s] "source strength"
               r = {R} [m] "distance"
               D_max = {D_MAX:g} [1/(s*m^2)] "dose rate limit"
               mu = {MU} [1/m] "attenuation coefficient"
               t [cm] "shield thickness"
               dose: S/(4*pi*r^2*D_max) <= exp_guess(mu*t, 10)
-
-            problem Shield
-              minimize t
             """
         sol = build(tmp_path, text).localsolve(verbosity=0)
         assert meters(sol.cost) == pytest.approx(LN_K / MU, rel=1e-5)

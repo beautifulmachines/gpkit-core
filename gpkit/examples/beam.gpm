@@ -7,6 +7,7 @@
 const g = 32.174 [ft/s^2]
 
 model Beam "A cantilever of N solid round segments, sized to stress and deflection limits."
+  minimize m
   param N = 8
 
   r(N) [in] "radius of each segment, from the wall"
@@ -37,7 +38,3 @@ model Beam "A cantilever of N solid round segments, sized to stress and deflecti
   deflection: y[1:] >= y[:-1] + l*theta + l^2*(2*M[:-1] + M[1:])/(6*E*I)
   tip: y[-1] <= y_max
   mass: m >= rho*l*sum(A)
-
-
-problem Beam
-  minimize m
