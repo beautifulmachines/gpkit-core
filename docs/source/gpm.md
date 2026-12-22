@@ -92,14 +92,14 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 |---|---|
 | `r [m] "radius"` | a variable this model owns, free |
 | `m [kg] growth 0.10` | a free variable with a growth allowance (see below) |
-| `rho = 800 [kg/m^3]` | a variable this model owns, with a default value |
+| `rho = 800 [kg/m^3]` | data: a variable this model owns, with a default value |
 | `x(N) [m]` | a vector variable; its length is param arithmetic |
 | `V = m_air/rho` | a named expression: a monomial or posynomial, with no variable of its own |
 | `computed dT = T_hot - T_cold` | a variable computed from fixed inputs before each solve |
 | `uses p [Pa]` | a variable this model uses and another model owns |
 | `uses q(N) [Pa]` | a vector use, given whole |
 | `uses pipe "the pipe this flow runs through"` | a given submodel |
-| `param N = 5` | an integer param, fixed before building |
+| `param N = 5` | a number param, without units, fixed before building |
 | `param Tank = SphericalTank` | a model param: a choice of model, with a default |
 | `tank = Tank(V = V, p = p)` | a submodel: a scope built from a model |
 | `points(3) = Point(Q = [2, 5, 8] [L/s])` | an array of submodels, with a value for each |
@@ -139,7 +139,9 @@ which. In `pipe = Pipe(Q = 2*Q_in, eps = 0.05 [mm], N = 10)`, where `Pipe` decla
 - `eps` is an **owned variable**, set to 0.05 mm in this submodel.
 - `N` is a **param**, fixed at 10 in this submodel.
 
-Every use must be bound; a model with unbound uses runs only as the root.
+Every use must be bound; a model with unbound uses runs only as the root. A use takes a
+variable, or an expression of them, and never a bare number: declare `V = 20 [m/s]` and pass it,
+`Leg(V = V)`.
 
 ### Arrays and vectors
 
@@ -194,8 +196,9 @@ and everything below takes it as a use.
 - **A constraint that can be GP is written in GP form:** `x + a*y <= b*z`, not
   `x <= b*z - a*y`.
 - **A signomial constraint is written with a term-share guess,**
-  `guess({term: share, ...}) >= posynomial`. The shares state the expected design regime, so the
-  first GP solved is a conservative design.
+  `guess({term: share, ...}) >= posynomial`. The shares are numbers or params that sum to
+  1, so a third is `1/3`, not `0.333`. They state the expected design regime, so the first GP
+  solved is a conservative design.
 - **Exp of a monomial may be a greater-than side, with a guess:**
   `p <= exp_guess(m, guess)`, for a dimensionless monomial `m`. Each GP replaces `exp(m)` with
   its tangent monomial at the last solution, which lies below exp, so each design is conservative.
@@ -204,7 +207,8 @@ and everything below takes it as a use.
 - **Signomial equalities aren't supported.** Write the inequality the objective makes tight, and
   mark it `tight`.
 - **Functions don't appear in constraints,** except `exp_guess` as above. Constraints may use
-  `sum`, slicing, `^` with a constant exponent, and `guess`.
+  `sum`, slicing, `^` with an exponent that is a number or a param, and `guess`. Data is a variable, so an exponent
+  that needs a name is a param: `param n = 2/3`.
 
 Every constraint has a name: its label, or `group.label` for a member of a group. A label is a
 name, like a variable's, so prose belongs in a description. A member of a group may go
@@ -244,9 +248,10 @@ makes the geometry provide 3% more than required.
 
 `name = expression` declares one of three things:
 
-- **data**, if the expression is a literal, e.g. `SF = 1.5`;
-- a **named expression**, if it is a monomial or posynomial, e.g. `V = m_air/rho`. It adds no
-  variable: each use of the name is replaced by the expression.
+- **data**, if the expression is made only of numbers, `pi` and number params, e.g. `SF = 1.5`,
+  `k = 3/2` or `L = 2*400 [m]`. A list's units follow it, `[1, 2] [m]`. It is a variable with a default value, which can be set from above;
+- a **named expression**, if it is a monomial or posynomial that reads a variable or a const, e.g.
+  `V = m_air/rho`. It adds no variable: each use of the name is replaced by the expression.
 - a **computed value**, if the line starts with `computed`, e.g. `computed dT = T_hot - T_cold`.
   It is a variable whose value is evaluated before each solve, so every input must be fixed:
   data, constants, params, other computed values, or variables given a value.
@@ -385,7 +390,7 @@ Building a model is an error, with a message that names the file, line and path,
 - a signomial constraint has no guess, or is an equality;
 - a constraint outside a group has no label;
 - a child reuses a parent's name without `override`, or `override` matches nothing;
-- a use is left unbound;
+- a use is left unbound, or is given a number;
 - a value is set on a path that doesn't exist, or on a computed value or named expression;
 - a computed value has an input that isn't fixed;
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;

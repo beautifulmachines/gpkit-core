@@ -112,7 +112,7 @@ guess at that split, written as the greater-than side:
    :language: toml
 
 ``guess({term: share, ...})`` names each term of ``p_gt`` with a non-negative share. The shares
-are relative, normalized to sum to 1, and a zero share leaves its term out of the first GP. Every
+sum to 1 exactly, but for floating-point rounding, and a zero share leaves its term out of the first GP. Every
 guess makes that first GP conservative: its optimum, when it has one, satisfies the original
 constraint. ``m.local_gp().solve()`` solves just that GP; ``m.localsolve()`` starts from it and
 refines the shares at each solution, without slack. A constraint with posynomials on both sides

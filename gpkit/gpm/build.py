@@ -8,6 +8,7 @@ leaves first, named by its path; the scopes are discarded.
 
 import ast
 import json
+import math
 import operator
 import os
 from dataclasses import replace
@@ -32,7 +33,7 @@ from ..constraints.tight import Tight
 from ..margin_objective import MarginObjective
 from ..model import Model
 from ..nomials import ArrayVariable, NomialArray, Variable, exp_guess, guess
-from ..units import DimensionalityError, units, ureg
+from ..units import units, ureg
 from ..varkey import growth_fraction_name
 from .parse import (
     Assign,
@@ -54,6 +55,8 @@ _OPS = {
     ast.Eq: operator.eq,
 }  # fmt: skip
 _BUILTINS = {"pi": pi}
+# what an expression that can't be evaluated raises, to be told with its line
+_MATH_ERRORS = (ArithmeticError, AttributeError, TypeError, ValueError)
 # built-in; any other call places
 _CALLS = {"linspace", "sum", "guess", "exp_guess", *FUNCTIONS}
 
@@ -156,7 +159,8 @@ def _merge(definition, lines, files):
     come first, so where both it and its parent set one path, it wins. Its
     objective, if it states one, stands in place of an inherited one.
     """
-    named = {s.name: s for s in lines if not isinstance(s, Set | Objective)}
+    named = _named(lines)
+    declared = named | _named(definition.model.body)
     sets, own_sets, files = [s for s in lines if isinstance(s, Set)], [], dict(files)
     objective = [s for s in lines if isinstance(s, Objective)]
     own, own_objective = set(), []
@@ -196,7 +200,7 @@ def _merge(definition, lines, files):
                 s,
             )
         if old is not None:
-            _check_replacement(definition, old, s)
+            _check_replacement(definition, old, s, declared)
         named[s.name] = s
     return (*objective, *own_sets, *sets, *named.values()), files
 
@@ -231,15 +235,40 @@ _KINDS = {
 }  # fmt: skip
 
 
-def _kind(s):
+def _kind(s, named):
     "What s declares, in words: data and a free variable are both variables."
     if not isinstance(s, Assign):
         return _KINDS[type(s)]
     if s.computed:
         return "computed value"
-    if isinstance(s.expr, ast.Constant | Quantity):
+    if _is_data(s.expr, named):
         return "variable"
     return "submodel" if _places(s) else "named expression"
+
+
+def _named(lines):
+    "Each line that declares a name, by it."
+    return {s.name: s for s in lines if not isinstance(s, Set | Objective)}
+
+
+def _is_data(expr, named):
+    """Whether expr is made of numbers, pi and number params only, where named is
+    its model's declarations by name."""
+    called = {n.func for n in ast.walk(expr) if isinstance(n, ast.Call)}
+    for node in ast.walk(expr):
+        if isinstance(node, ast.Attribute | ast.Subscript | ast.Dict):
+            return False
+        if node in called:
+            if node.id not in ("linspace", "sum"):
+                return False
+        elif isinstance(node, ast.Name) and node.id in named:
+            param = named[node.id]
+            others = {k: s for k, s in named.items() if k != node.id}
+            if not isinstance(param, Param) or not _is_data(param.default, others):
+                return False
+        elif isinstance(node, ast.Name) and node.id not in _BUILTINS:
+            return False
+    return True
 
 
 def _fraction_names(lines):
@@ -256,24 +285,28 @@ def _places(s):
     )
 
 
-def _mismatch(old, new):
+def _mismatch(old, new, named):
     """Why new can't stand where old is, or None: it keeps old's kind, and a
     variable's units and shape."""
-    if _kind(old) != _kind(new):
-        return f"must stay a {_kind(old)}"
-    if _kind(new) not in ("variable", "use"):
+    if (kind := _kind(old, named)) != _kind(new, named):
+        return f"must stay a {kind}"
+    if kind not in ("variable", "use"):
         return None
-    if _dims(_units(old)) != _dims(_units(new)):
-        return f"must have the same dimensions as [{_units(old)}]"
+    if _dims(units := _units(old, named)) != _dims(_units(new, named)):
+        return f"must have the same dimensions as [{units}]"
     declared = isinstance(old, Var | Use) and isinstance(new, Var | Use)
     if declared and _text(old.shape) != _text(new.shape):  # data's is its value's
         return "must keep its shape"
     return None
 
 
-def _check_replacement(definition, old, new):
+def _check_replacement(definition, old, new, named):
     "An override keeps the kind it replaces, and a variable's units, shape and growth."
-    if why := _mismatch(old, new):
+    try:
+        why = _mismatch(old, new, named)
+    except _MATH_ERRORS as e:
+        raise definition.error(str(e), new) from None
+    if why:
         raise definition.error(f"override {new.name} {why}", new)
     if (growth := getattr(old, "growth", None)) != getattr(new, "growth", None):
         raise definition.error(
@@ -283,10 +316,11 @@ def _check_replacement(definition, old, new):
         )
 
 
-def _units(s):
-    "A variable's units as written: data's, or a declaration's."
+def _units(s, named):
+    "A variable's units: its data's, or as declared."
     if isinstance(s, Assign):
-        return getattr(s.expr, "units", "")
+        ones = dict.fromkeys(named, 1)  # a param is a plain number, whatever its value
+        return _literal(s.expr, _BUILTINS | ones)[1] or ""
     return s.units
 
 
@@ -385,7 +419,7 @@ class _Module:
         if s.name not in self.consts:
             if not isinstance(s.expr, ast.Constant | Quantity):
                 raise ValueError(f"const {s.name} is a number, with its units")
-            magnitude, units = _literal(s.expr)
+            magnitude, units = _literal(s.expr, _BUILTINS)
             self.consts[s.name] = Variable(
                 s.name, units, s.description, value=magnitude, namespace=self.key
             )
@@ -448,11 +482,19 @@ class _Array:
         return out.view(NomialArray)
 
 
-def _literal(node):
-    "(magnitude, units) of a number or a quantity, as written."
+def _literal(node, names):
+    "(magnitude, units) of data, reading names; one quantity's units are as written."
     if isinstance(node, Quantity):
-        return _Eval(None).visit(node.value), node.units
-    return node.value, None
+        return _Number(names).visit(node.value), node.units
+    value = _Number(names).visit(node)
+    if isinstance(value, ureg.Quantity):
+        return value.magnitude, f"{value.units:~}"
+    return value, None
+
+
+def _read_variables(value):
+    "Whether value reads a variable, element by element."
+    return [bool(getattr(v, "vks", None)) for v in np.ravel(value)]
 
 
 class _Scope:
@@ -552,24 +594,22 @@ class _Scope:
 
         A default that is the param's own name means the model of that name in
         its file, as in param Wing = Wing. A model param is set only to a model
-        in its default's extends family.
+        in its default's extends family, and any other only to a plain number.
         """
-        path = ".".join((*self.path, s.name))
-        default = self.default(s)
+        value = default = self.default(s)
+        at = None
         if (setter := self.chosen.get((*self.path, s.name))) is not None:
             scope, line = setter
-            self.settings[path] = scope.where(line)
-            value = scope.eval(line.expr, line)
-            if why := _outside(value, default):
-                raise scope.error(why, line)
-            return value
-        if s.name in self.args:
-            self.settings[path] = self.at[s.name]
-            value = self.args[s.name]
-            if why := _outside(value, default):
-                raise self.error_at(why, self.at[s.name])
-            return value
-        return default
+            value, at = scope.eval(line.expr, line), scope.where(line)
+        elif s.name in self.args:
+            value, at = self.args[s.name], self.at[s.name]
+        if not getattr(value, "vks", None):  # gpkit holds 2*pi as a constant
+            value = getattr(value, "value", value)
+        if why := _outside(value, default):
+            raise self.error_at(why, at or self.where(s))
+        if at is not None:
+            self.settings[".".join((*self.path, s.name))] = at
+        return value
 
     def default(self, s):
         "A param's default, as its line writes it."
@@ -590,15 +630,13 @@ class _Scope:
         if isinstance(s, Var) or (isinstance(s, Use) and not self.path):
             if s.units is None:
                 raise self.error("a given submodel can't be a problem's root", s)
-            shape = None if s.shape is None else self.eval(s.shape, s)
-            return self.variable(s, s.units, shape, None)
+            return self.variable(s, s.units, self.declared_shape(s) or None, None)
         if isinstance(s, Use):
             if s.name not in self.args:
                 raise self.error(f"uses {s.name} is never bound", s)
             value = self.args[s.name]
             if s.units is not None:  # a variable use, whose shape is declared
-                shape = () if s.shape is None else self.eval(s.shape, s)
-                shape = (shape,) if isinstance(shape, int) else tuple(shape)
+                shape = self.declared_shape(s)
                 if np.shape(value) != shape:
                     raise self.error(
                         f"uses {s.name} has shape {shape},"
@@ -608,8 +646,18 @@ class _Scope:
             return value
         return self.assigned(s)
 
+    def declared_shape(self, s):
+        "The shape a variable or use declares, () for a scalar."
+        if s.shape is None:
+            return ()
+        size = self.eval(s.shape, s)
+        if not isinstance(size, int):
+            message = f"{s.name}'s size must be a whole number, from params and numbers"
+            raise self.error(message, s)
+        return (size,)
+
     def assigned(self, s):
-        "name = expr: a submodel, a literal's variable, a named expression or computed."
+        "name = expr: a submodel, data's variable, a named expression or computed."
         if s.computed:
             return self.computed(s)
         if _places(s):
@@ -618,8 +666,11 @@ class _Scope:
                 return self.place(s, func)
         if s.count is not None:
             raise self.error("an array places a model: name(N) = Model(...)", s)
-        if isinstance(s.expr, ast.Constant | Quantity):
-            magnitude, units = _literal(s.expr)
+        if _is_data(s.expr, self.statements):
+            try:
+                magnitude, units = _literal(s.expr, self.reading(s))
+            except _MATH_ERRORS as e:
+                raise self.error(str(e), s) from None
             return self.variable(s, units, np.shape(magnitude) or None, magnitude)
         if s.name in self.args:  # at the line that gave it, not this one
             message = f"{s.name} is an expression: set its inputs"
@@ -633,7 +684,7 @@ class _Scope:
             formula = Formula(tree.visit(s.expr))
             with np.errstate(all="ignore"):  # its units and shape, from inputs of 1
                 probe = evaluate(formula.ast, lambda ref: _ones(tree.inputs[ref]))
-        except (DimensionalityError, TypeError, ValueError) as e:
+        except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
         self.computed_inputs.append((s, tree.inputs.values()))
         units = f"{probe.units:~}" if hasattr(probe, "units") else None
@@ -765,6 +816,11 @@ class _Scope:
         if s.expr.args:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
+        for use in definition.body()[0]:
+            takes_variable = isinstance(use, Use) and use.units is not None
+            if takes_variable and not all(_read_variables(args.get(use.name, ()))):
+                message = f"uses {use.name} takes a variable: declare one and pass it"
+                raise self.error(message, s)
         if s.count is None:
             return self.child(s.name, definition, args, s, ())
         n = self.eval(s.count, s)
@@ -828,7 +884,7 @@ class _Scope:
         "node's value, read in this scope, for statement s."
         try:
             return _Eval(self.reading(s)).visit(node)
-        except (DimensionalityError, TypeError, ValueError) as e:
+        except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
 
     def finish(self):
@@ -927,7 +983,7 @@ def _arguments(lines):
     for s, source in lines:
         try:
             args[s.name] = _Eval(source).visit(s.expr)
-        except (DimensionalityError, TypeError, ValueError) as e:
+        except _MATH_ERRORS as e:
             raise GPMError(str(e), source.name, s.line) from None
         at[s.name] = (source, s.line)
     return args, at
@@ -1095,10 +1151,11 @@ class _Source:
         A constraint in a group is named as its ref names it: group[0], group.label.
         Inherited names are its parent's to say."""
         names, inputs, params = {}, {}, {}
+        named = _named(d.body()[0])
         for s in d.model.body:
             if isinstance(s, Set | Objective):
                 continue
-            names[s.name] = [_written_kind(s), s.line]
+            names[s.name] = [_written_kind(s, named), s.line]
             for name, _ in _fraction_names([s]):
                 names[name] = ["data", s.line]
             if isinstance(s, Group):
@@ -1147,9 +1204,13 @@ def _top(d):
 
 
 def _outside(value, default):
-    "Why value can't fill a model param whose default is default, or None."
-    models = isinstance(default, _Def) and isinstance(value, _Def)
-    if models and _top(value) is not _top(default):
+    "Why value can't fill a param whose default is default, or None."
+    if not isinstance(default, _Def):
+        number = isinstance(value, int | float)
+        return None if number else "a param is a model or a number without units"
+    if not isinstance(value, _Def):
+        return f"{value} isn't a model"
+    if _top(value) is not _top(default):
         return f"{value.model.name} isn't in {default.model.name}'s extends family"
     return None
 
@@ -1159,13 +1220,13 @@ _WRITTEN_KINDS = {
 }  # fmt: skip
 
 
-def _written_kind(s):
+def _written_kind(s, named):
     "What s declares, as the IR names it: data has a value as written, free doesn't."
     if not isinstance(s, Assign):
         return _WRITTEN_KINDS[type(s)]
     if s.computed:
         return "computed"
-    if isinstance(s.expr, ast.Constant | Quantity):
+    if _is_data(s.expr, named):
         return "data"
     return "submodel" if _places(s) else "expression"
 
@@ -1192,6 +1253,11 @@ class _Eval(ast.NodeVisitor):
 
     def __init__(self, names):
         self.names = names
+
+    def visit(self, node):
+        "A number numpy gives, a list's sum or element, is as good as one written."
+        value = super().visit(node)
+        return value.item() if isinstance(value, np.generic) else value
 
     def generic_visit(self, node):
         raise ValueError(f"{ast.unparse(node)} isn't a GPM expression")
@@ -1224,7 +1290,11 @@ class _Eval(ast.NodeVisitor):
         op = _OPS.get(type(node.op))
         if op is None:
             raise ValueError("subtraction isn't GP-compatible")
-        return op(self.visit(node.left), self.visit(node.right))
+        left, right = self.visit(node.left), self.visit(node.right)
+        if op is operator.pow and any(_read_variables(right)):
+            name = ast.unparse(node.right)
+            raise ValueError(f"{name} is a variable: an exponent is a number or param")
+        return op(left, right)
 
     def visit_UnaryOp(self, node):
         value = self.visit(node.operand)
@@ -1234,7 +1304,10 @@ class _Eval(ast.NodeVisitor):
         return np.array([self.visit(e) for e in node.elts])
 
     def visit_Dict(self, node):
-        return {self.visit(k): self.visit(v) for k, v in zip(node.keys, node.values)}
+        shares = [self.visit(v) for v in node.values]
+        if any(_read_variables(shares)):
+            raise ValueError("a guess's shares are numbers or params, not variables")
+        return dict(zip(map(self.visit, node.keys), shares))
 
     def visit_Call(self, node):
         name = getattr(node.func, "id", None)
@@ -1255,6 +1328,23 @@ class _Eval(ast.NodeVisitor):
     def visit_Compare(self, node):
         (op,), (right,) = node.ops, node.comparators
         return _OPS[type(op)](self.visit(node.left), self.visit(right))
+
+
+class _Number(_Eval):
+    "Data's value: a number or a pint quantity, so that a zero keeps its units."
+
+    def visit_Name(self, node):
+        value = super().visit_Name(node)
+        return math.pi if value is pi else value
+
+    def visit_Quantity(self, node):
+        value = self.visit(node.value)
+        return value if node.units == "-" else ureg.Quantity(value, node.units)
+
+    def visit_List(self, node):
+        if any(isinstance(n, Quantity) for e in node.elts for n in ast.walk(e)):
+            raise ValueError("a list's units follow it: [1, 2] [m]")
+        return super().visit_List(node)
 
 
 _TREE_OPS = {

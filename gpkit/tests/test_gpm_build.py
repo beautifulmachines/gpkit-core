@@ -115,6 +115,69 @@ class TestDeclarations:
         text = "model M\n  minimize y\n  x = [1, 2] [m]\n  y [m]\n  c: y >= sum(x)\n"
         assert cost(build(tmp_path, text)) == pytest.approx(3)
 
+    @pytest.mark.parametrize(
+        ("expr", "value"),
+        [
+            ("3/2", 1.5),
+            ("2*400 [m]", 800),
+            ("2*pi", 6.28319),
+            ("N/2", 2),
+            ("N*3 [m]", 12),
+        ],
+    )
+    def test_numbers_and_params_are_data(self, tmp_path, expr, value):
+        "It has its value until one is set from above, as k = 1.5 does."
+        units = "[m]" if "[m]" in expr else ""
+        text = f"model M\n  param N = 4\n  L = {expr}\n  x {units}\n  c: x >= L\n"
+        text += "  minimize x\n"
+        model = build(tmp_path, text)
+        assert model.to_ir()["variables"]["L"]["kind"] == "fixed"
+        assert cost(model) == pytest.approx(value, rel=1e-4)
+        assert cost(
+            build(tmp_path, text, settings={"L": f"5 {units}"})
+        ) == pytest.approx(5)
+
+    @pytest.mark.parametrize("name", ["sum", "linspace", "pi"])
+    def test_a_built_ins_name_may_be_a_variables(self, tmp_path, name):
+        text = f"model M\n  {name} [m]\n  y = 2*{name}\n  lo: {name} >= 3 [m]\n"
+        text += "  x [m]\n  c: x >= y\n  minimize x\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(6, rel=1e-4)
+
+    def test_a_param_may_be_an_exponent_or_written_with_pi(self, tmp_path):
+        text = "model M\n  param e = 2/3\n  param a = 2*pi\n  k = 8^e*a\n  x\n"
+        text += "  c: x >= k\n  minimize x\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(25.1327, rel=1e-4)
+
+    def test_a_size_may_come_from_a_list(self, tmp_path):
+        for size in ("sum([1, 2])", "[3, 4][0]"):
+            text = f"model M\n  x({size}) [m]\n  c: x >= 1 [m]\n  minimize sum(x)\n"
+            assert cost(build(tmp_path, text)) == pytest.approx(3, rel=1e-4)
+
+    @pytest.mark.parametrize("given", ["g", "v", "4 [m]"])
+    def test_a_number_param_takes_only_a_number(self, tmp_path, given):
+        text = f"""\
+            const g = 10
+            model Part
+              param k = 3
+              w = 2*k
+              x
+              c: x >= w
+            model M
+              v = 5
+              part = Part(k = {given})
+              minimize part.x
+            """
+        with pytest.raises(GPMError, match="a number without units") as err:
+            build(tmp_path, text, "M")
+        assert err.value.line == 9
+
+    def test_what_reads_a_const_is_an_expression(self, tmp_path):
+        text = "const g = 10 [m/s^2]\nmodel M\n  w = 2 [kg]*g\n  x [N]\n"
+        text += "  c: x >= w\n  minimize x\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(20, rel=1e-4)
+        with pytest.raises(GPMError, match="w is an expression: set its inputs"):
+            build(tmp_path, text, settings={"w": "5 [N]"})
+
     def test_a_vector_sized_by_a_param(self, tmp_path):
         model = build(
             tmp_path,
@@ -647,7 +710,8 @@ model Point
 model Pumps
   minimize total
   param N = 3
-  points(N) = Point(Q = [2, 5, 8] [m^3/s])
+  Q = [2, 5, 8] [m^3/s]
+  points(N) = Point(Q = Q)
   total [W]
   sum: total >= sum(points.P)
 """
@@ -664,7 +728,7 @@ class TestArrays:
         )
 
     def test_an_argument_for_every_element(self, tmp_path):
-        text = PUMPS.replace("Point(Q = [2, 5, 8] [m^3/s])", "Point(Q = 1 [m^3/s])")
+        text = PUMPS.replace("Q = [2, 5, 8] [m^3/s]", "Q = 1 [m^3/s]")
         assert cost(build(tmp_path, text)) == pytest.approx(2 * 3, rel=1e-4)
 
     def test_one_element_by_path(self, tmp_path):
@@ -852,6 +916,10 @@ class TestExtends:
                 "override rho = 8 [kg/m^2]",
                 r"override rho must have the same dimensions as \[kg/m\^3\]",
             ),
+            (
+                "override rho = 2*4 [kg/m^2]",
+                "override rho must have the same dimensions",
+            ),
             ("override t(2) [m]", "override t must keep its shape"),
             ("override r [m] growth 0.1", r"override r must keep its growth \(none\)"),
         ],
@@ -1017,6 +1085,14 @@ class TestErrors:
             ("y [m]\n  c: x + y == 1 [m]", "signomial equalities aren't supported", 4),
             ("c: x >= foo(x)", "foo isn't a GPM function", 3),
             ("param Foo = Foo", "Foo isn't defined", 3),
+            ("param L = 4 [m]\n  c: x >= L", "a number without units", 3),
+            ("param K = [1, 2]", "a number without units", 3),
+            ("v = [1 [m], 2 [m]]", "a list's units follow it", 3),
+            ("e = 2/3\n  c: x >= 8^e*1 [m]", "e is a variable: an exponent is", 4),
+            ("e = [2, 3]\n  c: x >= sum(2^e)*1 [m]", "e is a variable: an exponent", 4),
+            ("s = 1/3\n  c: guess({x: s, 1 [m]: 1}) >= 2 [m]", "shares are numbers", 4),
+            ("k = 1/0", "division by zero", 3),
+            ("n = 2*3\n  y(n) [m]", "y's size must be a whole number", 4),
         ],
     )
     def test_build_errors_name_their_line(self, tmp_path, body, match, line):
@@ -1050,6 +1126,48 @@ class TestErrors:
         with pytest.raises(GPMError, match=r"uses V is never bound \(in tank\)"):
             build(tmp_path, FIRST_LOOK.replace("Tank(V = V, p = p)", "Tank(p = p)"),
                   materials=MATERIALS)  # fmt: skip
+
+    @pytest.mark.parametrize("volume", ["0 [m^3]", "2 [m^3]"])
+    def test_a_use_takes_no_number(self, tmp_path, volume):
+        "What a use names is declared somewhere: only a root's use has a value of its own."
+        text = FIRST_LOOK.replace("V = V", f"V = {volume}")
+        with pytest.raises(GPMError, match="uses V takes a variable: declare one"):
+            build(tmp_path, text, materials=MATERIALS)
+
+    @pytest.mark.parametrize(
+        ("given", "expected"),
+        [
+            ("q", 6),
+            ("2*q", 12),
+            ("r[1:]", 9),
+            ("[a, 2*a]", 3),
+            ("a*linspace(0, 1, 2)", None),
+            ("[2, 3] [m]", None),
+            ("[a, 2 [m]]", None),
+            ("linspace(0, 1, 2)", None),
+        ],
+    )
+    def test_a_vector_use(self, tmp_path, given, expected):
+        "It takes a vector of variables, whatever they are, and no number in one."
+        text = f"""\
+            model Part
+              uses q(2) [m]
+              x [m]
+              c: x >= sum(q)
+            model M
+              a = 1 [m]
+              q(2) [m]
+              r = [3, 4, 5] [m]
+              lo: q >= 3 [m]
+              part = Part(q = {given})
+              minimize part.x*sum(q)/(6 [m])
+            """
+        if expected is None:
+            with pytest.raises(GPMError, match="uses q takes a variable") as err:
+                build(tmp_path, text, "M")
+            assert err.value.line == 10
+        else:
+            assert cost(build(tmp_path, text, "M")) == pytest.approx(expected, rel=1e-4)
 
     def test_an_argument_names_something_declared(self, tmp_path):
         with pytest.raises(GPMError, match="SphericalTank has no q to set"):
