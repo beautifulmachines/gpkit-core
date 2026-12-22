@@ -61,13 +61,16 @@ _CALLS = {"linspace", "sum", "guess", "exp_guess", *FUNCTIONS}
 def load(path, model=None, *, root=None, settings=None) -> Model:
     """A model in a GPM file, ready to solve, as the root of everything it places.
 
-    model names it, as Tank or lib.Tank; with no name, the file's one model that
-    states an objective. Only the root's objective counts. root, if given, is a
-    folder every file read must be inside. settings maps paths to values, each
-    read as a line of the root would be and set after all of them: {"Tank":
-    "CylindricalTank", "tank.SF": "2", "L": "3 [m]"}. A model param also takes a
-    model by its key in the IR, as {"Tank": "tanks.gpm:Sphere"}, and "minimize"
-    or "maximize" replaces the objective, as {"minimize": "tank.m"}.
+    model names it; with no name, it is the file's one model that states an
+    objective. Only the root's objective counts. root, if given, is a folder every
+    file read must be inside. settings maps paths to values, each read as a line
+    of the root would be and set after all of them: {"Tank": "CylindricalTank",
+    "tank.SF": "2", "L": "3 [m]"}. "minimize" or "maximize" replaces the
+    objective, as {"minimize": "tank.m"}.
+
+    model and settings name another file's definition by that file's path from
+    this one's folder, as the IR does, whether or not this one imports it:
+    {"Tank": "parts/tanks::Sphere"}.
     """
     root = None if root is None else Path(root).resolve()
     return _load(Path(path), None, root, model, settings)
@@ -90,12 +93,12 @@ _NOWHERE = object()  # the root of text given none: it imports nothing
 def _load(path, text, root, model, settings):
     "The model to solve: in text, or else in the file at path."
     loaded = {}  # every file read, by resolved path, this one first
-    module = _Module(path, loaded, {}, root, text)
+    module = _Module(path, loaded, root, text)
     for m in loaded.values():  # every model read is well-formed, used or not
         for definition in m.file.models:
             m.names[definition.name].body()
-    root_def = _root(module, model)
-    return _problem(module, root_def, list(loaded.values()), settings or {})
+    files = {m.key: m for m in loaded.values()}
+    return _problem(module, _root(module, model, files), files, settings or {})
 
 
 class _Def:
@@ -134,6 +137,7 @@ class _Def:
             extends = self.model.extends
             inherited = self.parent().body((*chain, self)) if extends else ((), {})
             self.merged = _merge(self, *inherited)
+            _check_consts(self, *self.merged)
         return self.merged
 
     @cached_property
@@ -195,6 +199,31 @@ def _merge(definition, lines, files):
             _check_replacement(definition, old, s)
         named[s.name] = s
     return (*objective, *own_sets, *sets, *named.values()), files
+
+
+def _check_consts(definition, lines, files):
+    """No line reads a name that is both the model's and a const in the line's file.
+
+    Either could be meant, and with extends the two may be written in different
+    files, neither of which shows the other's."""
+    declared = {s.name for s in lines if not isinstance(s, Set | Objective)}
+    declared.update(name for name, _ in _fraction_names(lines))
+    for s in lines:
+        for line in (s, *getattr(s, "members", ())):
+            file = files[id(line)]
+            for name in _reads(line) & declared:
+                if isinstance(file.names.get(name), Assign):
+                    message = (
+                        f"{name} is a const in this file and a name in"
+                        f" {definition.model.name}: rename one"
+                    )
+                    raise GPMError(message, file.name, line.line)
+
+
+def _reads(s):
+    "Each plain name statement s's expressions hold."
+    trees = [v for v in vars(s).values() if isinstance(v, ast.AST)]
+    return {n.id for t in trees for n in ast.walk(t) if isinstance(n, ast.Name)}
 
 
 _KINDS = {
@@ -272,23 +301,39 @@ def _text(node):
     return None if node is None else ast.unparse(node)
 
 
-class _Module:
-    "One file's names: its models, consts and imports."
+def _undefined(name, files):
+    "Why name isn't defined, and what to write if one of files, by name, defines it."
+    message = f"{name} isn't defined"
+    if name in files:
+        return f"{message}: it is a file, whose definitions are {name}::Name"
+    own = name.rpartition("::")[2]
+    file = next((f for f, module in files.items() if own in module.names), None)
+    return message if file is None else f"{message}: write {file}::{own}"
 
-    def __init__(self, path, loaded, consts, root, text=None):
+
+class _Module:
+    "One file's names: the models and consts it defines, and the files it imports."
+
+    def __init__(self, path, loaded, root, text=None):
         """root is a folder every file read must be inside, None for anywhere, or
         _NOWHERE for text given no root; text, if given, is what path holds.
 
         Its name, in errors and the IR, is its path from the problem's folder: the
-        folder of the first file loaded."""
+        folder of the first file loaded. Its key is that without .gpm, the file in
+        file::Name wherever a definition is named from outside every file."""
         base = next(iter(loaded), path.resolve()).parent
         self.name = Path(os.path.relpath(path.resolve(), base)).as_posix()
+        self.key = self.name.removesuffix(".gpm")
         if isinstance(root, Path) and not path.resolve().is_relative_to(root):
             raise GPMError("this file isn't inside its root", self.name)
         loaded[path.resolve()] = self
         text = path.read_text() if text is None else text
         self.path, self.file = path, parse(text, self.name)
-        self.names, self.consts = {}, consts  # every file's, by name: a const's ref
+        self.names, self.imports, self.consts = {}, {}, {}
+        for d in (*self.file.models, *self.file.consts):
+            if d.name in self.names:
+                raise GPMError(f"{d.name} is defined twice", self.name, d.line)
+            self.names[d.name] = d if isinstance(d, Assign) else _Def(d, self)
         for imp in self.file.imports:
             if root is _NOWHERE:
                 raise GPMError(
@@ -298,46 +343,53 @@ class _Module:
             if isinstance(root, Path) and not target.resolve().is_relative_to(root):
                 message = f'import "{imp.path}" leaves its root'
                 raise GPMError(message, self.name, imp.line)
-            module = loaded.get(target.resolve()) or _Module(
-                target, loaded, consts, root
+            if imp.name in self.imports:
+                message = f"two imports are named {imp.name}: rename one with as"
+                raise GPMError(message, self.name, imp.line)
+            self.imports[imp.name] = loaded.get(target.resolve()) or _Module(
+                target, loaded, root
             )
-            self.claim({imp.alias: module} if imp.alias else module.names, imp.line)
-        self.claim({m.name: _Def(m, self) for m in self.file.models})
-        self.claim({c.name: c for c in self.file.consts})
 
-    def claim(self, names, line=None):
-        for name, value in names.items():
-            if self.names.get(name, value) is not value:
-                raise GPMError(f"{name} is defined twice", self.name, line)
-            self.names[name] = value
-
-    def definition(self, qualified):
-        "The model a name such as Tank or lib.Tank names."
-        first, *rest = qualified.split(".")
-        value = self[first]
-        for name in rest:
-            value = value[name]
+    def definition(self, name, files=None):
+        "The model Tank or lib::Tank names, where files are this one's imports if None."
+        value = self.find(name, self.imports if files is None else files)
         if not isinstance(value, _Def):
-            raise TypeError(f"{qualified} isn't a model")
+            raise TypeError(f"{name} isn't a model")
         return value
 
     def __getitem__(self, name):
-        "A name this file defines or imports, then a built-in."
-        value = self.names.get(name, _BUILTINS.get(name))
-        if value is None:
-            raise ValueError(f"{name} isn't defined")
-        if isinstance(value, Assign):  # a const: a variable owned by no model
-            statement, variable = self.consts.get(name, (value, None))
-            if statement is not value:
-                raise ValueError(f"const {name} is defined in two files")
-            if variable is None:
-                if not isinstance(value.expr, ast.Constant | Quantity):
-                    raise ValueError(f"const {name} is a number, with its units")
-                magnitude, units = _literal(value.expr)
-                variable = Variable(name, units, value.description, value=magnitude)
-                self.consts[name] = value, variable
-            return variable
-        return value
+        "What a name written in this file means: its own, file::Name, or a built-in."
+        if name in _BUILTINS and name not in self.names:
+            return _BUILTINS[name]
+        return self.find(name, self.imports)
+
+    def find(self, name, files):
+        "What name means here, where files holds each file it may name before ::."
+        file, _, own = name.rpartition("::")
+        module = files.get(file) if file else self
+        if module is None or own not in module.names:
+            raise ValueError(_undefined(name, files))
+        value = module.names[own]
+        return module.const(value) if isinstance(value, Assign) else value
+
+    def const_ref(self, name):
+        "The ref of the const that name, written in this file, means; None if none."
+        file, _, own = name.rpartition("::")
+        module = self.imports.get(file) if file else self
+        if module and isinstance(module.names.get(own), Assign):
+            return f"{module.key}::{own}"
+        return None
+
+    def const(self, s):
+        "The variable a const of this file is: no model owns it, so its ref is file::name."
+        if s.name not in self.consts:
+            if not isinstance(s.expr, ast.Constant | Quantity):
+                raise ValueError(f"const {s.name} is a number, with its units")
+            magnitude, units = _literal(s.expr)
+            self.consts[s.name] = Variable(
+                s.name, units, s.description, value=magnitude, namespace=self.key
+            )
+        return self.consts[s.name]
 
 
 def _names(node):
@@ -820,39 +872,40 @@ class _Scope:
 
 class _Given:
     """Where a setting load's caller gave was written: no file, so its errors and
-    the IR name the setting, and its names read as the problem's file reads them."""
+    the IR name the setting. A plain name is the problem's file's; file::Name is any
+    loaded file's, by its key, so what a setting means depends on no import."""
 
-    def __init__(self, module, key):
-        self.module, self.name = module, f"settings[{key!r}]"
-        self.names = {}  # a model the setting names by its IR key
+    def __init__(self, module, files, key):
+        self.module, self.files, self.name = module, files, f"settings[{key!r}]"
 
     def __getitem__(self, name):
-        if name in self.names:
-            return self.names[name]
-        return self.module[name]
+        if name in _BUILTINS and name not in self.module.names:
+            return _BUILTINS[name]
+        return self.module.find(name, self.files)
 
 
-def _given(module, settings, models):
+def _given(module, settings, files):
     """Each setting as the line of the root model it stands for, and where it was
     given: a plain name is an argument to the root, a path is a Set line, and
     minimize or maximize is an objective.
 
-    A value that is a model's key in the IR, file:Model, names that model, which
-    the root's file need not import: models holds every loaded one by key.
+    A value that is a model's key in the IR names that model. It is looked up
+    whole, since a key holds a path, parts/tank::Welded, that GPM would divide.
     """
     out = []
     for key, value in settings.items():
-        source, text = _Given(module, key), str(value)
-        model = models.get(text)
+        source, text = _Given(module, files, key), str(value)
+        file, _, name = text.rpartition("::")
+        named = file in files and name in files[file].names
         try:
             if key in ("minimize", "maximize"):
                 line = f"{key} {text}"
             else:
-                line = f"{key} = {text if model is None else model.model.name}"
+                line = f"{key} = {name if named else text}"
             (setting,) = parse(f"model Setting\n  {line}\n", source.name).models
             (s,) = setting.body
         except GPMError as e:
-            if text.rpartition(":")[2].isidentifier():  # meant as file:Model
+            if file and name.isidentifier():  # meant as file::Model
                 message = f"{text} names no model the root loads"
                 raise GPMError(message, source.name) from None
             raise GPMError(e.message, source.name) from None
@@ -861,8 +914,7 @@ def _given(module, settings, models):
         computed = getattr(s, "computed", False)
         if not isinstance(s, Set | Assign | Objective) or computed:
             raise GPMError("a setting is a path and its value", source.name)
-        if model is not None:
-            source.names[text] = model
+        if named and not isinstance(s, Objective):
             s = replace(s, expr=ast.Name(id=text, ctx=ast.Load()))
         out.append((replace(s, line=None), source))
     return out
@@ -881,12 +933,12 @@ def _arguments(lines):
     return args, at
 
 
-def _root(module, name):
+def _root(module, name, files):
     """The model to solve: the one named, or else the file's one model with an
     objective, its own or inherited."""
     if name is not None:
         try:
-            return module.definition(name)
+            return module.definition(name, files)
         except (ValueError, TypeError) as e:
             raise GPMError(str(e), module.name) from None
     found = [
@@ -901,16 +953,15 @@ def _root(module, name):
     return found[0]
 
 
-def _problem(module, root_def, modules, settings):
+def _problem(module, root_def, files, settings):
     """The root model, its objective, and every value set from above.
 
     Settings are outermost of all: each replaces what the root, or any model it
     places, sets on the same thing, and an objective among them replaces the
     root's.
     """
-    written = _Source(modules)
-    models = {written.key(d): d for d in written.defs}
-    given = _given(module, settings, models)
+    written = _Source(list(files.values()))
+    given = _given(module, settings, files)
     args, at = _arguments([g for g in given if isinstance(g[0], Assign)])
     root = _Scope(root_def, (), args, ({}, {}, {}), at)
     root.files.update((id(s), source) for s, source in given)
@@ -926,10 +977,6 @@ def _problem(module, root_def, modules, settings):
         message = f"{root_def.model.name} has no objective: minimize or maximize"
         raise GPMError(message, module.name)
     root.finish()
-    for key in root.own:
-        if key.name in module.consts:
-            s = root.statements[key.name]
-            raise root.error(f"{key.name} is both a const and a root variable", s)
     for s in sets:
         root.apply(s)
     root.check_inputs()
@@ -953,11 +1000,13 @@ class _Source:
     identity, so lines only say where each is written. The section holds:
 
     - files: every file read, the loaded file first
-    - definitions, by "file:Model": its lines, extends, description; names,
+    - definitions, by "file::Model", as a setting names it, the file without
+      .gpm: its file, lines, extends, description; names,
       each name it writes itself as [kind, line], a group's constraints as
-      their refs name them; inputs of each computed value; and params, each
-      model param's choices
-    - consts, by name: [file, line]
+      their refs name them; inputs of each computed value, paths from the
+      model that writes it or a const's ref; and params, each model param's
+      choices
+    - consts, by ref, "file::name": [file, line]
     - settings, by the path each value or param choice sets: [file, line] of
       the one that won. They describe the files: a value changed after the
       load, by apply_subs or free, shows in substitutions and kind, not here
@@ -976,7 +1025,7 @@ class _Source:
         return "<settings>" if isinstance(module, _Given) else module.name
 
     def key(self, definition):
-        return f"{self.file(definition.module)}:{definition.model.name}"
+        return f"{definition.module.key}::{definition.model.name}"
 
     def document(self, root):
         """(section, nodes): the gpm section, and each tree node's additions.
@@ -997,7 +1046,9 @@ class _Source:
             },
         }
         consts = {
-            c.name: [self.file(m), c.line] for m in self.modules for c in m.file.consts
+            f"{m.key}::{c.name}": [self.file(m), c.line]
+            for m in self.modules
+            for c in m.file.consts
         }
         settings = {
             path: [self.file(m), line] for path, (m, line) in root.settings.items()
@@ -1028,8 +1079,8 @@ class _Source:
             self.nodes(child, out, reached)
 
     def definition(self, d):
-        "One model as written: its lines, parent, description and names."
-        entry = {"lines": [d.model.line, d.model.end]}
+        "One model as written: its file, lines, parent, description and names."
+        entry = {"file": self.file(d.module), "lines": [d.model.line, d.model.end]}
         if d.model.extends:
             entry["extends"] = self.key(d.parent())
         if d.model.description:
@@ -1059,7 +1110,8 @@ class _Source:
                     )
                     names[member] = ["constraint", m.line]
             if isinstance(s, Assign) and s.computed:
-                inputs[s.name] = list(dict.fromkeys(_paths(s.expr)))
+                paths = dict.fromkeys(_paths(s.expr))
+                inputs[s.name] = [d.module.const_ref(p) or p for p in paths]
             if isinstance(s, Param) and (choices := self.choices(d, s)):
                 params[s.name] = [self.key(c) for c in choices]
         out = {"names": names}
@@ -1157,11 +1209,9 @@ class _Eval(ast.NodeVisitor):
 
     def visit_Attribute(self, node):
         base = self.visit(node.value)
-        if isinstance(base, _Scope | _Array):
-            return base.part(node.attr)
-        if not isinstance(base, _Module):
+        if not isinstance(base, _Scope | _Array):
             raise TypeError(f"{ast.unparse(node.value)} has no parts")
-        return base[node.attr]
+        return base.part(node.attr)
 
     def visit_Subscript(self, node):
         return self.visit(node.value)[self.visit(node.slice)]

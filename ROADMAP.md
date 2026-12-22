@@ -22,6 +22,7 @@ and let the code follow.
 ## What that looks like
 
 **A model is written once, as text** an engineer can read, and every tool reads that same form.
+Typed interfaces (#509) then lock it as GPM 1.0.
 
 **Results can be trusted.** GPkit should never be quietly wrong: if it can't give the right answer,
 it should say so. Engineers refine a design by re-solving many times, and

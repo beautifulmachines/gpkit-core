@@ -1,9 +1,9 @@
 """Naming variables relative to a point in the model tree.
 
-The model hierarchy is gpkit's only namespace: a VarKey's ``lineage`` is a path
-in the model tree, and naming a variable for display is producing a path
-relative to some node of that tree.  ``DisplayScope`` is that node plus the set
-of variables being displayed alongside it, and it answers the single question:
+A VarKey's ``lineage`` is a path in the model tree, and naming a variable for
+display is producing a path relative to some node of that tree.  ``DisplayScope``
+is that node plus the set of variables being displayed alongside it, and it
+answers the single question:
 *given this variable and this place I am showing it, what do I call it?*
 
 One rule: a variable below the anchor is named by its path down from the
@@ -13,6 +13,9 @@ by its full path.  So a section anchored at ``Aircraft.Wing`` calls its own
 ``Aircraft.Fuselage.Tank.m`` -- never a bare name, which would imply it was
 local.
 
+A const, which no model owns, is named ``g`` everywhere, or ``physics::g``, with
+the file it is defined in, where another variable shown is called ``g``.
+
 ``abbreviate`` shortens the foreign names too, for renderers that publish
 ``legend()`` alongside to say where they live.
 
@@ -21,7 +24,7 @@ Naming and formatting stay separate concerns, but share one lifetime and one
 call path, so a scope is what gets threaded through rendering.
 """
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
 from functools import lru_cache
 
@@ -44,6 +47,14 @@ def _kept(path: Lineage, depth: int) -> Lineage:
 def _contains(anchor: Lineage, lineage: Lineage) -> bool:
     "Whether `lineage` names a node at or below `anchor`."
     return lineage[: len(anchor)] == anchor
+
+
+@lru_cache(maxsize=256)
+def _ambiguous(shown: frozenset) -> frozenset:
+    "Each const in `shown` whose name another key in `shown` has too."
+    keys = {vk.veckey or vk for vk in shown}
+    count = Counter(key.name for key in keys)
+    return frozenset(k for k in keys if k.namespace and count[k.name] > 1)
 
 
 @lru_cache(maxsize=256)
@@ -171,7 +182,7 @@ class DisplayScope:
             if self.owns(key):
                 continue
             entries[self.name(key)] = ".".join(
-                _segments(key.lineage or ()) + [key.name]
+                _segments(key.lineage or ()) + [key.qualname]
             )
         return entries
 
@@ -183,13 +194,16 @@ class DisplayScope:
         if "lineage" in self.excluded:
             return key.name
         segments = _segments(self.path(key), "modelnums" not in self.excluded)
-        return ".".join(segments + [key.name])
+        name = key.qualname if key in _ambiguous(self.shown) else key.name
+        return ".".join(segments + [name])
 
     def latex_path(self, vk) -> str:
         'vk\'s resolved path as latex subscript content, or "" if it has none.'
         key = vk.veckey or vk
         if "lineage" in self.excluded:
             return ""
+        if key in _ambiguous(self.shown):
+            return latex_path_label([key.namespace])
         return latex_path_label(
             _segments(self.path(key), "modelnums" not in self.excluded)
         )

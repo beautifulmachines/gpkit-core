@@ -43,7 +43,7 @@ class VarKey:
         Name of this Variable.
 
     **kwargs :
-        lineage, units, label, idx, shape, veckey, value, choices
+        lineage, units, label, idx, shape, veckey, value, choices, namespace
 
     Returns
     -------
@@ -65,6 +65,7 @@ class VarKey:
     choices: tuple = None
     growth: float = None
     growth_of: "VarKey" = None  # set on a growth fraction: the key it grows
+    namespace: str = ""  # physics in physics::g: the file of a const no model owns
 
     # Derived fields (computed in __post_init__)
     key: "VarKey" = field(default=None, init=False, repr=False)
@@ -142,6 +143,7 @@ class VarKey:
             "choices": self.choices,
             "growth": self.growth,
             "growth_of": self.growth_of,
+            "namespace": self.namespace or None,
         }
         return (VarKey, (), {k: v for k, v in state.items() if v is not None})
 
@@ -151,9 +153,14 @@ class VarKey:
         for name in self.__dataclass_fields__:
             object.__setattr__(self, name, getattr(new_vk, name))
 
+    @property
+    def qualname(self):
+        "The name with the file it is defined in, if it is a const: physics::g."
+        return f"{self.namespace}::{self.name}" if self.namespace else self.name
+
     def _path(self, modelnums=True):
         "The full dotted path to this key's name: Aircraft.Wing.S."
-        return ".".join([*segments(self.lineage, modelnums), self.name])
+        return ".".join([*segments(self.lineage, modelnums), self.qualname])
 
     def __str__(self):
         "The full path and index, Aircraft.Wing.c[1]; display.naming names it in context."
@@ -166,8 +173,9 @@ class VarKey:
         return lineagestr(self.lineage, modelnums)
 
     def _compute_ref(self):
-        "Canonical identity: [lineage.]name[idx][#shape]. Units are an attribute."
-        ref = ".".join([*segments(self.lineage), self.name])
+        """Canonical identity: [lineage.]name[idx][#shape], or namespace::name for a
+        const. Units are an attribute."""
+        ref = self._path()
         if self.idx:
             ref += f"[{','.join(map(str, self.idx))}]"
         if self.shape:
@@ -182,6 +190,8 @@ class VarKey:
         ir = {"name": self.name}
         if self.lineage:
             ir["lineage"] = lineage_ir(self.lineage)
+        if self.namespace:
+            ir["namespace"] = self.namespace
         # As declared, not canonicalized: this is what to_toml() writes back out,
         # and a spelling pint accepted on the way in it can read on the way back.
         if self.unitrepr and self.unitrepr != "-":

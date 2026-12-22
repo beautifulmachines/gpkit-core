@@ -58,13 +58,13 @@ class TestDefinitions:
         assert ir["gpm"]["files"] == ["main.gpm", "materials.gpm"]
 
     def test_the_root_is_a_definition_like_any_other(self, ir):
-        assert ir["model_tree"]["definition"] == "main.gpm:AirStore"
-        store = ir["gpm"]["definitions"]["main.gpm:AirStore"]
+        assert ir["model_tree"]["definition"] == "main::AirStore"
+        store = ir["gpm"]["definitions"]["main::AirStore"]
         assert store["lines"][0] == line_of(FIRST_LOOK, "model AirStore")
 
     def test_each_name_by_kind_and_line(self, ir):
-        tank = ir["gpm"]["definitions"]["main.gpm:SphericalTank"]
-        store = ir["gpm"]["definitions"]["main.gpm:AirStore"]
+        tank = ir["gpm"]["definitions"]["main::SphericalTank"]
+        store = ir["gpm"]["definitions"]["main::AirStore"]
         assert tank["lines"] == [
             line_of(FIRST_LOOK, "model SphericalTank"),
             line_of(FIRST_LOOK, "mass: m >= wall.rho"),
@@ -92,14 +92,22 @@ class TestDefinitions:
             "model AirStore", "model Unused\n  x [m]\n\nmodel AirStore"
         )
         gpm = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]
-        assert "main.gpm:Unused" not in gpm["definitions"]
+        assert "main::Unused" not in gpm["definitions"]
 
     def test_a_computed_values_inputs(self, tmp_path):
         text = FIRST_LOOK.replace("  rho = p", "  computed RT = R_air*T\n  rho = p")
         store = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]
-        store = store["definitions"]["main.gpm:AirStore"]
+        store = store["definitions"]["main::AirStore"]
         assert store["names"]["RT"][0] == "computed"
         assert store["inputs"] == {"RT": ["R_air", "T"]}
+
+    def test_a_computed_values_const_is_named_by_its_ref(self, tmp_path):
+        "not by what the file that reads it calls the import"
+        main = 'import "moon.gpm" as luna\nconst t = 2 [s]\nmodel A\n  minimize v\n'
+        main += "  v [m/s]\n  computed k = luna::g*t\n  c: v >= k\n"
+        gpm = build(tmp_path, main, moon="const g = 2 [m/s^2]\n").to_ir()["gpm"]
+        assert gpm["definitions"]["main::A"]["inputs"] == {"k": ["moon::g", "main::t"]}
+        assert set(gpm["consts"]) == {"moon::g", "main::t"}
 
     def test_a_child_writes_only_its_own_names(self, tmp_path):
         text = FIRST_LOOK.replace(
@@ -113,8 +121,8 @@ class TestDefinitions:
         )
         text = text.replace("param Tank = SphericalTank", "param Tank = Welded")
         ir = build(tmp_path, text, materials=MATERIALS).to_ir()
-        welded = ir["gpm"]["definitions"]["main.gpm:Welded"]
-        assert welded["extends"] == "main.gpm:SphericalTank"
+        welded = ir["gpm"]["definitions"]["main::Welded"]
+        assert welded["extends"] == "main::SphericalTank"
         assert set(welded["names"]) == {"asme_range.wide", "e"}
         assert "tank.asme_range.wide" in ir["constraints"]
 
@@ -128,7 +136,7 @@ class TestDefinitions:
               aircraft = Aircraft()
             """
         ir = build(tmp_path, text).to_ir()
-        assert ir["gpm"]["definitions"]["main.gpm:Top"]["names"] == {
+        assert ir["gpm"]["definitions"]["main::Top"]["names"] == {
             "aircraft": ["submodel", 6]
         }
 
@@ -179,13 +187,13 @@ class TestParams:
 
     def test_the_defaults_family_default_first(self, tmp_path):
         ir = build(tmp_path, self.TANKS).to_ir()
-        store = ir["gpm"]["definitions"]["main.gpm:Store"]
+        store = ir["gpm"]["definitions"]["main::Store"]
         assert store["params"] == {
-            "Tank": ["main.gpm:Spherical", "main.gpm:Vessel", "main.gpm:Cylindrical"]
+            "Tank": ["main::Spherical", "main::Vessel", "main::Cylindrical"]
         }  # the base is listed though it has no m for Store to read
         # Payload has every name Store uses, but it is no Vessel: a choice is a variant
-        assert ir["model_tree"]["params"] == {"Tank": "main.gpm:Spherical"}
-        assert "main.gpm:Cylindrical" in ir["gpm"]["definitions"]
+        assert ir["model_tree"]["params"] == {"Tank": "main::Spherical"}
+        assert "main::Cylindrical" in ir["gpm"]["definitions"]
 
     def test_from_the_topmost_ancestor(self, tmp_path):
         "A model the default extends is a choice too, and the family starts at the top."
@@ -203,9 +211,9 @@ class TestParams:
               param Tank = Welded
               tank = Tank(V = 1 [m^3])
             """
-        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Store"]
+        store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main::Store"]
         assert store["params"] == {
-            "Tank": ["main.gpm:Welded", "main.gpm:Spherical", "main.gpm:Strapped"]
+            "Tank": ["main::Welded", "main::Spherical", "main::Strapped"]
         }
 
     def test_a_param_nothing_places(self, tmp_path):
@@ -228,7 +236,7 @@ class TestParams:
               total: W >= tail.W
             """
         defs = build(tmp_path, text).to_ir()["gpm"]["definitions"]
-        assert defs["main.gpm:Lumped"]["params"] == {"Aero": ["main.gpm:Fixed"]}
+        assert defs["main::Lumped"]["params"] == {"Aero": ["main::Fixed"]}
 
     def test_a_model_never_fills_its_own_param(self, tmp_path):
         "The owner declares the name its param is read for, but isn't a variant."
@@ -243,8 +251,8 @@ class TestParams:
               W [N]
               total: W >= tail.W
             """
-        gas = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main.gpm:Gas"]
-        assert gas["params"] == {"Tail": ["main.gpm:Lumped"]}
+        gas = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main::Gas"]
+        assert gas["params"] == {"Tail": ["main::Lumped"]}
 
     def test_only_models_are_chosen(self, tmp_path):
         "A param that is a number, a quantity or a list shows in what it shapes."
@@ -252,7 +260,7 @@ class TestParams:
             "param N = 2", "param L = 3 [m]\n          param K = [1, 2]"
         )
         ir = build(tmp_path, text).to_ir()
-        assert ir["model_tree"]["params"] == {"Tank": "main.gpm:Spherical"}
+        assert ir["model_tree"]["params"] == {"Tank": "main::Spherical"}
         json.dumps(ir)
 
     def test_placed_through_a_path(self, tmp_path):
@@ -278,8 +286,8 @@ class TestParams:
               flight = Flight(wing = wing)
             """
         ir = build(tmp_path, text).to_ir()
-        wing = ir["gpm"]["definitions"]["main.gpm:Wing"]
-        assert wing["params"] == {"Aero": ["main.gpm:Drag"]}  # Flight reads D
+        wing = ir["gpm"]["definitions"]["main::Wing"]
+        assert wing["params"] == {"Aero": ["main::Drag"]}  # Flight reads D
         flight = ir["model_tree"]["children"][1]
         assert flight["bindings"] == {"wing": "wing"}
         assert flight["children"][0]["bindings"] == {"S": "wing.S"}
@@ -293,7 +301,7 @@ class TestParams:
         )
         ir = build(tmp_path, text).to_ir()
         assert ir["model_tree"]["children"][0]["params"]["Tank"] == (
-            "main.gpm:Cylindrical"
+            "main::Cylindrical"
         )
         line = line_of(text, "store.Tank = Cylindrical")
         assert ir["gpm"]["settings"]["store.Tank"] == ["main.gpm", line]
@@ -302,7 +310,7 @@ class TestParams:
 class TestSettingsAndBindings:
     def test_a_use_bound_to_an_expression_and_a_variable(self, ir):
         (tank,) = ir["model_tree"]["children"]
-        assert tank["definition"] == "main.gpm:SphericalTank"
+        assert tank["definition"] == "main::SphericalTank"
         assert tank["bindings"] == {"V": "V", "p": "p"}  # V is an expression
         assert "V" not in ir["variables"] and "p" in ir["variables"]
 
@@ -330,7 +338,7 @@ class TestSettingsAndBindings:
         (tmp_path / "app" / "main.gpm").write_text(text)
         gpm = load(tmp_path / "app" / "main.gpm").to_ir()["gpm"]
         assert gpm["files"] == ["main.gpm", "../lib/materials.gpm"]
-        assert "../lib/materials.gpm:Aluminum" in gpm["definitions"]
+        assert "../lib/materials::Aluminum" in gpm["definitions"]
 
 
 def test_each_element_of_an_array():
@@ -340,5 +348,5 @@ def test_each_element_of_an_array():
     assert [p["instance_id"] for p in points] == ["points[0]", "points[1]", "points[2]"]
     assert all(p["array"] == ["points", 3] for p in points)
     assert points[0]["bindings"] == {"pipe": "pipe", "pump": "pump", "fluid": "water"}
-    line = ir["gpm"]["definitions"]["pipeline.gpm:Pipeline"]["names"]["points"][1]
+    line = ir["gpm"]["definitions"]["pipeline::Pipeline"]["names"]["points"][1]
     assert ir["gpm"]["settings"]["points[1].Q"] == ["pipeline.gpm", line]
