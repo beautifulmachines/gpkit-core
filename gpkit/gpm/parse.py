@@ -2,8 +2,9 @@
 
 Structure comes from Python's tokenizer, which already reads comments, indented
 blocks and lines continued inside brackets: one logical line is one statement.
-Expressions come from the ast module after two token rewrites: ``^`` is power,
-and a bracket written after a space and a number holds that number's units.
+Expressions come from the ast module after three token rewrites: ``^`` is power,
+a bracket written after a space and a number holds that number's units, and
+``file::Name`` is one name, a definition in an imported file.
 Nothing here knows gpkit.  What a name refers to, and every rule that depends on
 it, is checked when a model is built.
 """
@@ -21,8 +22,10 @@ from ..units import qty
 KEYWORDS = frozenset(
     ["import", "const", "model", "extends", "uses", "param", "override"]
     + ["tight", "loose", "minimize", "maximize", "computed"]
+    + ["interface", "implements", "growth", "margin"]
 )
-_UNITS = "_gpm_units_"  # stands in for a units bracket while ast reads the line
+# stand in for a units bracket, and for ::, while ast reads the line
+_UNITS, _IN = "_gpm_units_", "_gpm_in_"
 _OPENS, _CLOSES = {"(", "[", "{"}, {")", "]", "}"}
 _ALLOWED = (
     ast.Constant, ast.Name, ast.Attribute, ast.Subscript, ast.Slice, ast.Tuple,
@@ -138,10 +141,10 @@ class Objective(Statement):
 
 @dataclass(frozen=True)
 class Import(Statement):
-    'import "path.gpm", optionally as name.'
+    'import "path/x.gpm", whose definitions are x::Name; as name renames it.'
 
     path: str
-    alias: str | None
+    name: str
 
 
 @dataclass(frozen=True)
@@ -188,6 +191,25 @@ class _Line:
         return self.block[-1].end if self.block else self.tokens[-1].end[0]
 
 
+def _joined(tokens):
+    "tokens with each file::Name, written with no spaces, as one name."
+    out, i = [], 0
+    while i < len(tokens):
+        part = tokens[i : i + 4]
+        if (
+            [t.string for t in part[1:3]] == [":", ":"]
+            and [part[0].type, part[-1].type] == [tokenize.NAME, tokenize.NAME]
+            and all(a.end == b.start for a, b in itertools.pairwise(part))
+        ):
+            name = f"{part[0].string}::{part[3].string}"
+            out.append(part[0]._replace(string=name, end=part[3].end))
+            i += 4
+        else:
+            out.append(tokens[i])
+            i += 1
+    return out
+
+
 def _depth0(tokens):
     "(index, token) for each token outside every bracket."
     depth = 0
@@ -226,6 +248,10 @@ def _units(tokens):
     )
 
 
+def _reserved(name):
+    return name in KEYWORDS or keyword.iskeyword(name)
+
+
 def _numeric(node):
     "Whether node is made of numbers alone."
     if isinstance(node, ast.Constant):
@@ -256,7 +282,7 @@ class _Parser:
         try:
             for tok in tokenize.generate_tokens(io.StringIO(text).readline):
                 if tok.type == tokenize.NEWLINE and tokens:
-                    stack[-1].append(_Line(tokens, []))
+                    stack[-1].append(_Line(_joined(tokens), []))
                     tokens = []
                 elif tok.type == tokenize.INDENT:
                     if not stack[-1]:
@@ -291,16 +317,23 @@ class _Parser:
         return File(*(tuple(v) for v in out.values()))
 
     def import_block(self, ln):
+        """The file's own name must be one GPM can write, even if as renames it: it
+        is part of the ref of every const in it."""
         toks = ln.tokens
-        if len(toks) in (2, 4) and toks[1].type == tokenize.STRING:
-            path = ast.literal_eval(toks[1].string)
-            if len(toks) == 2:
-                return Import(path, None, line=ln.line)
-            if toks[2].string == "as":
-                return Import(path, self.name(toks[3]), line=ln.line)
-        raise self.error(
-            'write import "path.gpm", or import "path.gpm" as name', ln.line
-        )
+        renamed = len(toks) == 4 and toks[2].string == "as"
+        if not (len(toks) == 2 or renamed) or toks[1].type != tokenize.STRING:
+            raise self.error(
+                'write import "path.gpm", or import "path.gpm" as name', ln.line
+            )
+        path = ast.literal_eval(toks[1].string)
+        stem, dot, suffix = path.rpartition("/")[2].rpartition(".")
+        if (dot, suffix) != (".", "gpm"):
+            raise self.error(f'import "{path}" isn\'t a .gpm file', ln.line)
+        if not stem.isidentifier() or _reserved(stem):
+            raise self.error(
+                f'import "{path}": {stem!r} isn\'t a name; rename the file', ln.line
+            )
+        return Import(path, self.name(toks[3]) if renamed else stem, line=ln.line)
 
     def const_block(self, ln):
         toks, description = self.description(ln.tokens[1:])
@@ -313,7 +346,9 @@ class _Parser:
         toks, description = self.description(ln.tokens[1:])
         extends = None
         if len(toks) > 1 and toks[1].string == "extends":
-            extends, toks = self.path(toks[2:], ln.line), toks[:1]
+            if len(toks) != 3 or toks[2].type != tokenize.NAME:
+                raise self.error("extends takes a model: Name or file::Name", ln.line)
+            extends, toks = toks[2].string, toks[:1]
         if len(toks) != 1:
             raise self.error("write model Name, or model Name extends Parent", ln.line)
         body = tuple(self.statement(line) for line in ln.block)
@@ -448,13 +483,20 @@ class _Parser:
         return text
 
     def declared(self, toks, line, var=False):
-        "(name, units, shape) from name, name [units] or name(shape) [units]."
+        """(name, units, shape) from name, name [units] or name(shape) [units]: with
+        no space before it, a bracket is an index."""
         i, shape, units = 1, None, None
         if i < len(toks) and toks[i].string == "(":
             end = _closing(toks, i)
             shape, i = self.expr(toks[i + 1 : end], line), end + 1
         if i < len(toks) and toks[i].string == "[":
             end = _closing(toks, i)
+            if toks[i].start == toks[i - 1].end:
+                raise self.error(
+                    f"write a space before units: {toks[0].string} [m], since"
+                    f" {toks[0].string}[0] is an index",
+                    line,
+                )
             units, i = self.units(toks[i + 1 : end], line), end + 1
         if not toks or i != len(toks):
             raise self.error(
@@ -470,21 +512,22 @@ class _Parser:
         "A name being declared."
         if tok.type != tokenize.NAME:
             raise self.error(f"expected a name, not {tok.string!r}", tok.start[0])
-        if tok.string in KEYWORDS or keyword.iskeyword(tok.string):
+        if "::" in tok.string:
+            raise self.error(
+                f"{tok.string} is another file's: a name declared here is one word",
+                tok.start[0],
+            )
+        if _reserved(tok.string):
             raise self.error(
                 f"{tok.string!r} is a reserved word; choose another name", tok.start[0]
             )
         return tok.string
 
-    def path(self, toks, line):
-        "A dotted name, such as mat.Aluminum."
-        if len(toks) % 2 == 0 or any(t.string != "." for t in toks[1::2]):
-            raise self.error("expected a name, or a dotted path to one", line)
-        return ".".join(self.name(t) for t in toks[::2])
-
     def label(self, toks, line, dotted):
         "A constraint's or group's label; override may name a member, group.name."
-        label = self.path(toks, line)
+        if len(toks) % 2 == 0 or any(t.string != "." for t in toks[1::2]):
+            raise self.error("expected a name, or a dotted path to one", line)
+        label = ".".join(self.name(t) for t in toks[::2])
         if "." in label and not dotted:
             raise self.error(f"a label is one name, not {label!r}", line)
         return label
@@ -494,7 +537,7 @@ class _Parser:
         node = inner = self.expr(toks, line)
         while isinstance(inner, (ast.Attribute, ast.Subscript)):
             inner = inner.value
-        if not isinstance(inner, ast.Name):
+        if not isinstance(inner, ast.Name) or "::" in inner.id:
             raise self.error("expected a path, such as tank.SF", line)
         return node
 
@@ -530,7 +573,7 @@ class _Parser:
                 pieces.append(f"[{key}]")
                 i = end + 1
                 continue
-            pieces.append("**" if tok.string == "^" else tok.string)
+            pieces.append("**" if tok.string == "^" else tok.string.replace("::", _IN))
             i += 1
         try:
             node = ast.parse(" ".join(pieces), mode="eval").body
@@ -567,10 +610,14 @@ class _Parser:
 
 
 class _Units(ast.NodeTransformer):
-    "Turns each units bracket ast read as a subscript into a Quantity."
+    """Turns each units bracket ast read as a subscript into a Quantity, and gives
+    each file::Name its :: back."""
 
     def __init__(self, units, parser, line):
         self.units, self.parser, self.line = units, parser, line
+
+    def visit_Name(self, node):
+        return ast.Name(node.id.replace(_IN, "::"), node.ctx)
 
     def visit_Subscript(self, node):
         self.generic_visit(node)

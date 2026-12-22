@@ -39,7 +39,7 @@ model Boom extends Tail
 AIRCRAFT = """\
 import "tail.gpm" as tails
 model Gas
-  param Tail = tails.Lumped
+  param Tail = tails::Lumped
   tail = Tail()
   W [N]
   total: W >= tail.W
@@ -126,14 +126,14 @@ class TestSettings:
         assert cost(loads(CHOICE)) == pytest.approx(2e-3)
         chosen = loads(CHOICE, settings={"Wall": "Thick"})
         assert cost(chosen) == pytest.approx(6e-3)
-        assert chosen.to_ir()["model_tree"]["params"] == {"Wall": "<text>:Thick"}
+        assert chosen.to_ir()["model_tree"]["params"] == {"Wall": "<text>::Thick"}
 
     @pytest.mark.parametrize(
         ("root", "path"),
         [
-            ("model Level extends aircraft.Gas\n  minimize W\n", "Tail"),
+            ("model Level extends aircraft::Gas\n  minimize W\n", "Tail"),
             (
-                "model Level\n  minimize plane.W\n  plane = aircraft.Gas()\n",
+                "model Level\n  minimize plane.W\n  plane = aircraft::Gas()\n",
                 "plane.Tail",
             ),
         ],
@@ -145,13 +145,32 @@ class TestSettings:
         level = tmp_path / "level.gpm"
         level.write_text(f'import "aircraft.gpm" as aircraft\n{root}')
         ir = load(level).to_ir()
-        fits = ir["gpm"]["definitions"]["aircraft.gpm:Gas"]["params"]["Tail"]
-        assert {"tail.gpm:Lumped", "tail.gpm:Boom"} <= set(fits)
+        fits = ir["gpm"]["definitions"]["aircraft::Gas"]["params"]["Tail"]
+        assert {"tail::Lumped", "tail::Boom"} <= set(fits)
         for fit in fits:
             node = load(level, settings={path: fit}).to_ir()["model_tree"]
             node = node if path == "Tail" else node["children"][0]
             assert node["params"] == {"Tail": fit}
-        assert cost(load(level, settings={path: "tail.gpm:Boom"})) == pytest.approx(2)
+        assert cost(load(level, settings={path: "tail::Boom"})) == pytest.approx(2)
+
+    def test_a_file_in_a_folder(self, tmp_path):
+        "is named by its path from the loaded file's folder, not by its import"
+        (tmp_path / "parts").mkdir()
+        (tmp_path / "parts" / "tail.gpm").write_text(TAILS + "const k = 3\n")
+        main = tmp_path / "main.gpm"
+        text = AIRCRAFT.replace("tail.gpm", "parts/tail.gpm")
+        main.write_text(text + "  minimize W\n")
+        with pytest.raises(GPMError, match="write parts/tail::Boom"):
+            load(main, "tails::Boom")  # the root is named the same way
+        with pytest.raises(GPMError, match="Boom has no objective"):
+            load(main, "parts/tail::Boom")
+        assert cost(load(main, "main::Gas")) == pytest.approx(1)
+        boom = load(main, settings={"Tail": "parts/tail::Boom"})
+        assert cost(boom) == pytest.approx(2)
+        with pytest.raises(GPMError, match="write parts/tail::Boom"):
+            load(main, settings={"Tail": "tails::Boom"})
+        with pytest.raises(GPMError, match="write parts/tail::Boom"):
+            load(main, settings={"Tail": "Boom"})
 
     @pytest.mark.parametrize(
         ("root", "settings", "where"),
@@ -174,16 +193,16 @@ class TestSettings:
             loads(text, name, settings=settings)
 
     def test_a_key_that_names_no_model(self):
-        thick = loads(CHOICE, settings={"Wall": "<text>:Thick"})
+        thick = loads(CHOICE, settings={"Wall": "<text>::Thick"})
         assert cost(thick) == pytest.approx(6e-3)
-        match = r"settings\['Wall'\]: <text>:Thin2 names no model"
+        match = r"settings\['Wall'\]: <text>::Thin2 names no model"
         with pytest.raises(GPMError, match=match):
-            loads(CHOICE, settings={"Wall": "<text>:Thin2"})
+            loads(CHOICE, settings={"Wall": "<text>::Thin2"})
         with pytest.raises(GPMError, match="expected a name, or a dotted path"):
             loads(CHOICE, settings={"Wall": "2 [m] : bad"})  # not a key
 
     def test_a_model_is_no_value(self, lib):
-        settings = {"tank.SF": "<text>:SphericalTank"}
+        settings = {"tank.SF": "<text>::SphericalTank"}
         with pytest.raises(GPMError, match="SF takes a fixed value, not model Sph"):
             loads(FIRST_LOOK, root=lib, settings=settings)
 

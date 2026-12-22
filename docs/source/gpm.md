@@ -31,7 +31,7 @@ model SphericalTank "A spherical pressure vessel."
   m [kg] "mass"
   SF = 1.5 "safety factor on yield"
   t_min = 1 [mm] "minimum gauge"
-  wall = mat.Aluminum()
+  wall = mat::Aluminum()
 
   volume: V <= 4/3*pi*r^3
   stress: p*r/(2*t*wall.sigma/SF) + 0.1*p*SF/wall.sigma <= 1
@@ -63,11 +63,15 @@ A file holds `import`, `const` and `model` blocks. Comments start with `#`.
 Indentation marks a block's body and a constraint group's members. A line continues while a
 bracket is open. Declarations inside a block are order-independent.
 
-- `import "path.gpm" as name` makes another file's definitions available as `name.Def`. Paths are
-  relative to the importing file, and a plain `import "path.gpm"` brings its names in
-  unqualified. A file reached twice is loaded once.
-- `const g = 9.81 [m/s^2]` is a universal constant, owned by no model. `pi` is built in, as
-  gpkit's `pi`.
+- `import "path/tank.gpm"` makes that file's own models and consts available as `tank::Name`, and
+  never what it imports. `as name` renames it. Paths are relative to the importing file, a file
+  reached twice is loaded once, and files may import each other.
+- `::` looks up a definition in a file, and `.` follows a path through submodels. So
+  `tank = tank::Tank()` is unambiguous, and a library that adds a definition can't break a file
+  that imports it.
+- Two imports with one name are an error, and so is a file whose name isn't a valid GPM name.
+- `const g = 9.81 [m/s^2]` is a universal constant, owned by no model. Another file reads it as
+  `physics::g`. `pi` is built in, as gpkit's `pi`.
 
 ## Declarations
 
@@ -79,7 +83,9 @@ dimensionless use is written `uses eta [-]`.
 
 In an expression, units attach to the number, list of numbers or parenthesized numeric expression
 just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is `0.5 [m]` or
-`(1/2) [m]`. A bracket written straight after a name, `T[1]`, is an index; a parenthesis
+`(1/2) [m]`. A bracket written straight after a name, `T[1]`, is always an index, so declaring
+`x[m]`, with no space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
+is a name in file `i`. A parenthesis
 written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 
 | form | what it is |
@@ -109,13 +115,16 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
 - **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
-  `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`
-  and `maximize`.
+  `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`,
+  `maximize`, `margin`, `growth`, `interface` and `implements`. The last two have no use yet.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
 - **A ref is a path from the root.** Units are an attribute, not part of the ref, so a
   ref survives a change of units. A vector's length is part of its elements' refs: element 2 of 3
   and element 2 of 4 are different points.
+- **A const's ref is its file and name,** `physics::g`, where the file is its path from the loaded
+  file's folder without `.gpm`, as in `parts/materials::rho`. Renaming an import never changes it.
+  Tables and reports show just `g`, unless something else shown has that name.
 - **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
   array's elements.
 - **Setting a value on a path that doesn't exist is an error.** Setting never creates anything.
@@ -325,13 +334,17 @@ to solve, not how: sweeping a value is done on the compiled model, as for any gp
   posynomial. `A - C - D` and `A - (C + D)` are the same margin: A is the first term, and
   everything subtracted after it is B. The solver minimizes B, and the solution reports A − B
   and its sensitivity to each constant, taken from B's. The margin may be negative.
-- **Loading names the root:** `load("store.gpm", "Fleet")`, or `lib.Tank` for an imported model.
+- **Loading names the root:** `load("store.gpm", "Fleet")`, or `parts/tank::Tank` for another file's
+  model, named as a setting names it.
   With no name, the root is the file's one model with an objective. A root's uses become
   variables, so any model runs alone.
 - **Settings are lines of the root, given from outside:**
   `load(path, settings={"tank.SF": "2", "Tank": "WeldedTank", "minimize": "tank.m"})`. Each
   replaces what the files set on the same path, and an objective replaces the root's, so trying
   another objective needs no new model.
+- **A setting names another file's model as refs name consts,** by the file's path from the loaded
+  file's folder: `{"Tank": "parts/tanks::Sphere"}`. It can be any file the load reads, whether or
+  not the root's own file imports it.
 - **Name a model for what it is, never for its objective,** which is the easiest thing to change.
 - **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
   an enclosing model or a setting. That fixes a free variable, or replaces a default. Computed
@@ -367,6 +380,7 @@ load, naming the file and line.
 Building a model is an error, with a message that names the file, line and path, when:
 
 - a name is claimed twice in one scope, or is a reserved word;
+- a line reads a name that is both its model's and a const in the line's file;
 - units are missing their brackets, don't follow a number, or don't balance;
 - a signomial constraint has no guess, or is an equality;
 - a constraint outside a group has no label;

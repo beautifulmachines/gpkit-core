@@ -30,7 +30,7 @@ model SphericalTank "A spherical pressure vessel."
   m [kg] "mass"
   SF = 1.5 "safety factor on yield"
   t_min = 1 [mm] "minimum gauge"
-  wall = mat.Aluminum()
+  wall = mat::Aluminum()
 
   volume: V <= 4/3*pi*r^3
   stress: p*r/(2*t*wall.sigma/SF) + 0.1*p*SF/wall.sigma <= 1
@@ -108,6 +108,34 @@ class TestFile:
         assert show(store.body[5].expr) == "(287 [J/(kg*K)])"
         assert show(store.body[8].expr) == "Tank(V=V, p=p)"
 
+    def test_an_import_is_named_for_its_file(self):
+        f = parse('import "parts/tank.gpm"')
+        assert f.imports == (Import("parts/tank.gpm", "tank", line=1),)
+
+    @pytest.mark.parametrize("name", ["my-tank", "2tank", "model", "lambda", "a.b"])
+    def test_a_files_name_must_be_a_name(self, name):
+        raises(f'import "{name}.gpm"', "isn't a name; rename the file", 1)
+        raises(f'import "{name}.gpm" as tank', "isn't a name; rename the file", 1)
+        raises('import "tank.txt"', "isn't a .gpm file", 1)
+
+    def test_another_files_name_is_one_name(self):
+        "and :: with a space, or before a number, is a slice's."
+        (a, b) = body("a = 2*lib::g\nb = x[1::2]")
+        assert ast.unparse(a.expr.right) == "lib::g"
+        assert ast.unparse(b.expr) == "x[1::2]"
+        raises("model M\n  lib::x [m]", "is another file's", 2)
+        raises("model M\n  lib::x.y = 2", "expected a path", 2)
+
+    @pytest.mark.parametrize(
+        "line", ["x[m]", "x(2)[m]", "uses x[m]", "x[m] growth 0.1"]
+    )
+    def test_units_need_a_space(self, line):
+        raises(f"model M\n  {line}", "write a space before units: x", 2)
+
+    @pytest.mark.parametrize("word", ["interface", "implements", "growth", "margin"])
+    def test_words_reserved_for_the_language(self, word):
+        raises(f"model M\n  {word} = 1", "is a reserved word", 2)
+
     def test_a_const_is_an_assign_owned_by_no_model(self):
         (g,) = parse('const g = 9.81 [m/s^2] "gravity"').consts
         assert (g.name, show(g.expr), g.description) == (
@@ -116,9 +144,9 @@ class TestFile:
             "gravity",
         )
 
-    def test_extends_a_dotted_name(self):
-        f = parse("model B extends lib.A\n  x [m]")
-        assert f.models[0].extends == "lib.A"
+    def test_extends_another_files_model(self):
+        f = parse("model B extends lib::A\n  x [m]")
+        assert f.models[0].extends == "lib::A"
 
     def test_comments_and_continued_lines(self):
         (c,) = body("""\

@@ -186,28 +186,125 @@ class TestDeclarations:
               minimize h
               h [m]
               t = 2 [s]
-              fall: h >= c.g*t^2
+              fall: h >= c::g*t^2
             """,
             consts='const g = 9.81 [m/s^2] "gravity"\n',
         )
         assert cost(model) == pytest.approx(4 * 9.81)
 
-    def test_a_consts_path_is_its_name_so_no_other_may_claim_it(self, tmp_path):
-        drop = """\
-            import "a.gpm" as a
-            import "b.gpm" as b
+    def test_two_files_may_each_define_a_const_of_one_name(self, tmp_path):
+        "Each ref holds its file's name, whatever the import is called."
+        model = build(
+            tmp_path,
+            """\
+            import "earth.gpm"
+            import "moon.gpm" as luna
             model Drop
               minimize h
               h [m]
               t = 2 [s]
-              fall: h >= a.g*t^2
-              {line}
+              here: h >= earth::g*t^2
+              there: h >= luna::g*t^2
+            """,
+            earth="const g = 10 [m/s^2]\n",
+            moon="const g = 2 [m/s^2]\n",
+        )
+        assert cost(model) == pytest.approx(40)
+        assert {"earth::g", "moon::g"} <= set(model.to_ir()["variables"])
+        table = model.table(model.solve(verbosity=0))
+        assert "earth::g" in table and "moon::g" in table
+        assert "earth::g" in str(model)
+
+    def test_a_const_is_shown_by_its_name_alone(self, tmp_path):
+        text = "const g = 10 [m/s^2]\nmodel A\n  minimize h\n  h [m]\n"
+        model = build(tmp_path, text + "  t = 2 [s]\n  c: h >= g*t^2\n")
+        assert "main::g" in model.to_ir()["variables"]
+        assert "::" not in model.table(model.solve(verbosity=0))
+        assert "::" not in model.report()
+
+    @pytest.mark.parametrize(
+        ("main", "part", "where"),
+        [
+            ("  g [m]\n  c: x >= g\n", "", "main.gpm:7"),
+            ("  c: x >= g\n", "  g = 1 [m]\n", "main.gpm:6"),
+            ("  g = 1 [m]\n", "  c: x >= g\n", "part.gpm:4"),
+            ("  b:\n    x >= g\n", "  g = 1 [m]\n", "main.gpm:7"),
+            ("  c: x >= g*f_growth_x\n", "", "main.gpm:6"),
+        ],
+    )
+    def test_a_name_that_is_also_a_const_is_refused(self, tmp_path, main, part, where):
+        "Whichever file declares it: the line that reads it could mean either."
+        consts = "const g = 10 [m]\nconst f_growth_x = 2\n"
+        main = (
+            f'import "part.gpm"\n{consts}model A extends part::P\n  minimize x\n{main}'
+        )
+        part = f"const g = 10 [m]\nmodel P\n  x [m] growth 0.1\n{part}"
+        with pytest.raises(GPMError, match=f"{where}: .* is a const in this file and"):
+            build(tmp_path, main, part=part)
+
+    def test_an_unread_const_claims_no_name(self, tmp_path):
+        "so a library that adds a const can't break a model that extends its own"
+        part = "const g = 10 [m]\nmodel P\n  x [m]\n"
+        main = 'import "part.gpm"\nmodel A extends part::P\n  minimize x\n'
+        model = build(tmp_path, main + "  g = 1 [m]\n  c: x >= g\n", part=part)
+        assert cost(model) == pytest.approx(1)
+
+    def test_a_const_is_shown_with_its_file_beside_a_submodels_name(self, tmp_path):
+        main = "const g = 2 [m]\nmodel A\n  minimize s.g\n  s = S()\n"
+        main += "  c: s.g >= g\nmodel S\n  g [m]\n"
+        model = build(tmp_path, main)
+        assert "≥ main::g" in model.table(model.solve(verbosity=0))
+        assert "≥ main::g" in str(model)
+
+
+class TestImports:
+    "file::Name is another file's definition; nothing else crosses between files."
+
+    def test_files_may_import_each_other(self, tmp_path):
+        main = """\
+            import "part.gpm"
+            const rho = 2 [kg/m^3]
+            model Shape
+              V [m^3]
+              size: V >= 3 [m^3]
+            model Whole
+              minimize part.m
+              part = part::Part()
             """
-        g = 'const g = 9.81 [m/s^2] "gravity"\n'
-        with pytest.raises(GPMError, match="g is both a const and a root variable"):
-            build(tmp_path, drop.format(line="g [m/s^2]"), a=g, b=g)
-        with pytest.raises(GPMError, match="const g is defined in two files"):
-            build(tmp_path, drop.format(line="rise: h >= b.g*t^2"), a=g, b=g)
+        part = """\
+            import "main.gpm"
+            model Part
+              m [kg]
+              shape = main::Shape()
+              mass: m >= main::rho*shape.V
+            """
+        assert cost(build(tmp_path, main, part=part)) == pytest.approx(6)
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("wall = Steel()", "Steel isn't defined: write tanks::Steel"),
+            ("wall = tanks.Steel()", "tanks isn't defined: it is a file, whose"),
+            ("wall = tanks::Iron()", "tanks::Iron isn't defined$"),
+            ("wall = tank::Steel()", "tank::Steel isn't defined: write tanks::Steel"),
+            ("rho = metals::rho", "metals::rho isn't defined$"),  # tanks imports it
+        ],
+    )
+    def test_a_name_that_isnt_there(self, tmp_path, line, match):
+        main = f'import "tanks.gpm"\nmodel A\n  minimize x\n  x [m]\n  {line}\n'
+        tanks = 'import "metals.gpm"\n' + TANKS
+        with pytest.raises(GPMError, match=match):
+            build(tmp_path, main, tanks=tanks, metals="const rho = 1 [kg]\n")
+
+    def test_two_imports_of_one_name(self, tmp_path):
+        (tmp_path / "parts").mkdir()
+        (tmp_path / "parts" / "a.gpm").write_text("const h = 1\n")
+        main = 'import "a.gpm"\nimport "parts/a.gpm"{}\nmodel M\n  minimize x\n'
+        main += "  x [-]\n  c: x >= {}\n"
+        with pytest.raises(GPMError, match="main.gpm:2: two imports are named a"):
+            build(tmp_path, main.format("", "a::g"), a="const g = 1\n")
+        model = build(tmp_path, main.format(" as b", "a::g + b::h"), a="const g = 1\n")
+        assert {"a::g", "parts/a::h"} <= set(model.to_ir()["variables"])
 
 
 HEATER = """\
@@ -477,7 +574,7 @@ class TestObjectives:
 
     def test_an_inherited_objective_counts_toward_the_default_root(self, tmp_path):
         parent = "model A\n  minimize x\n  x [m]\n  c: x >= 1 [m]\n"
-        child = 'import "a.gpm" as a\nmodel B extends a.A\n'
+        child = 'import "a.gpm" as a\nmodel B extends a::A\n'
         assert cost(build(tmp_path, child, a=parent)) == pytest.approx(1)
         with pytest.raises(GPMError, match="found A, B: name one"):
             build(tmp_path, parent + "model B extends A\n")
@@ -660,45 +757,43 @@ class TestExtends:
 
     def test_a_childs_override_is_seen_by_the_parents_lines(self, tmp_path):
         child = (
-            "model Welded extends tanks.Tank\n"
+            "model Welded extends tanks::Tank\n"
             '  e = 0.8 "weld efficiency"\n'
             "  override stress: p*r <= 2*t*wall.sigma*e\n"
         )
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain / 0.8)
-        child = "model Welded extends tanks.Tank\n  override rho = 4000 [kg/m^3]\n"
+        child = "model Welded extends tanks::Tank\n  override rho = 4000 [kg/m^3]\n"
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain / 2)
 
     def test_one_member_of_a_group(self, tmp_path):
         child = (
-            "model Welded extends tanks.Tank\n  override geometry.volume: r >= 2 [m]\n"
+            "model Welded extends tanks::Tank\n  override geometry.volume: r >= 2 [m]\n"
         )
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
 
     def test_a_parents_free_names_read_its_own_file(self, tmp_path):
         "This file's Steel is weaker, but Tank's wall reads tanks.gpm's"
-        child = (
-            "model Steel\n  sigma = 1 [MPa]\nmodel Welded extends tanks.Tank\n  e = 1\n"
-        )
+        child = "model Steel\n  sigma = 1 [MPa]\nmodel Welded extends tanks::Tank\n  e = 1\n"
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain)
 
     def test_the_root_may_be_an_imported_model(self, tmp_path):
         "and a setting chooses a model param there, by a name in the loaded file"
         main = (
             'import "tanks.gpm" as tanks\n'
-            "model Welded extends tanks.Tank\n  override rho = 4000 [kg/m^3]\n"
+            "model Welded extends tanks::Tank\n  override rho = 4000 [kg/m^3]\n"
         )
-        model = build(tmp_path, main, "tanks.Store", {"T": "Welded"}, tanks=self.store)
+        model = build(tmp_path, main, "tanks::Store", {"T": "Welded"}, tanks=self.store)
         assert cost(model) == pytest.approx(self.plain / 2)
 
     def test_a_qualified_name_chooses_between_models_of_one_name(self, tmp_path):
         main = (
             'import "tanks.gpm" as tanks\n'
-            "model Store extends tanks.Tank\n  minimize m\n"
+            "model Store extends tanks::Tank\n  minimize m\n"
             "  override rho = 4000 [kg/m^3]\n"
         )
         mine = build(tmp_path, main, "Store", tanks=self.store)
         assert cost(mine) == pytest.approx(self.plain / 2)
-        theirs = build(tmp_path, main, "tanks.Store", tanks=self.store)
+        theirs = build(tmp_path, main, "tanks::Store", tanks=self.store)
         assert cost(theirs) == pytest.approx(self.plain)
 
     def test_a_model_param_may_share_its_models_name(self, tmp_path):
@@ -706,10 +801,10 @@ class TestExtends:
         store = TANKS + "model Store\n  minimize tank.m\n  param Tank = Tank\n"
         store += "  tank = Tank()\n"
         main = 'import "tanks.gpm" as tanks\n'
-        plain = build(tmp_path, main, "tanks.Store", tanks=store)
+        plain = build(tmp_path, main, "tanks::Store", tanks=store)
         assert cost(plain) == pytest.approx(self.plain)
-        main += "model Tank extends tanks.Tank\n  override rho = 4000 [kg/m^3]\n"
-        light = build(tmp_path, main, "tanks.Store", {"Tank": "Tank"}, tanks=store)
+        main += "model Tank extends tanks::Tank\n  override rho = 4000 [kg/m^3]\n"
+        light = build(tmp_path, main, "tanks::Store", {"Tank": "Tank"}, tanks=store)
         assert cost(light) == pytest.approx(self.plain / 2)
 
     def test_a_model_passes_its_param_down_under_the_same_name(self, tmp_path):
@@ -717,26 +812,26 @@ class TestExtends:
         store = TANKS + "model Store\n  param Tank = Tank\n  tank = Tank()\n"
         main = (
             'import "tanks.gpm" as tanks\n'
-            "model Heavy extends tanks.Tank\n  override rho = 16000 [kg/m^3]\n"
+            "model Heavy extends tanks::Tank\n  override rho = 16000 [kg/m^3]\n"
             "model Plant\n  minimize store.tank.m\n  param Tank = Heavy\n"
-            "  store = tanks.Store()\n  store.Tank = Tank\n"
+            "  store = tanks::Store()\n  store.Tank = Tank\n"
         )
         assert cost(build(tmp_path, main, tanks=store)) == pytest.approx(self.plain * 2)
 
     def test_a_free_variable_may_get_a_value(self, tmp_path):
-        child = "model Welded extends tanks.Tank\n  override r = 2 [m]\n"
+        child = "model Welded extends tanks::Tank\n  override r = 2 [m]\n"
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
 
     def test_an_error_on_a_parents_line_names_its_file(self, tmp_path):
         child = (
             "model Weak\n  s = 1 [MPa]\n"
-            "model Welded extends tanks.Tank\n  override wall = Weak()\n"
+            "model Welded extends tanks::Tank\n  override wall = Weak()\n"
         )
         with pytest.raises(GPMError, match=r"tanks\.gpm:13: wall has no sigma"):
             tank_cost(tmp_path, child)  # 13 is the stress line
 
     def test_its_class_extends_the_parents(self, tmp_path):
-        main = 'import "tanks.gpm" as tanks\nmodel Welded extends tanks.Tank\n'
+        main = 'import "tanks.gpm" as tanks\nmodel Welded extends tanks::Tank\n'
         model = build(tmp_path, main + "  minimize m\n", tanks=TANKS)
         assert [c.__name__ for c in type(model).__mro__[:3]] == [
             "Welded",
@@ -747,8 +842,8 @@ class TestExtends:
     @pytest.mark.parametrize(
         ("line", "match"),
         [
-            ("rho = 1 [kg/m^3]", "rho is declared in tanks.Tank: write override"),
-            ("override e = 1", "override e matches nothing in tanks.Tank"),
+            ("rho = 1 [kg/m^3]", "rho is declared in tanks::Tank: write override"),
+            ("override e = 1", "override e matches nothing in tanks::Tank"),
             ("override geometry.area: r >= 1 [m]", "geometry.area matches nothing"),
             ("override rho = 8000 [kg/m^3]*r/r", "override rho must stay a variable"),
             ("override wall = 3 [MPa]", "override wall must stay a submodel"),
@@ -763,11 +858,11 @@ class TestExtends:
     )
     def test_override_errors(self, tmp_path, line, match):
         with pytest.raises(GPMError, match=match):
-            tank_cost(tmp_path, f"model Welded extends tanks.Tank\n  {line}\n")
+            tank_cost(tmp_path, f"model Welded extends tanks::Tank\n  {line}\n")
 
     def test_an_override_converts_units_of_the_same_dimensions(self, tmp_path):
         assert tank_cost(
-            tmp_path, "model Welded extends tanks.Tank\n  override r [ft]\n"
+            tmp_path, "model Welded extends tanks::Tank\n  override r [ft]\n"
         )
 
     def test_a_cycle_and_a_parent_that_isnt_a_model(self, tmp_path):
@@ -804,7 +899,7 @@ class TestReached:
             import "mat.gpm" as mat
             model Rod
               minimize m
-              wall = mat.Steel()
+              wall = mat::Steel()
               m [kg]
               mass: m >= 1 [m^3]*wall.rho
             """

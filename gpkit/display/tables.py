@@ -44,6 +44,15 @@ class Display:
         self.entries = entries
         self.has_model = model_ir is not None
         self._constraints = {} if model_ir is None else model_ir["constraints"]
+        # how many variables have each name, a vector counting once: a const that
+        # shares its name is shown with its file, physics::g, as DisplayScope does
+        self._sharing = Counter(
+            name
+            for name, *_ in {
+                (e["name"], e.get("namespace"), str(e.get("lineage")))
+                for e in entries.values()
+            }
+        )
         # a solution holds the cost's value; only the model knows its expression
         self.cost_name = (
             "cost" if model_ir is None else render_ir(model_ir["cost"], TEXT, self.path)
@@ -63,7 +72,10 @@ class Display:
 
     def name(self, ref) -> str:
         entry = self.entries[ref]
-        return decorated(entry["name"], entry.get("idx"), entry.get("shape"))
+        name, namespace = entry["name"], entry.get("namespace")
+        if namespace and self._sharing[name] > 1:
+            name = f"{namespace}::{name}"
+        return decorated(name, entry.get("idx"), entry.get("shape"))
 
     def path(self, ref) -> str:
         "The name with its model's path before it, as an expression's variables show."
