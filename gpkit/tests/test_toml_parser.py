@@ -377,7 +377,10 @@ class TestGuess:
 
     @pytest.mark.parametrize(
         "constraint",
-        ["guess({x: 1, 2*y: 3}) >= z + 1", "z + 1 <= guess({x: 1, 2*y: 3})"],
+        [
+            "guess({x: 0.25, 2*y: 0.75}) >= z + 1",
+            "z + 1 <= guess({x: 0.25, 2*y: 0.75})",
+        ],
     )
     def test_either_side(self, constraint):
         (c, *_) = load_toml(_with_constraint(constraint)).flat()
@@ -388,14 +391,14 @@ class TestGuess:
         }
 
     def test_solves(self):
-        m = load_toml(_with_constraint("guess({x: 1, y: 1}) >= 1.5"))
+        m = load_toml(_with_constraint("guess({x: 0.5, y: 0.5}) >= 1.5"))
         assert m.localsolve(verbosity=0).cost == pytest.approx(0.25)
 
     @pytest.mark.parametrize(
         ("constraint", "match"),
         [
             ("x + y >= z + 1", "signomial constraint.*guess"),
-            ("2*guess({x: 1, y: 1}) >= z", "whole side"),
+            ("2*guess({x: 0.5, y: 0.5}) >= z", "whole side"),
             ("guess({x: 1, y: -1}) >= z", "numeric shares"),
             ("guess({x: 1, y: z}) >= 1", "numeric shares"),
             ("guess(x) >= z", "numeric shares"),
@@ -412,7 +415,7 @@ class TestGuess:
         with pytest.raises(TomlParseError, match="whole side"):
             load_toml(
                 '[vars]\nx = "-"\ny = "-"\n[model]\n'
-                'objective = "min: guess({x: 1, y: 1})"\nconstraints = ["x >= 1"]\n'
+                'objective = "min: guess({x: 0.5, y: 0.5})"\nconstraints = ["x >= 1"]\n'
             )
 
 

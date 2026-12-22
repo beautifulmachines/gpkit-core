@@ -248,7 +248,7 @@ class TestRoundTrip:
         assert "guess({m: 1, 6.2832*r**2*rho_c*t: 0}) >= " in toml_str
         assert to_toml(load_toml(toml_str)) == toml_str
         x, y, z = Variable("x"), Variable("y"), Variable("z")
-        m = Model(1 / (x * y), [guess({x: 1, 2 * y: 3}) >= z + 1, x <= 2, y <= 2])
+        m = Model(1 / (x * y), [guess({x: 0.25, 2 * y: 0.75}) >= z + 1, x <= 2, y <= 2])
         assert "guess({x: 0.25, 2*y: 0.75}) >= " in to_toml(m)
 
     @pytest.mark.parametrize("path", sorted(TOML_EXAMPLES.glob("*.toml")), ids=str)

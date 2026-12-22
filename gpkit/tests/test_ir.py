@@ -564,9 +564,9 @@ class TestConstraintIR:
 
     @pytest.mark.parametrize("written_left", [True, False])
     def test_guessed_terms_carry_their_shares(self, written_left):
-        "Normalized, zeros written out, whichever side the guess was written on"
+        "Zeros written out, whichever side the guess was written on"
         x, y, z = Variable("x"), Variable("y", "m"), Variable("z", "m")
-        shares = guess({z: 3, 2 * x * y: 0})
+        shares = guess({z: 1, 2 * x * y: 0})
         c = shares >= y + x * z if written_left else y + x * z <= shares
         guesses = {
             tuple(term["exps"]): term["guess"] for term in c.to_ir()["right"]["terms"]
@@ -575,7 +575,7 @@ class TestConstraintIR:
 
     def test_guess_reaches_the_model_ir(self):
         x, y = Variable("x"), Variable("y")
-        m = Model(1 / (x * y), [guess({x: 1, y: 3}) >= 1, x <= 2, y <= 2])
+        m = Model(1 / (x * y), [guess({x: 0.25, y: 0.75}) >= 1, x <= 2, y <= 2])
         ir = json.loads(json.dumps(m.to_ir()))
         (constraint,) = [
             c for c in ir["constraints"].values() if c["type"] == "SignomialInequality"

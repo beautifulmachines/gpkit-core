@@ -1,5 +1,7 @@
 """Signomial, Posynomial, and Monomial classes"""
 
+import math
+
 import numpy as np
 
 from .. import units
@@ -738,5 +740,10 @@ class Shares:
 
 def guess(weights):
     """The greater-than side of a signomial inequality, with a first guess at
-    how its value splits among its terms: guess({m: 1, cap: 0}) >= cyl."""
-    return Shares(weights)
+    how its value splits among its terms: guess({m: 1, cap: 0}) >= cyl.
+    Shares sum to 1: write 1/3, not 0.333."""
+    shares = Shares(weights)
+    total = sum(weights.values())
+    if not math.isclose(total, 1):
+        raise ValueError(f"a guess's shares sum to {total:.10g}, not 1")
+    return shares

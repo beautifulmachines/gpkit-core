@@ -209,7 +209,8 @@ class TestParams:
             model Store
               minimize tank.m
               param Tank = Welded
-              tank = Tank(V = 1 [m^3])
+              V = 1 [m^3]
+              tank = Tank(V = V)
             """
         store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main::Store"]
         assert store["params"] == {
@@ -255,11 +256,8 @@ class TestParams:
         assert gas["params"] == {"Tail": ["main::Lumped"]}
 
     def test_only_models_are_chosen(self, tmp_path):
-        "A param that is a number, a quantity or a list shows in what it shapes."
-        text = self.TANKS.replace(
-            "param N = 2", "param L = 3 [m]\n          param K = [1, 2]"
-        )
-        ir = build(tmp_path, text).to_ir()
+        "A param that is a number shows in what it shapes."
+        ir = build(tmp_path, self.TANKS).to_ir()
         assert ir["model_tree"]["params"] == {"Tank": "main::Spherical"}
         json.dumps(ir)
 

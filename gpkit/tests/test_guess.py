@@ -25,7 +25,7 @@ def kg(mass):
 class TestLowerBound:
     def test_guessed_shares(self):
         x, y = Variable("x"), Variable("y")
-        bound = guess({x: 1, 2 * y: 3}).lower_bound()
+        bound = guess({x: 0.25, 2 * y: 0.75}).lower_bound()
         assert_same_monomial(bound, (x / 0.25) ** 0.25 * (2 * y / 0.75) ** 0.75)
 
     def test_shares_at_a_point(self):
@@ -33,7 +33,7 @@ class TestLowerBound:
         x, y = Variable("x"), Variable("y")
         assert_same_monomial(
             (x + 2 * y).shares_at({x: 1, y: 1.5}).lower_bound(),
-            guess({x: 1, 2 * y: 3}).lower_bound(),
+            guess({x: 0.25, 2 * y: 0.75}).lower_bound(),
         )
 
     def test_shares_at_partial_point(self):
@@ -42,7 +42,7 @@ class TestLowerBound:
         p = x + 2 * x * y
         assert_same_monomial(
             p.shares_at({y: 1.5}).lower_bound(),
-            guess({x: 1, 2 * x * y: 3}).lower_bound(),
+            guess({x: 0.25, 2 * x * y: 0.75}).lower_bound(),
         )
 
     def test_shares_at_is_none_unless_terms_collapse(self):
@@ -74,13 +74,17 @@ class TestGuess:
     def test_builds_signomial_inequality(self):
         "Writing a guess is the opt-in; no SignomialsEnabled needed"
         x, y, z = Variable("x"), Variable("y"), Variable("z")
-        assert isinstance(guess({x: 1, y: 1}) >= z, SignomialInequality)
-        assert isinstance(z <= guess({x: 1, y: 1}), SignomialInequality)
+        assert isinstance(guess({x: 0.5, y: 0.5}) >= z, SignomialInequality)
+        assert isinstance(z <= guess({x: 0.5, y: 0.5}), SignomialInequality)
 
-    def test_weights_normalize(self):
+    def test_shares_sum_to_1(self):
+        "But for floating-point rounding: a third is 1/3, not 0.333"
         x, y, z = Variable("x"), Variable("y"), Variable("z")
-        gpc = (guess({x: 2, y: 2}) >= z).as_gpconstr({})
-        assert_same_monomial(gpc.right, (x / 0.5) ** 0.5 * (y / 0.5) ** 0.5)
+        guess({x: 1 / 3, y: 1 / 3, z: 1 / 3})
+        with pytest.raises(ValueError, match="shares sum to 4, not 1"):
+            guess({x: 2, y: 2})
+        with pytest.raises(ValueError, match="shares sum to 0.999, not 1"):
+            guess({x: 0.333, y: 0.333, z: 0.333})
 
     def test_terms_display_as_written(self):
         x, y = Variable("x"), Variable("y")
@@ -89,7 +93,7 @@ class TestGuess:
     def test_arithmetic_raises(self):
         x, y = Variable("x"), Variable("y")
         with pytest.raises(TypeError):
-            guess({x: 1, y: 1}) + x
+            guess({x: 0.5, y: 0.5}) + x
 
     @pytest.mark.parametrize("weights", [(1, -1), (0, 0)])
     def test_bad_weights_raise(self, weights):
@@ -101,7 +105,7 @@ class TestGuess:
         "x + y >= 2y + z is really x >= y + z"
         x, y, z = Variable("x"), Variable("y"), Variable("z")
         with pytest.raises(ValueError, match="both sides"):
-            _ = guess({x: 1, y: 1}) >= 2 * y + z
+            _ = guess({x: 0.5, y: 0.5}) >= 2 * y + z
 
     def test_keys_combining_into_one_term_raise(self):
         x = Variable("x")
@@ -116,7 +120,7 @@ class TestGuess:
     def test_equality_takes_no_guess(self):
         x, y, z = Variable("x"), Variable("y"), Variable("z")
         with pytest.raises(TypeError, match="inequality"):
-            SignomialEquality(z, guess({x: 1, y: 1}))
+            SignomialEquality(z, guess({x: 0.5, y: 0.5}))
 
 
 def pressure_vessel(*, guessed=True):
@@ -211,7 +215,7 @@ class TestPressureVessel:
         x, y, z = Variable("x"), Variable("y"), Variable("w_bare")
         with SignomialsEnabled():
             bare = x + z >= 1
-        m = Model(x * y * z, [guess({x: 1, y: 1}) >= 1, bare, x <= 0.9, z <= 0.9])
+        m = Model(x * y * z, [guess({x: 0.5, y: 0.5}) >= 1, bare, x <= 0.9, z <= 0.9])
         with pytest.raises(InvalidGPConstraint, match="w_bare"):
             m.local_gp()
 
