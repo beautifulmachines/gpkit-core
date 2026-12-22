@@ -428,20 +428,21 @@ class TestComputedValues:
         assert sol.cost.magnitude == pytest.approx(2 * 3000**0.5)
         assert sol.sens.variables["T_hot"] == pytest.approx(15.5, rel=1e-6)
 
-    def test_a_vector_from_linspace(self, tmp_path):
+    @pytest.mark.parametrize(("start", "total"), [(1, 6), (0, 4.5)])
+    def test_a_vector_from_linspace(self, tmp_path, start, total):
         model = build(
             tmp_path,
-            """\
+            f"""\
             model Rail
               minimize total
               param N = 3
               L = 1 [m]
-              x = L*linspace(1, 3, N)
+              x = L*linspace({start}, 3, N)
               total [m]
               sum: total >= sum(x)
             """,
         )
-        assert cost(model) == pytest.approx(6)
+        assert cost(model) == pytest.approx(total)
 
     def test_a_setting_changes_it(self, tmp_path):
         model = build(tmp_path, HEATER, settings={"T_hot": "310 [K]"})

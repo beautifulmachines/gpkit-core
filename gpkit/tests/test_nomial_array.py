@@ -118,6 +118,15 @@ class TestNomialArray:
         assert len(rowsum) == 2
         assert len(colsum) == 3
 
+    @pytest.mark.parametrize("units", ["m", ""])
+    @pytest.mark.parametrize("factors", [[0, 0.5, 1], [0.5, 0, 1], [0.5, 1, 0]])
+    def test_sum_skips_zeros(self, units, factors):
+        L = Variable("L", units)
+        assert (L * np.array(factors)).sum() == 0.5 * L + L
+
+    def test_sum_of_only_zeros(self):
+        assert (Variable("L", "m") * np.zeros(3)).sum() == 0
+
     def test_getitem(self):
         x = VectorVariable((2, 4), "x")
         assert isinstance(x[0][0], Monomial)

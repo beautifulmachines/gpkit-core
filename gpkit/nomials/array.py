@@ -169,8 +169,11 @@ class NomialArray(Rendered, ReprMixin, np.ndarray):
             raise ValueError("cannot sum NomialArray of size 0")
         if args or kwargs or not self.shape:
             return np.ndarray.sum(self, *args, **kwargs)
+        terms = [p for p in self.flat if p]  # a zero adds nothing, and may lack units
+        if not terms:
+            return 0
         hmap = NomialMap()
-        for p in self.flat:
+        for p in terms:
             if not hmap and hasattr(p, "units"):
                 hmap.units = p.units
             if hasattr(p, "hmap"):
@@ -178,7 +181,7 @@ class NomialArray(Rendered, ReprMixin, np.ndarray):
             else:
                 if hasattr(p, "units"):
                     p = p.to(hmap.units).magnitude
-                elif hmap.units and p and not np.isnan(p):
+                elif hmap.units and not np.isnan(p):
                     p /= float(hmap.units)
                 hmap[EMPTY_HV] = p + hmap.get(EMPTY_HV, 0)
         return Signomial(hmap, ast=expr("sum", (to_ast(self),)))
