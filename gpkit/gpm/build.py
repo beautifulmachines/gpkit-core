@@ -2,8 +2,9 @@
 
 Building runs in two phases.  First each placed submodel gets a scope: its path
 and a namespace that resolves each name the first time something reads it, so
-declarations are order-independent.  Then each scope becomes a Model node,
-leaves first, named by its path; the scopes are discarded.
+declarations are order-independent.  Values set from above are applied next, and
+constraints read last, so a constraint knows what is zero.  Then each scope becomes
+a Model node, leaves first, named by its path; the scopes are discarded.
 """
 
 import ast
@@ -34,6 +35,7 @@ from ..margin_objective import MarginObjective
 from ..model import Model
 from ..nomials import ArrayVariable, NomialArray, Variable, exp_guess, guess
 from ..units import units, ureg
+from ..util.small_classes import Numbers
 from ..varkey import growth_fraction_name
 from .parse import (
     Assign,
@@ -690,9 +692,16 @@ class _Scope:
         units = f"{probe.units:~}" if hasattr(probe, "units") else None
         return self.variable(s, units, np.shape(probe) or None, formula)
 
+    def value(self, key):
+        "key's value: one set on it or its whole vector, else its own; None if free."
+        if key.veckey in self.values:
+            whole = self.values[key.veckey]
+            return whole[key.idx] if getattr(whole, "shape", None) else whole
+        return self.values.get(key, key.value)
+
     def fixed(self, key):
-        "Whether key has a value: its own, or one set on it or its whole vector."
-        return key.value is not None or bool({key, key.veckey} & self.values.keys())
+        "Whether key has a value."
+        return self.value(key) is not None
 
     def objective(self, s):
         "The cost s minimizes, or its MarginObjective if it is a margin."
@@ -804,6 +813,9 @@ class _Scope:
             raise self.error(
                 f"{key.name} takes values whole or by element, not both", s
             )
+        if np.shape(value) not in ((), np.shape(target)):
+            message = f"{key.name} has shape {np.shape(target)}"
+            raise self.error_at(f"{message}, not {np.shape(value)}", at)
         self.values[key] = getattr(value, "value", value)
         self.settings[key.ref] = at
 
@@ -888,10 +900,17 @@ class _Scope:
             raise self.error(str(e), s) from None
 
     def finish(self):
-        "Resolve every name here and below, then read the constraints and values."
+        "Resolve every name here and below, then apply the values set from here."
         for name, s in self.statements.items():
             if not isinstance(s, Constraint | Group):
                 _ = self[name]
+        for child in self.children.values():
+            child.finish()
+        for s in reversed(self.sets):  # the outermost value wins: it is written last
+            self.apply(s)
+
+    def constrain(self):
+        "Read the constraints here and below, once every value is set."
         self.groups = {"": {}}
         for s in self.statements.values():
             if isinstance(s, Constraint):
@@ -901,15 +920,43 @@ class _Scope:
                     m.name: self.constraint(m, s.check) for m in s.members
                 }
         for child in self.children.values():
-            child.finish()
-        for s in reversed(self.sets):  # the outermost value wins: it is written last
-            self.apply(s)
+            child.constrain()
+
+    def check_nonzero(self, name, side):
+        """The rule that neither side of a constraint is zero, element by element: a
+        zero may drop some of a side's terms, never all of them."""
+        array = isinstance(side, np.ndarray)
+        for i, element in enumerate(side.flat if array else [side]):
+            if self.is_zero(element):
+                which = (
+                    f"element {i} of the {name} side" if array else f"the {name} side"
+                )
+                raise ValueError(
+                    f"{which} is zero: a zero may drop some terms, not all"
+                )
+
+    def is_zero(self, element):
+        "Whether element is 0 at the values its variables are fixed to."
+        element = getattr(element, "posynomial", element)  # a guess's terms
+        if not hasattr(element, "hmap"):
+            return isinstance(element, Numbers) and element == 0
+        values = {vk: self.value(vk) for vk in element.vks}
+        zeros = {vk: 0 for vk, v in values.items() if isinstance(v, Numbers) and v == 0}
+        return not any(element.hmap.sub(zeros, element.vks, parsedsubs=True).values())
 
     def constraint(self, s, group_check=None):
         "A constraint, wrapped in what its check, or its group's, says it should be."
         if s.check and group_check and s.check != group_check:
             raise self.error("a constraint is tight or loose, not both", s)
-        check, c = s.check or group_check, self.eval(s.expr, s)
+        (op,), (right,) = s.expr.ops, s.expr.comparators
+        check = s.check or group_check
+        left, right = self.eval(s.expr.left, s), self.eval(right, s)
+        try:
+            self.check_nonzero("left", left)
+            self.check_nonzero("right", right)
+            c = _OPS[type(op)](left, right)
+        except _MATH_ERRORS as e:
+            raise self.error(str(e), s) from None
         if isinstance(c, bool):  # == on a posynomial compares; only a monomial builds
             raise self.error("signomial equalities aren't supported", s)
         if not check:
@@ -1036,6 +1083,7 @@ def _problem(module, root_def, files, settings):
     for s in sets:
         root.apply(s)
     root.check_inputs()
+    root.constrain()
     model = root.node(cost=root.objective(objective))
     root.check_reached(model.problem_varkeys())
     model.substitutions.update(root.values)
@@ -1325,10 +1373,6 @@ class _Eval(ast.NodeVisitor):
             return exp_guess(*(self.visit(a) for a in node.args))
         raise ValueError(f"{ast.unparse(node.func)} isn't a GPM function")
 
-    def visit_Compare(self, node):
-        (op,), (right,) = node.ops, node.comparators
-        return _OPS[type(op)](self.visit(node.left), self.visit(right))
-
 
 class _Number(_Eval):
     "Data's value: a number or a pint quantity, so that a zero keeps its units."
@@ -1381,7 +1425,7 @@ class _Tree(_Eval):
         return tree
 
     visit_Name = visit_Attribute = visit_Quantity = leaf
-    visit_List = visit_Dict = visit_Compare = _Eval.generic_visit
+    visit_List = visit_Dict = _Eval.generic_visit
 
     def visit_Constant(self, node):
         return ConstNode(node.value)
