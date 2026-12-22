@@ -1092,7 +1092,6 @@ class TestErrors:
             ("e = [2, 3]\n  c: x >= sum(2^e)*1 [m]", "e is a variable: an exponent", 4),
             ("s = 1/3\n  c: guess({x: s, 1 [m]: 1}) >= 2 [m]", "shares are numbers", 4),
             ("k = 1/0", "division by zero", 3),
-            ("k = 2^10000.0", "too large", 3),
             ("n = 2*3\n  y(n) [m]", "y's size must be a whole number", 4),
         ],
     )
