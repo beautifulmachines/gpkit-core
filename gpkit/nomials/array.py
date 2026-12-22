@@ -169,7 +169,7 @@ class NomialArray(Rendered, ReprMixin, np.ndarray):
             raise ValueError("cannot sum NomialArray of size 0")
         if args or kwargs or not self.shape:
             return np.ndarray.sum(self, *args, **kwargs)
-        terms = [p for p in self.flat if hasattr(p, "hmap") or p]
+        terms = [p for p in self.flat if p]  # a zero adds nothing, and may lack units
         if not terms:
             return 0
         hmap = NomialMap()
