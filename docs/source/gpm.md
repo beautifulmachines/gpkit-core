@@ -354,7 +354,11 @@ to solve, not how: sweeping a value is done on the compiled model, as for any gp
 - **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
   an enclosing model or a setting. That fixes a free variable, or replaces a default. Computed
   values and named expressions can't be set. A value of zero drops the terms it multiplies, as
-  at a boundary. A vector takes values whole or by element, not both.
+  at a boundary.
+- **Neither side of a constraint may be zero.** A zero in the files or the settings, data or param,
+  may drop some of a side's terms, never all of them: with `k = 0`, `D >= D_0 + k*V` is fine and
+  `D >= k*V` is an error. A sweep or substitution made after the load may still pass through zero.
+- **A vector takes values whole or by element,** not both.
 
 ## Checks
 

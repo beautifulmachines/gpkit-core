@@ -1179,3 +1179,87 @@ class TestErrors:
         with pytest.raises(GPMError, match="rho is an expression: set its inputs"):
             build(tmp_path, FIRST_LOOK, settings={"rho": "2 [kg/m^3]"},
                   materials=MATERIALS)  # fmt: skip
+
+
+class TestZeros:
+    """Neither side of a constraint may be zero: a zero may drop some of a side's
+    terms, never all of them."""
+
+    TEXT = """\
+        model M
+          {k}
+          V = 4 [m]
+          D [m]
+          floor: D >= 1 [m]
+          c: {constraint}
+          minimize D
+        """
+
+    @pytest.mark.parametrize("k", ["k = 0", "param k = 0"])
+    @pytest.mark.parametrize(
+        ("constraint", "match"),
+        [
+            ("D >= k*V", "the right side is zero"),
+            ("D >= k*V + k*D", "the right side is zero"),
+            ("k*V >= D", "the left side is zero"),
+            ("D == k*V", "the right side is zero"),
+        ],
+    )
+    def test_a_zero_side_is_an_error(self, tmp_path, k, constraint, match):
+        "Data and params alike."
+        with pytest.raises(GPMError, match=match) as err:
+            build(tmp_path, self.TEXT.format(k=k, constraint=constraint))
+        assert err.value.line == 6
+
+    @pytest.mark.parametrize("k", ["k = 0", "param k = 0"])
+    def test_a_zero_drops_some_terms(self, tmp_path, k):
+        text = self.TEXT.format(k=k, constraint="D >= 2 [m] + k*V")
+        assert cost(build(tmp_path, text)) == pytest.approx(2, rel=1e-4)
+
+    @pytest.mark.parametrize("k", ["k = 1", "param k = 1"])
+    def test_a_zero_setting_is_as_if_written(self, tmp_path, k):
+        text = self.TEXT.format(k=k, constraint="D >= k*V")
+        assert cost(build(tmp_path, text)) == pytest.approx(4, rel=1e-4)
+        with pytest.raises(GPMError, match="the right side is zero"):
+            build(tmp_path, text, settings={"k": 0})
+
+    def test_a_guess_whose_terms_are_all_zero(self, tmp_path):
+        text = self.TEXT.format(
+            k="k = 0", constraint="guess({k*V: 0.5, k*D: 0.5}) >= D"
+        )
+        with pytest.raises(GPMError, match="the left side is zero"):
+            build(tmp_path, text)
+
+    @pytest.mark.parametrize(
+        "x",
+        ["x = V*linspace(0, 1, 3)", "x = [0, 1, 2] [m]", "x(3) [m]\n  x[0] = 0 [m]"],
+    )
+    def test_a_vectors_zero_element_is_named(self, tmp_path, x):
+        text = f"model M\n  V = 4 [m]\n  {x}\n  D [m]\n  c: D >= x\n  minimize D\n"
+        with pytest.raises(GPMError, match="element 0 of the right side is zero"):
+            build(tmp_path, text)
+
+    def test_a_value_a_placing_model_sets(self, tmp_path):
+        "Both ways: it makes a side zero, or replaces the zero that did."
+        text = """\
+            model Part
+              k = {inner}
+              m [kg]
+              mass: m >= k*2 [kg]
+            model M
+              part = Part()
+              part.k = {outer}
+              minimize part.m
+            """
+        assert cost(build(tmp_path, text.format(inner=0, outer=1), "M")) == (
+            pytest.approx(2, rel=1e-4)
+        )
+        with pytest.raises(GPMError, match=r"right side is zero.*\(in part\)"):
+            build(tmp_path, text.format(inner=1, outer=0), "M")
+
+    def test_a_sweep_may_pass_through_zero(self, tmp_path):
+        text = self.TEXT.format(k="k = 1", constraint="D >= k*V")
+        model = build(tmp_path, text)
+        sols = model.sweep({"k": [0, 0.5, 1]}, verbosity=0)
+        costs = [sol.cost.magnitude for sol in sols]
+        assert costs == pytest.approx([1, 2, 4], rel=1e-4)
