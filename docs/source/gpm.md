@@ -196,8 +196,9 @@ and everything below takes it as a use.
 - **A constraint that can be GP is written in GP form:** `x + a*y <= b*z`, not
   `x <= b*z - a*y`.
 - **A signomial constraint is written with a term-share guess,**
-  `guess({term: share, ...}) >= posynomial`. The shares sum to 1, so a third is `1/3`, not
-  `0.333`. They state the expected design regime, so the first GP solved is a conservative design.
+  `guess({term: share, ...}) >= posynomial`. The shares are numbers or params that sum to
+  1, so a third is `1/3`, not `0.333`. They state the expected design regime, so the first GP
+  solved is a conservative design.
 - **Exp of a monomial may be a greater-than side, with a guess:**
   `p <= exp_guess(m, guess)`, for a dimensionless monomial `m`. Each GP replaces `exp(m)` with
   its tangent monomial at the last solution, which lies below exp, so each design is conservative.

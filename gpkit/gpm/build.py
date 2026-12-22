@@ -33,7 +33,7 @@ from ..constraints.tight import Tight
 from ..margin_objective import MarginObjective
 from ..model import Model
 from ..nomials import ArrayVariable, NomialArray, Variable, exp_guess, guess
-from ..units import DimensionalityError, units, ureg
+from ..units import units, ureg
 from ..varkey import growth_fraction_name
 from .parse import (
     Assign,
@@ -55,6 +55,8 @@ _OPS = {
     ast.Eq: operator.eq,
 }  # fmt: skip
 _BUILTINS = {"pi": pi}
+# what an expression that can't be evaluated raises, to be told with its line
+_MATH_ERRORS = (ArithmeticError, AttributeError, TypeError, ValueError)
 # built-in; any other call places
 _CALLS = {"linspace", "sum", "guess", "exp_guess", *FUNCTIONS}
 
@@ -302,7 +304,7 @@ def _check_replacement(definition, old, new, named):
     "An override keeps the kind it replaces, and a variable's units, shape and growth."
     try:
         why = _mismatch(old, new, named)
-    except (DimensionalityError, TypeError, ValueError) as e:
+    except _MATH_ERRORS as e:
         raise definition.error(str(e), new) from None
     if why:
         raise definition.error(f"override {new.name} {why}", new)
@@ -490,6 +492,11 @@ def _literal(node, names):
     return value, None
 
 
+def _read_variables(value):
+    "Whether value reads a variable, element by element."
+    return [bool(getattr(v, "vks", None)) for v in np.ravel(value)]
+
+
 class _Scope:
     "A placed submodel while it is built: its path and lazily resolved names."
 
@@ -636,9 +643,6 @@ class _Scope:
                         f" but is bound to shape {np.shape(value)}",
                         s,
                     )
-                if not getattr(value, "vks", None):
-                    message = f"uses {s.name} takes a variable: declare one and pass it"
-                    raise self.error_at(message, self.at[s.name])
             return value
         return self.assigned(s)
 
@@ -665,7 +669,7 @@ class _Scope:
         if _is_data(s.expr, self.statements):
             try:
                 magnitude, units = _literal(s.expr, self.reading(s))
-            except (DimensionalityError, TypeError, ValueError) as e:
+            except _MATH_ERRORS as e:
                 raise self.error(str(e), s) from None
             return self.variable(s, units, np.shape(magnitude) or None, magnitude)
         if s.name in self.args:  # at the line that gave it, not this one
@@ -680,7 +684,7 @@ class _Scope:
             formula = Formula(tree.visit(s.expr))
             with np.errstate(all="ignore"):  # its units and shape, from inputs of 1
                 probe = evaluate(formula.ast, lambda ref: _ones(tree.inputs[ref]))
-        except (DimensionalityError, TypeError, ValueError) as e:
+        except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
         self.computed_inputs.append((s, tree.inputs.values()))
         units = f"{probe.units:~}" if hasattr(probe, "units") else None
@@ -812,6 +816,11 @@ class _Scope:
         if s.expr.args:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
+        for use in definition.body()[0]:
+            takes_variable = isinstance(use, Use) and use.units is not None
+            if takes_variable and not all(_read_variables(args.get(use.name, ()))):
+                message = f"uses {use.name} takes a variable: declare one and pass it"
+                raise self.error(message, s)
         if s.count is None:
             return self.child(s.name, definition, args, s, ())
         n = self.eval(s.count, s)
@@ -875,7 +884,7 @@ class _Scope:
         "node's value, read in this scope, for statement s."
         try:
             return _Eval(self.reading(s)).visit(node)
-        except (DimensionalityError, TypeError, ValueError) as e:
+        except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
 
     def finish(self):
@@ -974,7 +983,7 @@ def _arguments(lines):
     for s, source in lines:
         try:
             args[s.name] = _Eval(source).visit(s.expr)
-        except (DimensionalityError, TypeError, ValueError) as e:
+        except _MATH_ERRORS as e:
             raise GPMError(str(e), source.name, s.line) from None
         at[s.name] = (source, s.line)
     return args, at
@@ -1245,6 +1254,11 @@ class _Eval(ast.NodeVisitor):
     def __init__(self, names):
         self.names = names
 
+    def visit(self, node):
+        "A number numpy gives, a list's sum or element, is as good as one written."
+        value = super().visit(node)
+        return value.item() if isinstance(value, np.generic) else value
+
     def generic_visit(self, node):
         raise ValueError(f"{ast.unparse(node)} isn't a GPM expression")
 
@@ -1277,7 +1291,7 @@ class _Eval(ast.NodeVisitor):
         if op is None:
             raise ValueError("subtraction isn't GP-compatible")
         left, right = self.visit(node.left), self.visit(node.right)
-        if op is operator.pow and getattr(right, "vks", None):
+        if op is operator.pow and any(_read_variables(right)):
             name = ast.unparse(node.right)
             raise ValueError(f"{name} is a variable: an exponent is a number or param")
         return op(left, right)
@@ -1290,7 +1304,10 @@ class _Eval(ast.NodeVisitor):
         return np.array([self.visit(e) for e in node.elts])
 
     def visit_Dict(self, node):
-        return {self.visit(k): self.visit(v) for k, v in zip(node.keys, node.values)}
+        shares = [self.visit(v) for v in node.values]
+        if any(_read_variables(shares)):
+            raise ValueError("a guess's shares are numbers or params, not variables")
+        return dict(zip(map(self.visit, node.keys), shares))
 
     def visit_Call(self, node):
         name = getattr(node.func, "id", None)
@@ -1303,8 +1320,7 @@ class _Eval(ast.NodeVisitor):
             return np.linspace(*args)
         if name in ("sum", "guess") and len(node.args) == 1 and not node.keywords:
             arg = self.visit(node.args[0])
-            total = arg.sum() if name == "sum" else guess(arg)
-            return total.item() if isinstance(total, np.generic) else total
+            return arg.sum() if name == "sum" else guess(arg)
         if name == "exp_guess" and len(node.args) == 2 and not node.keywords:
             return exp_guess(*(self.visit(a) for a in node.args))
         raise ValueError(f"{ast.unparse(node.func)} isn't a GPM function")

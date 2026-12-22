@@ -148,9 +148,10 @@ class TestDeclarations:
         text += "  c: x >= k\n  minimize x\n"
         assert cost(build(tmp_path, text)) == pytest.approx(25.1327, rel=1e-4)
 
-    def test_a_size_may_be_a_sum(self, tmp_path):
-        text = "model M\n  x(sum([1, 2])) [m]\n  c: x >= 1 [m]\n  minimize sum(x)\n"
-        assert cost(build(tmp_path, text)) == pytest.approx(3, rel=1e-4)
+    def test_a_size_may_come_from_a_list(self, tmp_path):
+        for size in ("sum([1, 2])", "[3, 4][0]"):
+            text = f"model M\n  x({size}) [m]\n  c: x >= 1 [m]\n  minimize sum(x)\n"
+            assert cost(build(tmp_path, text)) == pytest.approx(3, rel=1e-4)
 
     @pytest.mark.parametrize("given", ["g", "v", "4 [m]"])
     def test_a_number_param_takes_only_a_number(self, tmp_path, given):
@@ -1088,6 +1089,10 @@ class TestErrors:
             ("param K = [1, 2]", "a number without units", 3),
             ("v = [1 [m], 2 [m]]", "a list's units follow it", 3),
             ("e = 2/3\n  c: x >= 8^e*1 [m]", "e is a variable: an exponent is", 4),
+            ("e = [2, 3]\n  c: x >= sum(2^e)*1 [m]", "e is a variable: an exponent", 4),
+            ("s = 1/3\n  c: guess({x: s, 1 [m]: 1}) >= 2 [m]", "shares are numbers", 4),
+            ("k = 1/0", "division by zero", 3),
+            ("k = 2^10000.0", "too large", 3),
             ("n = 2*3\n  y(n) [m]", "y's size must be a whole number", 4),
         ],
     )
@@ -1129,6 +1134,41 @@ class TestErrors:
         text = FIRST_LOOK.replace("V = V", f"V = {volume}")
         with pytest.raises(GPMError, match="uses V takes a variable: declare one"):
             build(tmp_path, text, materials=MATERIALS)
+
+    @pytest.mark.parametrize(
+        ("given", "expected"),
+        [
+            ("q", 6),
+            ("2*q", 12),
+            ("r[1:]", 9),
+            ("[a, 2*a]", 3),
+            ("a*linspace(0, 1, 2)", None),
+            ("[2, 3] [m]", None),
+            ("[a, 2 [m]]", None),
+            ("linspace(0, 1, 2)", None),
+        ],
+    )
+    def test_a_vector_use(self, tmp_path, given, expected):
+        "It takes a vector of variables, whatever they are, and no number in one."
+        text = f"""\
+            model Part
+              uses q(2) [m]
+              x [m]
+              c: x >= sum(q)
+            model M
+              a = 1 [m]
+              q(2) [m]
+              r = [3, 4, 5] [m]
+              lo: q >= 3 [m]
+              part = Part(q = {given})
+              minimize part.x*sum(q)/(6 [m])
+            """
+        if expected is None:
+            with pytest.raises(GPMError, match="uses q takes a variable") as err:
+                build(tmp_path, text, "M")
+            assert err.value.line == 10
+        else:
+            assert cost(build(tmp_path, text, "M")) == pytest.approx(expected, rel=1e-4)
 
     def test_an_argument_names_something_declared(self, tmp_path):
         with pytest.raises(GPMError, match="SphericalTank has no q to set"):
