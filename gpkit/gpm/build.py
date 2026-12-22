@@ -813,6 +813,9 @@ class _Scope:
             raise self.error(
                 f"{key.name} takes values whole or by element, not both", s
             )
+        if np.shape(value) not in ((), np.shape(target)):
+            message = f"{key.name} has shape {np.shape(target)}"
+            raise self.error_at(f"{message}, not {np.shape(value)}", at)
         self.values[key] = getattr(value, "value", value)
         self.settings[key.ref] = at
 

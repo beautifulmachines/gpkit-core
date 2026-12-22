@@ -358,6 +358,7 @@ to solve, not how: sweeping a value is done on the compiled model, as for any gp
 - **Neither side of a constraint may be zero.** A zero in the files or the settings, data or param,
   may drop some of a side's terms, never all of them: with `k = 0`, `D >= D_0 + k*V` is fine and
   `D >= k*V` is an error. A sweep or substitution made after the load may still pass through zero.
+  A computed value is never zero: it must be positive.
 - **A vector takes values whole or by element,** not both.
 
 ## Checks

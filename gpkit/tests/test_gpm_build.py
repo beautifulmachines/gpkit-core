@@ -225,6 +225,20 @@ class TestDeclarations:
         with pytest.raises(GPMError, match="x takes values whole or by element"):
             build(tmp_path, text, settings={"x": "[5, 5, 5] [m]"})
 
+    @pytest.mark.parametrize(
+        ("k", "value", "match"),
+        [
+            ("k(3) [m]", "[1, 2] [m]", r"k has shape \(3,\), not \(2,\)"),
+            ("k(3) [m]", "[1, 2, 3, 4] [m]", r"k has shape \(3,\), not \(4,\)"),
+            ("k = 1 [m]", "[1, 2] [m]", r"k has shape \(\), not \(2,\)"),
+        ],
+    )
+    def test_a_value_has_its_variables_shape(self, tmp_path, k, value, match):
+        text = f"model M\n  {k}\n  D [m]\n  c: D >= k\n  minimize D\n"
+        assert cost(build(tmp_path, text, settings={"k": "5 [m]"})) == pytest.approx(5)
+        with pytest.raises(GPMError, match=rf"settings\['k'\]: {match}"):
+            build(tmp_path, text, settings={"k": value})
+
     def test_groups_key_members_by_label_or_position(self, tmp_path):
         model = build(
             tmp_path,
