@@ -1,8 +1,9 @@
 "Implements Tight"
 
 from ..display.render import TEXT, render
+from ..nomials.map import DIMLESS_QUANTITY
 from ..util.globals import SignomialsEnabled
-from ..util.small_scripts import appendsolwarning, mag
+from ..util.small_scripts import appendsolwarning
 from .set import ConstraintSet
 
 
@@ -20,13 +21,11 @@ class Tight(ConstraintSet):
         "Checks that all constraints are satisfied with equality"
         for constraint in self.flat():
             with SignomialsEnabled():
-                leftval = constraint.left.sub(result.variables).value
-                rightval = constraint.right.sub(result.variables).value
-            rel_diff = mag(abs(1 - leftval / rightval))
+                left = DIMLESS_QUANTITY * constraint.left.sub(result.variables).value
+                right = DIMLESS_QUANTITY * constraint.right.sub(result.variables).value
+            leftval, rightval = left.magnitude, right.to(left.units).magnitude
+            rel_diff = abs(1 - leftval / rightval)
             if rel_diff >= self.reltol:
-                if hasattr(leftval, "magnitude"):
-                    rightval = rightval.to(leftval.units).magnitude
-                    leftval = leftval.magnitude
                 cstr = render(constraint, TEXT, {"units", "lineage"})
                 appendsolwarning(
                     f"{leftval:.4g} {constraint.oper} {rightval:.4g} : {cstr}",

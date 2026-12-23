@@ -52,13 +52,8 @@ class FunctionGuess:
     __hash__ = None
 
     def sub(self, substitutions):
-        "f(m) with values substituted into m"
-        return FunctionGuess(self.op, self.arg.sub(substitutions), self.guess)
-
-    @property
-    def value(self):
-        "f(m), once every variable in m has a value"
-        return FUNCTIONS[GUESSED[self.op]](self.arg.value)
+        "f(m), a constant: substitutions sets every variable in m"
+        return Monomial(FUNCTIONS[GUESSED[self.op]](self.arg.sub(substitutions).value))
 
     def _at(self, point):
         "m0, m's value if point sets it, else the guess; f(m0); dlog f/dlog m there"

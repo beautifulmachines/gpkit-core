@@ -591,6 +591,14 @@ class TestTight:
         # dt driven to 200 by dt >= 200; dt >= t (100) is loose
         assert "Unexpectedly Loose Constraints" in sol.meta["warnings"]
 
+    def test_sides_in_different_dimensionless_units(self):
+        p = Variable("p", "%")
+        m = Model(p, [Tight([p >= 1]), p >= 300 * units("%")])
+        sol = m.solve(verbosity=0)
+        (warn,) = sol.meta["warnings"]["Unexpectedly Loose Constraints"]
+        assert warn["message"].startswith("300 >= 100")
+        assert warn["value"] == pytest.approx(2, rel=1e-3)
+
 
 class TestBounded:
     "Test bounded constraint set"
