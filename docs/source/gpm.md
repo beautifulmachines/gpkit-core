@@ -133,7 +133,7 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 
 `Model(k = v, ...)` has one syntax for three things, and the model's declaration of `k` decides
 which. In `pipe = Pipe(Q = 2*Q_in, eps = 0.05 [mm], N = 10)`, where `Pipe` declares
-`uses Q`, a roughness `eps` and `param N`:
+`uses Q [m^3/s]`, a roughness `eps` and `param N`:
 
 - `Q` is a **use**, bound to the expression `2*Q_in`. No new variable is made.
 - `eps` is an **owned variable**, set to 0.05 mm in this submodel.
@@ -142,6 +142,10 @@ which. In `pipe = Pipe(Q = 2*Q_in, eps = 0.05 [mm], N = 10)`, where `Pipe` decla
 Every use must be bound; a model with unbound uses runs only as the root. A use takes a
 variable, or an expression of them, and never a bare number: declare `V = 20 [m/s]` and pass it,
 `Leg(V = V)`.
+
+A declaration's units fix its dimensions, and are the units its variable is shown in. A use has no
+variable of its own, so what it's given must have its dimensions and shape, but is shown in its
+owner's units: `uses W [lbf]` takes any force, and a `W` owned in newtons stays in newtons.
 
 ### Arrays and vectors
 
@@ -179,7 +183,7 @@ A model gets a submodel in one of two ways:
 A given submodel has no declared type. The paths a model reads through it (every path that starts
 `pipe.` in its constraints, expressions, arguments and values) are its **inferred interface**, and
 the build checks that the bound submodel has each of them. gpkit checks units on the built
-constraints. A model that needs a variable's units pinned takes it as a variable use,
+constraints. A model that needs a variable's dimensions pinned takes it as a variable use,
 `uses D [m]`, which also lets it read from more kinds of submodel.
 
 A model given a submodel should read few paths, and shallow ones. Reading a dozen paths into
@@ -395,7 +399,7 @@ Building a model is an error, with a message that names the file, line and path,
 - a signomial constraint has no guess, or is an equality;
 - a constraint outside a group has no label;
 - a child reuses a parent's name without `override`, or `override` matches nothing;
-- a use is left unbound, or is given a number;
+- a use is left unbound, or is given a number or a value of other dimensions or shape;
 - a value is set on a path that doesn't exist, or on a computed value or named expression;
 - a computed value has an input that isn't fixed;
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;
