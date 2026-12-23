@@ -51,6 +51,10 @@ class FunctionGuess:
     __eq__ = __le__
     __hash__ = None
 
+    def sub(self, substitutions):
+        "f(m), a constant: substitutions sets every variable in m"
+        return Monomial(FUNCTIONS[GUESSED[self.op]](self.arg.sub(substitutions).value))
+
     def _at(self, point):
         "m0, m's value if point sets it, else the guess; f(m0); dlog f/dlog m there"
         ((exp, c),) = self.arg.hmap.sub(point, self.arg.vks).items()
