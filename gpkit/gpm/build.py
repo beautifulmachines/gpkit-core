@@ -105,7 +105,7 @@ _NOWHERE = object()  # the root of text given none: it imports nothing
 
 def _load(path, text, root, model, settings):
     "The model to solve: in text, or else in the file at path."
-    loaded = {}  # every file read, by resolved path, this one first
+    loaded = {}  # every file read, by its name, this one first
     module = _Module(path, loaded, root, text)
     for m in loaded.values():  # every model read is well-formed, used or not
         for definition in m.file.models:
@@ -118,51 +118,66 @@ class _Def:
     """A model definition, with the file whose names its body reads.
 
     A model that extends another has its parent's lines merged with its own by
-    name. Each line keeps the file it was written in, whose names it reads, as a
-    Python function reads its own module's globals.
+    name. Each line reads the names of the file it was written in, as a Python
+    function reads its own module's globals.
     """
 
     def __init__(self, model, module):
         self.model, self.module = model, module
-        self.merged = None  # (body, files): its lines, and each line's file by id
+        self.merged = None  # its lines, once merged with its parent's
 
     def __str__(self):
         return f"model {self.model.name}"
-
-    def error(self, message, s):
-        return GPMError(message, self.module.name, s.line)
 
     def parent(self):
         "The definition this one extends."
         try:
             return self.module.definition(self.model.extends)
         except (ValueError, TypeError) as e:
-            raise self.error(str(e), self.model) from None
+            raise self.model.error(str(e)) from None
 
     def body(self, chain=()):
-        "(lines, files): this model's lines, its parent's merged in, and their files."
+        "This model's lines, its parent's merged in."
         if self.merged is None:
             if self in chain:
                 names = " -> ".join(d.model.name for d in (*chain, self))
-                raise self.error(
-                    f"{self.model.name} extends itself: {names}", self.model
-                )
+                raise self.model.error(f"{self.model.name} extends itself: {names}")
             extends = self.model.extends
-            inherited = self.parent().body((*chain, self)) if extends else ((), {})
-            self.merged = _merge(self, *inherited)
-            _check_consts(self, *self.merged)
+            inherited = self.parent().body((*chain, self)) if extends else ()
+            self.merged = _merge(self, inherited)
+            _check_consts(self, self.merged)
         return self.merged
 
     @cached_property
-    def kind(self):
+    def names(self):
+        "The line that declares each name."
+        return _declared(self.body())
+
+    def kind(self, name):
+        "What name declares, as the IR names it; None if nothing here does."
+        s = self.names.get(name)
+        if s is None:
+            return None
+        return _kind(s, self.names) if s.name == name else "data"  # growth's fraction
+
+    def ndim(self, name):
+        "How many axes name is declared with, read from its syntax."
+        s = self.names.get(name)
+        shape = getattr(s, "shape", None)
+        if shape is None or s.name != name:  # growth's fraction is one number
+            return 0
+        return len(shape.elts) if isinstance(shape, ast.Tuple) else 1
+
+    @cached_property
+    def node_class(self):
         "The class its nodes are built as: a subclass of its parent's."
-        base = self.parent().kind if self.model.extends else Model
+        base = self.parent().node_class if self.model.extends else Model
         doc = {"__doc__": self.model.description}
         return type(self.model.name, (base,), doc) if self.model.name else Model
 
 
-def _merge(definition, lines, files):
-    """definition's own lines merged by name over inherited lines and their files.
+def _merge(definition, lines):
+    """definition's own lines merged by name over inherited lines.
 
     A line reusing an inherited name must override it, keeping what it replaces;
     override group.label replaces one member of a group. The definition's Set lines
@@ -171,67 +186,60 @@ def _merge(definition, lines, files):
     """
     named = _named(lines)
     declared = named | _named(definition.model.body)
-    sets, own_sets, files = [s for s in lines if isinstance(s, Set)], [], dict(files)
+    sets, own_sets = [s for s in lines if isinstance(s, Set)], []
     objective = [s for s in lines if isinstance(s, Objective)]
     own, own_objective = set(), []
     nothing = f"nothing in {definition.model.extends}" if lines else "nothing"
     for s in definition.model.body:
-        files[id(s)] = definition.module
         if isinstance(s, Set):
             own_sets.append(s)
             continue
         if isinstance(s, Objective):
             if own_objective:
-                raise definition.error("a model has one minimize or maximize", s)
+                raise s.error("a model has one minimize or maximize")
             own_objective = objective = [s]
             continue
-        files.update((id(m), definition.module) for m in getattr(s, "members", ()))
         group, _, label = s.name.partition(".")
         old = named.get(group)
         if label:  # override group.label: one member of a group
             labels = [m.name for m in getattr(old, "members", ())]
             if label not in labels:
-                raise definition.error(f"override {s.name} matches {nothing}", s)
+                raise s.error(f"override {s.name} matches {nothing}")
             member = replace(s, name=label)
-            files[id(member)] = definition.module
             members = tuple(member if m.name == label else m for m in old.members)
             named[group] = replace(old, members=members)
-            files[id(named[group])] = files[id(old)]
             continue
         if old is None and s.override:
-            raise definition.error(f"override {s.name} matches {nothing}", s)
+            raise s.error(f"override {s.name} matches {nothing}")
         if s.name in own:
-            raise definition.error(f"{s.name} is declared twice", s)
+            raise s.error(f"{s.name} is declared twice")
         own.add(s.name)
         if old is not None and not s.override:
-            raise definition.error(
+            raise s.error(
                 f"{s.name} is declared in {definition.model.extends}:"
-                " write override to change it",
-                s,
+                " write override to change it"
             )
         if old is not None:
-            _check_replacement(definition, old, s, declared)
+            _check_replacement(old, s, declared)
         named[s.name] = s
-    return (*objective, *own_sets, *sets, *named.values()), files
+    return (*objective, *own_sets, *sets, *named.values())
 
 
-def _check_consts(definition, lines, files):
+def _check_consts(definition, lines):
     """No line reads a name that is both the model's and a const in the line's file.
 
     Either could be meant, and with extends the two may be written in different
     files, neither of which shows the other's."""
-    declared = {s.name for s in lines if not isinstance(s, Set | Objective)}
-    declared.update(name for name, _ in _fraction_names(lines))
+    declared = _declared(lines).keys()
     for s in lines:
         for line in (s, *getattr(s, "members", ())):
-            file = files[id(line)]
+            file = definition.module.sources[line.file]
             for name in _reads(line) & declared:
                 if isinstance(file.names.get(name), Assign):
-                    message = (
+                    raise line.error(
                         f"{name} is a const in this file and a name in"
                         f" {definition.model.name}: rename one"
                     )
-                    raise GPMError(message, file.name, line.line)
 
 
 def _reads(s):
@@ -241,24 +249,34 @@ def _reads(s):
 
 
 _KINDS = {
-    Var: "variable", Use: "use", Param: "param", Constraint: "constraint", Group: "group"
+    Var: "free", Use: "use", Param: "param", Constraint: "constraint", Group: "group"
+}  # fmt: skip
+_WORDS = {  # a kind as an error says it, where that differs
+    "free": "variable", "data": "variable",
+    "computed": "computed value", "expression": "named expression",
 }  # fmt: skip
 
 
 def _kind(s, named):
-    "What s declares, in words: data and a free variable are both variables."
+    "What s declares, as the IR names it: data has a value as written, free doesn't."
     if not isinstance(s, Assign):
         return _KINDS[type(s)]
     if s.computed:
-        return "computed value"
+        return "computed"
     if _is_data(s.expr, named):
-        return "variable"
-    return "submodel" if _places(s) else "named expression"
+        return "data"
+    return "submodel" if _places(s) else "expression"
 
 
 def _named(lines):
     "Each line that declares a name, by it."
     return {s.name: s for s in lines if not isinstance(s, Set | Objective)}
+
+
+def _declared(lines):
+    "The line that declares each name, a growth variable's fraction among them."
+    named = _named(lines)
+    return named | {k: s for k, s in _fraction_names(lines) if k not in named}
 
 
 def _is_data(expr, named):
@@ -269,7 +287,7 @@ def _is_data(expr, named):
         if isinstance(node, ast.Attribute | ast.Subscript | ast.Dict):
             return False
         if node in called:
-            if node.id not in ("linspace", "sum"):
+            if getattr(node, "id", None) not in ("linspace", "sum"):
                 return False
         elif isinstance(node, ast.Name) and node.id in named:
             param = named[node.id]
@@ -296,9 +314,10 @@ def _places(s):
 
 
 def _mismatch(old, new, named):
-    """Why new can't stand where old is, or None: it keeps old's kind, and a
-    variable's units and shape."""
-    if (kind := _kind(old, named)) != _kind(new, named):
+    """Why new can't stand where old is, or None: it keeps old's kind, where data and
+    a free variable are both variables, and a variable's units and shape."""
+    kind, given = (_WORDS.get(k, k) for k in (_kind(old, named), _kind(new, named)))
+    if kind != given:
         return f"must stay a {kind}"
     if kind not in ("variable", "use"):
         return None
@@ -310,19 +329,18 @@ def _mismatch(old, new, named):
     return None
 
 
-def _check_replacement(definition, old, new, named):
+def _check_replacement(old, new, named):
     "An override keeps the kind it replaces, and a variable's units, shape and growth."
     try:
         why = _mismatch(old, new, named)
     except _MATH_ERRORS as e:
-        raise definition.error(str(e), new) from None
+        raise new.error(str(e)) from None
     if why:
-        raise definition.error(f"override {new.name} {why}", new)
+        raise new.error(f"override {new.name} {why}")
     if (growth := getattr(old, "growth", None)) != getattr(new, "growth", None):
-        raise definition.error(
+        raise new.error(
             f"override {new.name} must keep its growth ({growth or 'none'});"
-            f" set {growth_fraction_name(new.name)} to change an allowance",
-            new,
+            f" set {growth_fraction_name(new.name)} to change an allowance"
         )
 
 
@@ -355,44 +373,47 @@ def _undefined(name, files):
     return message if file is None else f"{message}: write {file}::{own}"
 
 
+def _file_name(path, sources):
+    "A file's name: its path from the folder of the first file loaded, or its own."
+    first = next(iter(sources.values())).path if sources else path
+    base = first.resolve().parent
+    return Path(os.path.relpath(path.resolve(), base)).as_posix()
+
+
 class _Module:
     "One file's names: the models and consts it defines, and the files it imports."
 
-    def __init__(self, path, loaded, root, text=None):
-        """root is a folder every file read must be inside, None for anywhere, or
+    def __init__(self, path, sources, root, text=None):
+        """sources holds what lines are read from, by name: each file, then each setting.
+        root is a folder every file read must be inside, None for anywhere, or
         _NOWHERE for text given no root; text, if given, is what path holds.
 
         Its name, in errors and the IR, is its path from the problem's folder: the
         folder of the first file loaded. Its key is that without .gpm, the file in
         file::Name wherever a definition is named from outside every file."""
-        base = next(iter(loaded), path.resolve()).parent
-        self.name = Path(os.path.relpath(path.resolve(), base)).as_posix()
+        self.path, self.sources = path, sources
+        self.name = _file_name(path, sources)
         self.key = self.name.removesuffix(".gpm")
         if isinstance(root, Path) and not path.resolve().is_relative_to(root):
             raise GPMError("this file isn't inside its root", self.name)
-        loaded[path.resolve()] = self
+        sources[self.name] = self
         text = path.read_text() if text is None else text
-        self.path, self.file = path, parse(text, self.name)
+        self.file = parse(text, self.name)
         self.names, self.imports, self.consts = {}, {}, {}
         for d in (*self.file.models, *self.file.consts):
             if d.name in self.names:
-                raise GPMError(f"{d.name} is defined twice", self.name, d.line)
+                raise d.error(f"{d.name} is defined twice")
             self.names[d.name] = d if isinstance(d, Assign) else _Def(d, self)
         for imp in self.file.imports:
             if root is _NOWHERE:
-                raise GPMError(
-                    "text imports nothing without a root", "<text>", imp.line
-                )
+                raise imp.error("text imports nothing without a root")
             target = path.parent / imp.path
             if isinstance(root, Path) and not target.resolve().is_relative_to(root):
-                message = f'import "{imp.path}" leaves its root'
-                raise GPMError(message, self.name, imp.line)
+                raise imp.error(f'import "{imp.path}" leaves its root')
             if imp.name in self.imports:
-                message = f"two imports are named {imp.name}: rename one with as"
-                raise GPMError(message, self.name, imp.line)
-            self.imports[imp.name] = loaded.get(target.resolve()) or _Module(
-                target, loaded, root
-            )
+                raise imp.error(f"two imports are named {imp.name}: rename one with as")
+            name = _file_name(target, sources)
+            self.imports[imp.name] = sources.get(name) or _Module(target, sources, root)
 
     def definition(self, name, files=None):
         "The model Tank or lib::Tank names, where files are this one's imports if None."
@@ -444,16 +465,6 @@ def _names(node):
         return (*_names(node.value), node.attr)
     *head, last = _names(node.value)
     return (*head, f"{last}[{ast.unparse(node.slice)}]")
-
-
-def _ndim(definition, name):
-    "How many axes definition declares name with, read from its syntax."
-    lines, _ = definition.body()
-    declared = (s for s in lines if getattr(s, "name", None) == name)
-    shape = getattr(next(declared, None), "shape", None)
-    if shape is None:
-        return 0
-    return len(shape.elts) if isinstance(shape, ast.Tuple) else 1
 
 
 class _Reading:
@@ -515,31 +526,27 @@ class _Scope:
         values set from above, by key; each Set line by the full path it targets;
         and where each value or param choice that won was set, by path.
 
-        at holds where each argument was written, as (file's module, line)."""
+        at holds the line each argument was written in."""
         self.definition, self.path, self.args = definition, path, args
         self.module, self.shared = definition.module, shared
         self.values, self.chosen, self.settings = shared
         self.at = at or {}
-        self.statements, self.children, self.resolved = {}, {}, {}
+        self.statements = definition.names
+        self.children, self.resolved = {}, {}
         self.own = {}  # each key this scope owns, and the line declaring it
         self.resolving, self.computed_inputs, self.sets = [], [], []
         self.params, self.bindings = {}, {}  # each param's value; each use's path
         self.array = None  # (name, count), for one element of an array
         self.objective_line = None  # what it minimizes, counted only at the root
-        lines, files = definition.body()
-        self.files = dict(files)  # each line's file, by id
-        for s in lines:
+        for s in definition.body():
             if isinstance(s, Objective):
                 self.objective_line = s
             elif isinstance(s, Set):  # the outermost setter wins: it is created first
                 self.chosen.setdefault((*path, *_names(s.target)), (self, s))
                 self.sets.append(s)
-            else:
-                self.statements[s.name] = s
-        for name, s in _fraction_names(lines):
-            if name in self.statements:
+        for name, s in _fraction_names(definition.body()):
+            if self.statements[name] is not s:
                 raise self.error(f"{name} is {s.name}'s growth fraction", s)
-            self.statements[name] = s
 
     def check_args(self, placer):
         "Each argument names something here a value can be given to, or errs where given."
@@ -547,26 +554,19 @@ class _Scope:
         for name in self.args:
             declared = self.statements.get(name)
             if not isinstance(declared, Var | Use | Param | Assign):
-                raise placer.error_at(f"{model} has no {name} to set", self.at[name])
-            if isinstance(declared, Assign) and _places(declared):
+                raise placer.error(f"{model} has no {name} to set", self.at[name])
+            if self.definition.kind(name) == "submodel":
                 message = f"{name} is placed in {model}: it takes no value"
-                raise placer.error_at(message, self.at[name])
-
-    def error_at(self, message, at):
-        "An error where an argument was given: at is (file's module, line)."
-        file, line = at
-        where = f" (in {'.'.join(self.path)})" if self.path else ""
-        return GPMError(message + where, file.name, line)
+                raise placer.error(message, self.at[name])
 
     def error(self, message, s):
         "An error at statement s, naming its file, its line and this scope's path."
         where = f" (in {'.'.join(self.path)})" if self.path else ""
-        file = self.files.get(id(s), self.module)
-        return GPMError(message + where, file.name, s.line)
+        return s.error(message + where)
 
     def reading(self, s):
         "This scope as statement s reads it: its names, then those of s's file."
-        return _Reading(self, self.files.get(id(s), self.module))
+        return _Reading(self, self.module.sources[s.file])
 
     def part(self, name):
         "A name declared in this scope, read through a path: pipe.D."
@@ -610,13 +610,13 @@ class _Scope:
         at = None
         if (setter := self.chosen.get((*self.path, s.name))) is not None:
             scope, line = setter
-            value, at = scope.eval(line.expr, line), scope.where(line)
+            value, at = scope.eval(line.expr, line), line
         elif s.name in self.args:
             value, at = self.args[s.name], self.at[s.name]
         if not getattr(value, "vks", None):  # gpkit holds 2*pi as a constant
             value = getattr(value, "value", value)
         if why := _outside(value, default):
-            raise self.error_at(why, at or self.where(s))
+            raise self.error(why, at or s)
         if at is not None:
             self.settings[".".join((*self.path, s.name))] = at
         return value
@@ -625,7 +625,7 @@ class _Scope:
         "A param's default, as its line writes it."
         if isinstance(s.default, ast.Name) and s.default.id == s.name:
             try:
-                return self.files.get(id(s), self.module)[s.name]
+                return self.module.sources[s.file][s.name]
             except ValueError as e:
                 raise self.error(str(e), s) from None
         return self.eval(s.default, s)
@@ -655,13 +655,13 @@ class _Scope:
         if np.shape(value) != shape:
             message = f"uses {use.name} has shape {shape}"
             message += f", but is bound to shape {np.shape(value)}"
-            raise self.error_at(message, self.at[use.name])
+            raise self.error(message, self.at[use.name])
         for v in np.ravel(value):
             given = v.units or DIMLESS_QUANTITY
             if given.dimensionality != _dims(use.units):
                 message = f"uses {use.name} must have the same dimensions as"
                 message += f" [{use.units}], not [{f'{given.units:~}' or '-'}]"
-                raise self.error_at(message, self.at[use.name])
+                raise self.error(message, self.at[use.name])
 
     def declared_shape(self, s):
         "The shape a variable or use declares, () for a scalar."
@@ -677,13 +677,14 @@ class _Scope:
         "name = expr: a submodel, data's variable, a named expression or computed."
         if s.computed:
             return self.computed(s)
-        if _places(s):
+        kind = self.definition.kind(s.name)
+        if kind == "submodel":
             func = self.eval(s.expr.func, s)
             if isinstance(func, _Def):
                 return self.place(s, func)
         if s.count is not None:
             raise self.error("an array places a model: name(N) = Model(...)", s)
-        if _is_data(s.expr, self.statements):
+        if kind == "data":
             try:
                 magnitude, units = _literal(s.expr, self.reading(s))
             except _MATH_ERRORS as e:
@@ -691,7 +692,7 @@ class _Scope:
             return self.variable(s, units, np.shape(magnitude) or None, magnitude)
         if s.name in self.args:  # at the line that gave it, not this one
             message = f"{s.name} is an expression: set its inputs"
-            raise self.error_at(message, self.at[s.name])
+            raise self.error(message, self.at[s.name])
         return self.eval(s.expr, s)
 
     def computed(self, s):
@@ -808,15 +809,11 @@ class _Scope:
                     raise self.error(f"{name} is set from above, where it's placed", s)
                 path = ".".join((*owner.path[len(self.path) :], name))
                 raise self.error(f"set param {name} by its path: {path}", s)
-        self.set(self.eval(s.target, s), self.eval(s.expr, s), s, self.where(s))
-
-    def where(self, s):
-        "(module, line): the file statement s was written in, and its line."
-        return self.files.get(id(s), self.module), s.line
+        self.set(self.eval(s.target, s), self.eval(s.expr, s), s, s)
 
     def set(self, target, value, s, at):
         """A value set from above on one of the problem's variables, at statement s,
-        written at `at`. The outermost is set last, so where it was set is kept."""
+        written at line `at`. The outermost is set last, so where it was set is kept."""
         if not hasattr(target, "key"):
             raise self.error("a value is set only on a variable", s)
         if callable(target.key.value):  # a Formula, or one element of its vector
@@ -830,7 +827,7 @@ class _Scope:
             )
         if np.shape(value) not in ((), np.shape(target)):
             message = f"{key.name} has shape {np.shape(target)}"
-            raise self.error_at(f"{message}, not {np.shape(value)}", at)
+            raise self.error(f"{message}, not {np.shape(value)}", at)
         self.values[key] = getattr(value, "value", value)
         self.settings[key.ref] = at
 
@@ -843,7 +840,7 @@ class _Scope:
         if s.expr.args:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
-        for use in definition.body()[0]:
+        for use in definition.names.values():
             if not isinstance(use, Use) or use.units is None:
                 continue
             given = np.ravel(args.get(use.name, ()))
@@ -859,7 +856,7 @@ class _Scope:
         each = set()
         for name, value in args.items():
             shape = (len(value),) if isinstance(value, _Array) else np.shape(value)
-            if len(shape) == _ndim(definition, name) + 1:
+            if len(shape) == definition.ndim(name) + 1:
                 if shape[0] != n:
                     raise self.error(
                         f"{s.name} has {n} elements, but {name} has {shape[0]} values",
@@ -878,7 +875,7 @@ class _Scope:
     def child(self, name, definition, args, s, each):
         """One submodel placed here, under name, by statement s; each names the
         arguments given element by element, so their written paths aren't theirs."""
-        at = dict.fromkeys(args, self.where(s))
+        at = dict.fromkeys(args, s)
         child = _Scope(definition, (*self.path, name), args, self.shared, at)
         child.check_args(self)
         for kw in s.expr.keywords:
@@ -987,8 +984,8 @@ class _Scope:
         "This scope as a Model node, its children first."
         children = {name: child.node() for name, child in self.children.items()}
         groups = {label: g for label, g in self.groups.items() if g or label}
-        kind = self.definition.kind
-        return kind._node(self.path, groups, children, self.own, cost=cost)
+        node_class = self.definition.node_class
+        return node_class._node(self.path, groups, children, self.own, cost=cost)
 
 
 class _Given:
@@ -998,6 +995,7 @@ class _Given:
 
     def __init__(self, module, files, key):
         self.module, self.files, self.name = module, files, f"settings[{key!r}]"
+        module.sources[self.name] = self
 
     def __getitem__(self, name):
         if name in _BUILTINS and name not in self.module.names:
@@ -1006,9 +1004,9 @@ class _Given:
 
 
 def _given(module, settings, files):
-    """Each setting as the line of the root model it stands for, and where it was
-    given: a plain name is an argument to the root, a path is a Set line, and
-    minimize or maximize is an objective.
+    """Each setting as the line of the root model it stands for: a plain name is an
+    argument to the root, a path is a Set line, and minimize or maximize is an
+    objective.
 
     A value that is a model's key in the IR names that model. It is looked up
     whole, since a key holds a path, parts/tank::Welded, that GPM would divide.
@@ -1037,21 +1035,16 @@ def _given(module, settings, files):
             raise GPMError("a setting is a path and its value", source.name)
         if named and not isinstance(s, Objective):
             s = replace(s, expr=ast.Name(id=text, ctx=ast.Load()))
-        out.append((replace(s, line=None), source))
+        out.append(replace(s, line=None))
     return out
 
 
-def _arguments(lines):
-    """(args, at): what each setting gives the root model, read where it was
-    given, and where that was."""
-    args, at = {}, {}
-    for s, source in lines:
-        try:
-            args[s.name] = _Eval(source).visit(s.expr)
-        except _MATH_ERRORS as e:
-            raise GPMError(str(e), source.name, s.line) from None
-        at[s.name] = (source, s.line)
-    return args, at
+def _argument(module, s):
+    "What setting s gives the root model, read where it was given."
+    try:
+        return _Eval(module.sources[s.file]).visit(s.expr)
+    except _MATH_ERRORS as e:
+        raise s.error(str(e)) from None
 
 
 def _root(module, name, files):
@@ -1065,7 +1058,7 @@ def _root(module, name, files):
     found = [
         module.names[m.name]
         for m in module.file.models
-        if any(isinstance(s, Objective) for s in module.names[m.name].body()[0])
+        if any(isinstance(s, Objective) for s in module.names[m.name].body())
     ]
     if len(found) != 1:
         names = ", ".join(d.model.name for d in found) or "none"
@@ -1083,15 +1076,15 @@ def _problem(module, root_def, files, settings):
     """
     written = _Source(list(files.values()))
     given = _given(module, settings, files)
-    args, at = _arguments([g for g in given if isinstance(g[0], Assign)])
+    at = {s.name: s for s in given if isinstance(s, Assign)}
+    args = {name: _argument(module, s) for name, s in at.items()}
     root = _Scope(root_def, (), args, ({}, {}, {}), at)
-    root.files.update((id(s), source) for s, source in given)
     root.check_args(root)
-    sets = [s for s, _ in given if isinstance(s, Set)]
+    sets = [s for s in given if isinstance(s, Set)]
     for s in sets:  # the caller's are outermost, and the last setter wins
         root.chosen[_names(s.target)] = (root, s)
     objective = root.objective_line
-    for s, _ in given:
+    for s in given:
         if isinstance(s, Objective):
             objective = s
     if objective is None:
@@ -1142,9 +1135,9 @@ class _Source:
         self.modules = modules
         self.defs = [m.names[d.name] for m in modules for d in m.file.models]
 
-    def file(self, module):
-        "A file's name relative to the problem's, or <settings> for load's caller."
-        return "<settings>" if isinstance(module, _Given) else module.name
+    def where(self, s):
+        "Where line s is written: [file, line], or <settings> for load's caller."
+        return ["<settings>" if s.line is None else s.file, s.line]
 
     def key(self, definition):
         return f"{definition.module.key}::{definition.model.name}"
@@ -1162,19 +1155,17 @@ class _Source:
                 more += self.choices(d, s) if isinstance(s, Param) else []
             reached.extend(m for m in more if m not in reached)
         section = {
-            "files": [self.file(m) for m in self.modules],
+            "files": [m.name for m in self.modules],
             "definitions": {
                 self.key(d): self.definition(d) for d in self.defs if d in reached
             },
         }
         consts = {
-            f"{m.key}::{c.name}": [self.file(m), c.line]
+            f"{m.key}::{c.name}": self.where(c)
             for m in self.modules
             for c in m.file.consts
         }
-        settings = {
-            path: [self.file(m), line] for path, (m, line) in root.settings.items()
-        }
+        settings = {path: self.where(s) for path, s in root.settings.items()}
         for name, value in (("consts", consts), ("settings", settings)):
             if value:
                 section[name] = value
@@ -1202,7 +1193,7 @@ class _Source:
 
     def definition(self, d):
         "One model as written: its file, lines, parent, description and names."
-        entry = {"file": self.file(d.module), "lines": [d.model.line, d.model.end]}
+        entry = {"file": d.module.name, "lines": [d.model.line, d.model.end]}
         if d.model.extends:
             entry["extends"] = self.key(d.parent())
         if d.model.description:
@@ -1217,11 +1208,10 @@ class _Source:
         A constraint in a group is named as its ref names it: group[0], group.label.
         Inherited names are its parent's to say."""
         names, inputs, params = {}, {}, {}
-        named = _named(d.body()[0])
         for s in d.model.body:
             if isinstance(s, Set | Objective):
                 continue
-            names[s.name] = [_written_kind(s, named), s.line]
+            names[s.name] = [_kind(s, d.names), s.line]
             for name, _ in _fraction_names([s]):
                 names[name] = ["data", s.line]
             if isinstance(s, Group):
@@ -1279,22 +1269,6 @@ def _outside(value, default):
     if _top(value) is not _top(default):
         return f"{value.model.name} isn't in {default.model.name}'s extends family"
     return None
-
-
-_WRITTEN_KINDS = {
-    Var: "free", Use: "use", Param: "param", Constraint: "constraint", Group: "group"
-}  # fmt: skip
-
-
-def _written_kind(s, named):
-    "What s declares, as the IR names it: data has a value as written, free doesn't."
-    if not isinstance(s, Assign):
-        return _WRITTEN_KINDS[type(s)]
-    if s.computed:
-        return "computed"
-    if _is_data(s.expr, named):
-        return "data"
-    return "submodel" if _places(s) else "expression"
 
 
 def _paths(node):

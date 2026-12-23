@@ -901,6 +901,12 @@ class TestExtends:
         child = "model Welded extends tanks::Tank\n  override r = 2 [m]\n"
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
 
+    def test_a_childs_param_can_make_a_parents_line_data(self, tmp_path):
+        text = "model Parent\n  L = 2*k\n"
+        text += "model Child extends Parent\n  param k = 3\n  x\n  c: x >= L\n"
+        model = build(tmp_path, text + "  minimize x\n", settings={"L": "5"})
+        assert cost(model) == pytest.approx(5)
+
     def test_an_error_on_a_parents_line_names_its_file(self, tmp_path):
         child = (
             "model Weak\n  s = 1 [MPa]\n"
@@ -1019,6 +1025,13 @@ class TestGrowth:
         budget = model.budget(model.solve(verbosity=0), model.get_var("m"))
         assert (budget.cbe_total, budget.ga_total) == pytest.approx((5, 0.5), rel=1e-4)
 
+    def test_a_fraction_for_each_element_of_an_array(self, tmp_path):
+        text = "model Part\n  m(2) [kg] growth 0.1\n  c: m >= [1, 2] [kg]\n"
+        text += "model Store\n  p(2) = Part(f_growth_m = [0.1, 0.2])\n"
+        text += "  minimize sum(p.m)\n"
+        model = build(tmp_path, text, "Store")
+        assert cost(model) == pytest.approx(3 * 1.1 + 3 * 1.2)
+
     def test_a_name_taken_by_a_fraction(self, tmp_path):
         text = self.PART + "  f_growth_m = 0.2\n  minimize m\n"
         with pytest.raises(GPMError, match="f_growth_m is m's growth fraction"):
@@ -1099,6 +1112,7 @@ class TestErrors:
             ("y [m]\n  c: x + y >= 1 [m]", "a signomial inequality needs a guess", 4),
             ("y [m]\n  c: x + y == 1 [m]", "signomial equalities aren't supported", 4),
             ("c: x >= foo(x)", "foo isn't a GPM function", 3),
+            ("y = foo(1)(2)", "foo isn't a GPM function", 3),
             ("param Foo = Foo", "Foo isn't defined", 3),
             ("param L = 4 [m]\n  c: x >= L", "a number without units", 3),
             ("param K = [1, 2]", "a number without units", 3),
