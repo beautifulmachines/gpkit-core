@@ -143,6 +143,14 @@ class NomialArray(Rendered, ReprMixin, np.ndarray):
             return np.float(val) if isinstance(val, np.generic) else val
         return np.ndarray.__array_wrap__(self, out_arr, context, return_scalar)
 
+    def to(self, units):
+        "Each element in other units; a 0, which has no units, is 0 in any."
+        out = np.empty(self.shape, dtype=object)
+        for i, element in np.ndenumerate(self):
+            zero = isinstance(element, Numbers) and element == 0
+            out[i] = element if zero else element.to(units)
+        return NomialArray(out, ast=to_ast(self))
+
     __eq__ = array_constraint("=", eq)
     __le__ = array_constraint("<=", le)
     __ge__ = array_constraint(">=", ge)

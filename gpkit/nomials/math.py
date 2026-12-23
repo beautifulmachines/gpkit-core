@@ -72,6 +72,10 @@ class Signomial(Nomial):
         if ast is not None:
             self.ast = ast
 
+    def to(self, units):
+        "The same quantity in other units, and still written as it was."
+        return self.__class__(self.hmap.to(units), ast=self.ast)
+
     def to_ir(self):
         "Serialize this nomial to an IR dict."
         ir = self.hmap.to_ir()

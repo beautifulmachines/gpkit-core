@@ -6,7 +6,7 @@ const g = 9.8 [m/s^2] "gravitational acceleration"
 
 model Wing "The wing, and a spar sized for bending and shear."
   param Aero = WingAero
-  uses W_carried [N] "weight the wing carries, excluding its own"
+  uses W_carried: force "weight the wing carries, excluding its own"
 
   S [m^2] "wing area"
   A [-] "aspect ratio"
@@ -48,9 +48,9 @@ model Wing "The wing, and a spar sized for bending and shear."
 
 model WingAero "The wing's lift and drag in flight."
   uses wing "the wing"
-  uses V [m/s] "flight speed"
-  uses rho [kg/m^3] "air density"
-  uses mu [kg/m/s] "dynamic viscosity"
+  uses V: speed "flight speed"
+  uses rho: density "air density"
+  uses mu: viscosity "dynamic viscosity"
 
   C_L [-] "lift coefficient"
   C_Dp [-] "profile drag coefficient"
@@ -82,9 +82,9 @@ model Engine "A turboprop and its propeller."
 
 model PropulsionPerf "Propulsive efficiency in flight."
   uses engine "the engine"
-  uses T [N] "thrust"
-  uses V [m/s] "flight speed"
-  uses rho [kg/m^3] "air density"
+  uses T: force "thrust"
+  uses V: speed "flight speed"
+  uses rho: density "air density"
 
   eta_i [-] "inviscid propeller efficiency"
   eta_prop [-] "propeller efficiency"
@@ -113,7 +113,7 @@ model Aircraft "The whole vehicle and its weights."
 
 model FlightPoint "Steady level flight at 3000 m."
   uses ac "the aircraft"
-  uses W [N] "aircraft weight"
+  uses W: force "aircraft weight"
 
   V [m/s] "flight speed"
   rho = 0.91 [kg/m^3] "air density, 3000 m"
@@ -123,7 +123,7 @@ model FlightPoint "Steady level flight at 3000 m."
   C_Dfuse [-] "fuselage drag coefficient"
   aero = ac.wing.Aero(wing = ac.wing, V = V, rho = rho, mu = mu)
   prop = ac.engine.Perf(engine = ac.engine, T = T, V = V, rho = rho)
-  q = 0.5*rho*V^2
+  q [Pa] = 0.5*rho*V^2
 
   tight lift: W <= q*aero.C_L*ac.wing.S
   thrust: T >= q*C_D*ac.wing.S
@@ -132,7 +132,7 @@ model FlightPoint "Steady level flight at 3000 m."
 
 
 model Leg extends FlightPoint "A cruise leg; W is the weight at its end."
-  uses R [m] "distance flown"
+  uses R: length "distance flown"
 
   W_fuel [N] "fuel burned"
   z_bre [-] "Breguet parameter"

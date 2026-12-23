@@ -67,7 +67,7 @@ class Quantity(ast.expr):
 class Dimensions:
     "A value's type: its dimensions, as written and as pint compares them."
 
-    text: str
+    text: str = field(compare=False)
     dims: ureg.UnitsContainer
 
 
@@ -296,16 +296,16 @@ def _reserved(name):
     return name in KEYWORDS or keyword.iskeyword(name)
 
 
-def _numeric(node):
+def is_numeric(node):
     "Whether node is made of numbers alone."
     if isinstance(node, ast.Constant):
         return type(node.value) in (int, float)
     if isinstance(node, ast.UnaryOp):
-        return _numeric(node.operand)
+        return is_numeric(node.operand)
     if isinstance(node, ast.BinOp):
-        return _numeric(node.left) and _numeric(node.right)
+        return is_numeric(node.left) and is_numeric(node.right)
     if isinstance(node, ast.List):
-        return all(map(_numeric, node.elts))
+        return all(map(is_numeric, node.elts))
     return False
 
 
@@ -721,7 +721,7 @@ class _Units(ast.NodeTransformer):
         key = getattr(node.slice, "id", None)
         if key not in self.units:
             return node
-        if not _numeric(node.value):
+        if not is_numeric(node.value):
             units = self.units[key] or "-"
             raise self.parser.error(
                 f"units [{units}] follow a number, such as 0.5 [{units}];"

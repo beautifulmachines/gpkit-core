@@ -139,7 +139,7 @@ class TestDeclarations:
 
     @pytest.mark.parametrize("name", ["sum", "linspace", "pi"])
     def test_a_built_ins_name_may_be_a_variables(self, tmp_path, name):
-        text = f"model M\n  {name} [m]\n  y = 2*{name}\n  lo: {name} >= 3 [m]\n"
+        text = f"model M\n  {name} [m]\n  y [m] = 2*{name}\n  lo: {name} >= 3 [m]\n"
         text += "  x [m]\n  c: x >= y\n  minimize x\n"
         assert cost(build(tmp_path, text)) == pytest.approx(6, rel=1e-4)
 
@@ -172,7 +172,7 @@ class TestDeclarations:
         assert err.value.line == 9
 
     def test_what_reads_a_const_is_an_expression(self, tmp_path):
-        text = "const g = 10 [m/s^2]\nmodel M\n  w = 2 [kg]*g\n  x [N]\n"
+        text = "const g = 10 [m/s^2]\nmodel M\n  w [N] = 2 [kg]*g\n  x [N]\n"
         text += "  c: x >= w\n  minimize x\n"
         assert cost(build(tmp_path, text)) == pytest.approx(20, rel=1e-4)
         with pytest.raises(GPMError, match="w is an expression: set its inputs"):
@@ -390,7 +390,7 @@ model Heater
   T_hot = 300 [K]
   T_cold = 290 [K]
   h = 2 [W/K] "conductance"
-  computed dT = T_hot - T_cold "temperature rise"
+  computed dT [K] = T_hot - T_cold "temperature rise"
   P [W]
   loss: P >= h*dT
 """
@@ -436,7 +436,7 @@ class TestComputedValues:
     def test_one_computed_value_reads_another(self, tmp_path):
         "sqrt(dT*T_hot): dlog/dlog T_hot = (T_hot/dT + 1)/2 = 15.5"
         text = HEATER.replace(
-            "loss: P >= h*dT", "computed g = sqrt(dT*T_hot)\n  loss: P >= h*g"
+            "loss: P >= h*dT", "computed g [K] = sqrt(dT*T_hot)\n  loss: P >= h*g"
         )
         sol = build(tmp_path, text).solve(verbosity=0)
         assert sol.cost.magnitude == pytest.approx(2 * 3000**0.5)
@@ -451,7 +451,7 @@ class TestComputedValues:
               minimize total
               param N = 3
               L = 1 [m]
-              x = L*linspace({start}, 3, N)
+              x [ft] = L*linspace({start}, 3, N)
               total [m]
               sum: total >= sum(x)
             """,
@@ -475,7 +475,7 @@ class TestComputedValues:
         text = """\
             model Rod
               x(3) [m]
-              computed L = diff(x)
+              computed L [m] = diff(x)
               total [m]
               sum: total >= sum(L)
             model Top
@@ -491,8 +491,8 @@ class TestComputedValues:
         text = """\
             model Rod
               minimize total
-              uses x(3) [m]
-              computed L = diff(x)
+              uses x(3): length
+              computed L [m] = diff(x)
               total [m]
               sum: total >= sum(L)
             """
@@ -718,7 +718,7 @@ class TestMargin:
 
 PUMPS = """\
 model Point
-  uses Q [m^3/s]
+  uses Q: volume/time
   k = 2 [W*s/m^3]
   P [W]
   power: P >= k*Q
@@ -759,8 +759,8 @@ class TestArrays:
             tmp_path,
             """\
             model Segment
-              uses T_in [K]
-              uses T_out [K]
+              uses T_in: temperature
+              uses T_out: temperature
               rise: T_out >= 1.1*T_in
             model Chain
               minimize T[3]
@@ -796,7 +796,11 @@ class TestArrays:
         [
             ("[2, 5, 8] [m^3/s]", "[2, 5] [m^3/s]", "3 elements, but Q has 2 values"),
             ("points(N)", "points(1.5)", "points needs a whole number of elements"),
-            ("uses Q [m^3/s]", "uses Q(2) [m^3/s]", r"Q has shape \(2,\), but is"),
+            (
+                "uses Q: volume/time",
+                "uses Q(2): volume/time",
+                r"Q has shape \(2,\), but is",
+            ),
         ],
     )
     def test_errors(self, tmp_path, old, new, match):
@@ -932,14 +936,14 @@ class TestExtends:
             ("override geometry.area: r >= 1 [m]", "geometry.area matches nothing"),
             ("override rho = 8000 [kg/m^3]*r/r", "override rho must stay a variable"),
             ("override wall = 3 [MPa]", "override wall must stay a submodel"),
-            ("override r [s]", r"override r must have the same dimensions as \[m\]"),
+            ("override r [s]", r"override r must have the dimensions of \[m\]"),
             (
                 "override rho = 8 [kg/m^2]",
-                r"override rho must have the same dimensions as \[kg/m\^3\]",
+                r"override rho must have the dimensions of \[kg/m\^3\]",
             ),
             (
                 "override rho = 2*4 [kg/m^2]",
-                "override rho must have the same dimensions",
+                "override rho must have the dimensions",
             ),
             ("override t(2) [m]", "override t must keep its shape"),
             ("override r [m] growth 0.1", r"override r must keep its growth \(none\)"),
@@ -975,7 +979,7 @@ class TestReached:
         ("line", "given"),
         [
             ("E = 200 [GPa]", None),  # data, as in a material library
-            ("computed area = x*x", None),  # shown in the solution
+            ("computed area [m^2] = x*x", None),  # shown in the solution
             ("y [m]", {"y": "1 [m]"}),  # a free variable given a value from above
         ],
     )
@@ -1102,7 +1106,11 @@ class TestErrors:
             ("c: x >= 3 [m] - 1 [m]", "subtraction isn't GP-compatible", 3),
             ("d = x - 1 [m]\n  c: x >= d", "subtraction isn't GP-compatible", 3),
             ("c: x >= sqrt(x*x)", "sqrt isn't GP-compatible", 3),
-            ("y [m]\n  computed d = x - y\n  c: x >= d", "d is computed from x,", 4),
+            (
+                "y [m]\n  computed d [m] = x - y\n  c: x >= d",
+                "d is computed from x,",
+                4,
+            ),
             ("computed d = x - 1 [s]\n  c: x >= d", "Cannot convert", 3),
             ("n = linspace(0, 1 [m], 3)", "linspace takes numbers", 3),
             ("p[3] = 2 [m]", "p isn't defined", 3),
@@ -1169,7 +1177,7 @@ class TestErrors:
         "A guess stays in the constraint that needs it."
         text = f"""\
             model Part
-              uses q [-]
+              uses q: dimensionless
               x
               c: x*q >= 1
             model M
@@ -1200,7 +1208,7 @@ class TestErrors:
         "It takes a vector of variables, whatever they are, and no number in one."
         text = f"""\
             model Part
-              uses q(2) [m]
+              uses q(2): length
               x [m]
               c: x >= sum(q)
             model M
@@ -1221,15 +1229,15 @@ class TestErrors:
     @pytest.mark.parametrize(
         ("use", "given", "match"),
         [
-            ("q [lbf]", "F", None),
-            ("q [lbf]", "F + G", None),
-            ("q [-]", "F/G", None),
-            ("q [kg]", "F", r"same dimensions as \[kg\], not \[N\] \(in part\)"),
-            ("q [kg]", "F + G", r"same dimensions as \[kg\], not \[N\]"),
-            ("q [-]", "F", r"same dimensions as \[-\], not \[N\]"),
-            ("q [N]", "F/G", r"same dimensions as \[N\], not \[-\]"),
-            ("q(2) [N]", "[F, F*L]", r"same dimensions as \[N\], not \[m \* N\]"),
-            ("q(2) [N]", "F", r"q has shape \(2,\), but is bound to shape \(\)"),
+            ("q: force", "F", None),
+            ("q: force", "F + G", None),
+            ("q: dimensionless", "F/G", None),
+            ("q: mass", "F", r"dimensions of mass, not \[N\] \(in part\)"),
+            ("q: mass", "F + G", r"dimensions of mass, not \[N\]"),
+            ("q: dimensionless", "F", r"dimensions of dimensionless, not \[N\]"),
+            ("q: force", "F/G", r"dimensions of force, not \[-\]"),
+            ("q(2): force", "[F, F*L]", r"dimensions of force, not \[m\*N\]"),
+            ("q(2): force", "F", r"q has shape \(2,\), but is bound to shape \(\)"),
         ],
     )
     def test_a_use_takes_its_declared_type(self, tmp_path, use, given, match):
@@ -1253,10 +1261,90 @@ class TestErrors:
                 build(tmp_path, text, "M")
             assert err.value.line == 9
 
+    @pytest.mark.parametrize(
+        ("given", "match"),
+        [
+            ({}, "uses S is never bound"),
+            ({"S": "3 [m]"}, r"uses S must have the dimensions of area, not \[m\]"),
+            ({"S": "3"}, r"uses S must have the dimensions of area, not \[-\]"),
+            ({"S": "[1, 2] [m^2]"}, r"uses S has shape \(\), but is bound to"),
+        ],
+    )
+    def test_a_model_run_alone_is_given_its_uses(self, tmp_path, given, match):
+        text = """\
+            model Skin
+              uses S: area
+              m [kg]
+              mass: m >= 2 [kg/m^2]*S
+              minimize m
+            """
+        model = build(tmp_path, text, settings={"S": "300 [cm^2]"})
+        assert cost(model) == pytest.approx(0.06)
+        assert model.to_ir()["variables"]["S"]["units"] == "cm^2"
+        with pytest.raises(GPMError, match=match):
+            build(tmp_path, text, settings=given)
+
+    @pytest.mark.parametrize("word", ["", "computed "])
+    def test_an_expression_is_in_its_stated_units(self, tmp_path, word):
+        "and dimensions that cancel leave a plain number: r is 1/4, not 3 in/ft."
+        text = f"""\
+            model M
+              a = 3 [in]
+              b = 1 [ft]
+              {word}area [ft^2] = a*b
+              {word}r = a/b
+              x [ft^2]
+              c: x >= area + (1 + r)*1 [ft^2]
+              minimize x
+            """
+        assert cost(build(tmp_path, text)) == pytest.approx(1.5)
+
+    def test_a_vector_expression_is_converted(self, tmp_path):
+        text = """\
+            model M
+              a = [1, 2] [ft]
+              b [in] = 2*a
+              x [in]
+              c: x >= sum(b)
+              minimize x
+            """
+        model = build(tmp_path, text)
+        assert cost(model) == pytest.approx(72)
+        assert "x ≥ (2⋅a[:]).sum()" in model.report()
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("V [m^2] = a^3", r"V must have the dimensions of \[m\^2\], not \[m\^3\]"),
+            ("V = a^3", r"V must have the dimensions of \[-\], not \[m\^3\]"),
+            ("computed V [m^2] = a^3", r"V must have the dimensions of \[m\^2\], not"),
+            ("V [m] = 2*part.N", r"V must have the dimensions of \[m\], not \[-\]"),
+            ("V [m^3] = 5", r"units follow its number: V = 5 \[m\^3\]"),
+            ("V [m] = 2*N", "units follow its number"),
+            ("V [m] = Part()", "a submodel has no units"),
+            ("V [m^2] = a^N", "N isn't a plain number"),
+            ("computed V [m^2] = a^N", "N isn't a plain number"),
+        ],
+    )
+    def test_stated_units(self, tmp_path, line, match):
+        text = "model Part\n  param N = 1\nmodel M\n  param N = 2\n  a = 1 [m]\n  x\n"
+        text += f"  {line}\n  part = Part()\n  c: x >= 1\n  minimize x\n"
+        with pytest.raises(GPMError, match=match) as err:
+            build(tmp_path, text, "M")
+        assert err.value.line == 7
+
+    @pytest.mark.parametrize("word", ["", "computed "])
+    def test_exponents_that_are_allowed(self, tmp_path, word):
+        "A plain number on any base, and a param on a dimensionless one."
+        text = "model M\n  param N = 2\n  a = 4 [m]\n  b = 2 [m]\n"
+        text += f"  {word}s [m] = (a*b*b)^(1/3)*(a/b)^N*1.0\n"
+        text += "  x [m]\n  c: x >= s\n  minimize x\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(16 ** (1 / 3) * 4)
+
     def test_a_use_keeps_its_owners_units(self, tmp_path):
         text = """\
             model Wing
-              uses W [lbf]
+              uses W: force
               S [m^2]
               c: S >= W/(1000 [N/m^2])
             model Plane
@@ -1330,7 +1418,11 @@ class TestZeros:
 
     @pytest.mark.parametrize(
         "x",
-        ["x = V*linspace(0, 1, 3)", "x = [0, 1, 2] [m]", "x(3) [m]\n  x[0] = 0 [m]"],
+        [
+            "x [m] = V*linspace(0, 1, 3)",
+            "x = [0, 1, 2] [m]",
+            "x(3) [m]\n  x[0] = 0 [m]",
+        ],
     )
     def test_a_vectors_zero_element_is_named(self, tmp_path, x):
         text = f"model M\n  V = 4 [m]\n  {x}\n  D [m]\n  c: D >= x\n  minimize D\n"

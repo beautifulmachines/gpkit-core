@@ -95,7 +95,8 @@ class TestDefinitions:
         assert "main::Unused" not in gpm["definitions"]
 
     def test_a_computed_values_inputs(self, tmp_path):
-        text = FIRST_LOOK.replace("  rho = p", "  computed RT = R_air*T\n  rho = p")
+        computed = "  computed RT [J/kg] = R_air*T\n  rho [kg/m^3] = p"
+        text = FIRST_LOOK.replace("  rho [kg/m^3] = p", computed)
         store = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]
         store = store["definitions"]["main::AirStore"]
         assert store["names"]["RT"][0] == "computed"
@@ -104,7 +105,7 @@ class TestDefinitions:
     def test_a_computed_values_const_is_named_by_its_ref(self, tmp_path):
         "not by what the file that reads it calls the import"
         main = 'import "moon.gpm" as luna\nconst t = 2 [s]\nmodel A\n  minimize v\n'
-        main += "  v [m/s]\n  computed k = luna::g*t\n  c: v >= k\n"
+        main += "  v [m/s]\n  computed k [m/s] = luna::g*t\n  c: v >= k\n"
         gpm = build(tmp_path, main, moon="const g = 2 [m/s^2]\n").to_ir()["gpm"]
         assert gpm["definitions"]["main::A"]["inputs"] == {"k": ["moon::g", "main::t"]}
         assert set(gpm["consts"]) == {"moon::g", "main::t"}
@@ -164,7 +165,7 @@ class TestDefinitions:
 class TestParams:
     TANKS = """\
         model Vessel
-          uses V [m^3]
+          uses V: volume
         model Spherical extends Vessel
           m [kg]
           mass: m >= 1 [kg/m^3]*V
@@ -174,7 +175,7 @@ class TestParams:
           mass: m >= 2 [kg/m^3]*V
           long: L >= 1 [m]
         model Payload
-          uses V [m^3]
+          uses V: volume
           m [kg]
         model Store
           minimize tank.m
@@ -199,7 +200,7 @@ class TestParams:
         "A model the default extends is a choice too, and the family starts at the top."
         text = """\
             model Spherical
-              uses V [m^3]
+              uses V: volume
               m [kg]
               mass: m >= 1 [kg/m^3]*V
             model Welded extends Spherical
@@ -265,11 +266,11 @@ class TestParams:
         "A param placed by another model, as wing.Aero(...), is read there."
         text = """\
             model Drag
-              uses S [m^2]
+              uses S: area
               D [N]
               drag: D >= 1 [N/m^2]*S
             model Lift
-              uses S [m^2]
+              uses S: area
             model Wing
               param Aero = Drag
               S = 2 [m^2]

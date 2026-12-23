@@ -42,12 +42,13 @@ from ..nomials import (
     guess,
 )
 from ..nomials.map import DIMLESS_QUANTITY
-from ..units import units, ureg
+from ..units import qty, units, ureg
 from ..util.small_classes import Numbers
 from ..varkey import growth_fraction_name
 from .parse import (
     Assign,
     Constraint,
+    Dimensions,
     GPMError,
     Group,
     Objective,
@@ -56,6 +57,7 @@ from .parse import (
     Set,
     Use,
     Var,
+    is_numeric,
     parse,
 )
 
@@ -321,8 +323,8 @@ def _mismatch(old, new, named):
         return f"must stay a {kind}"
     if kind not in ("variable", "use"):
         return None
-    if _dims(units := _units(old, named)) != _dims(_units(new, named)):
-        return f"must have the same dimensions as [{units}]"
+    if (was := _type(old, named)) != _type(new, named):
+        return f"must have the dimensions of {was.text}" if was else "takes no type"
     declared = isinstance(old, Var | Use) and isinstance(new, Var | Use)
     if declared and _text(old.shape) != _text(new.shape):  # data's is its value's
         return "must keep its shape"
@@ -344,19 +346,49 @@ def _check_replacement(old, new, named):
         )
 
 
-def _units(s, named):
-    "A variable's units: its data's, or as declared."
-    if isinstance(s, Assign):
+def _type(s, named):
+    "The dimensions a variable or use declares; None for a given submodel's use."
+    if isinstance(s, Use):
+        return s.type
+    units = s.units
+    if isinstance(s, Assign):  # data's follow its number
         ones = dict.fromkeys(named, 1)  # a param is a plain number, whatever its value
-        return _literal(s.expr, _BUILTINS | ones)[1] or ""
-    return s.units
+        units = _literal(s.expr, _BUILTINS | ones)[1]
+    return _in_units(units or "")
 
 
-def _dims(units):
-    "Units' dimensions, to compare: None for a given submodel's use."
-    if units is None:
-        return None
-    return ureg.Quantity(1, units if units not in ("", "-") else "").dimensionality
+def _in_units(units):
+    "The type of a value shown in units."
+    return Dimensions(f"[{units or '-'}]", qty(units).dimensionality)
+
+
+def _unit(value):
+    "One value's pint unit, whether it is a number, a quantity or a gpkit expression."
+    unit = getattr(value, "units", None) or DIMLESS_QUANTITY
+    return getattr(unit, "units", unit)
+
+
+def _check_dimensions(name, value, wanted):
+    "Raise unless value, element by element, has the dimensions wanted."
+    for v in np.ravel(value):
+        unit = _unit(v)
+        if unit.dimensionality != wanted.dims:
+            given = f"{unit:~C}".replace("**", "^") or "-"
+            raise ValueError(
+                f"{name} must have the dimensions of {wanted.text}, not [{given}]"
+            )
+
+
+def _check_power(base, exponent):
+    """Raise unless a base with dimensions has a plain number as its exponent: a
+    param's value would change the result's dimensions."""
+    if not is_numeric(exponent) and any(
+        _unit(v).dimensionality for v in np.ravel(base)
+    ):
+        raise ValueError(
+            f"{ast.unparse(exponent)} isn't a plain number: as an exponent, it needs"
+            " a dimensionless base"
+        )
 
 
 def _text(node):
@@ -637,31 +669,42 @@ class _Scope:
         if isinstance(s, Param):
             self.params[s.name] = self.param(s)
             return self.params[s.name]
-        if isinstance(s, Var) or (isinstance(s, Use) and not self.path):
-            if s.units is None:
-                raise self.error("a given submodel can't be a problem's root", s)
+        if isinstance(s, Var):
             return self.variable(s, s.units, self.declared_shape(s) or None, None)
         if isinstance(s, Use):
             if s.name not in self.args:
                 raise self.error(f"uses {s.name} is never bound", s)
-            if s.units is not None:  # a variable use, whose type is declared
+            if s.type is not None:  # not a given submodel
                 self.check_type(s, self.args[s.name])
             return self.args[s.name]
         return self.assigned(s)
 
     def check_type(self, use, value):
-        "A value bound to a variable use has its shape and dimensions, or errs where given."
-        shape = self.declared_shape(use)
+        """A value use is bound to variables, or expressions of them, of its shape and
+        dimensions, or errs where given."""
+        at, shape = self.at[use.name], self.declared_shape(use)
+        if not all(isinstance(v, Signomial) and v.vks for v in np.ravel(value)):
+            message = f"uses {use.name} takes a variable or an expression of them,"
+            message += " not a number or a guess: declare a variable and pass it"
+            raise self.error(message, at)
         if np.shape(value) != shape:
             message = f"uses {use.name} has shape {shape}"
             message += f", but is bound to shape {np.shape(value)}"
-            raise self.error(message, self.at[use.name])
-        for v in np.ravel(value):
-            given = v.units or DIMLESS_QUANTITY
-            if given.dimensionality != _dims(use.units):
-                message = f"uses {use.name} must have the same dimensions as"
-                message += f" [{use.units}], not [{f'{given.units:~}' or '-'}]"
-                raise self.error(message, self.at[use.name])
+            raise self.error(message, at)
+        try:
+            _check_dimensions(f"uses {use.name}", value, use.type)
+        except ValueError as e:
+            raise self.error(str(e), at) from None
+
+    def give(self, use, s):
+        """A root's use, bound to a variable holding the value that load's caller
+        gave it in setting s, in the units written there."""
+        try:
+            magnitude, units = _literal(s.expr, self.module.sources[s.file])
+        except _MATH_ERRORS as e:
+            raise self.error(str(e), s) from None
+        shape = np.shape(magnitude) or None
+        self.args[use.name] = self.variable(use, units, shape, None)
 
     def declared_shape(self, s):
         "The shape a variable or use declares, () for a scalar."
@@ -678,6 +721,11 @@ class _Scope:
         if s.computed:
             return self.computed(s)
         kind = self.definition.kind(s.name)
+        if s.units and kind != "expression":
+            message = "a submodel has no units"
+            if kind == "data":
+                message = f"data's units follow its number: {s.name} = 5 [{s.units}]"
+            raise self.error(message, s)
         if kind == "submodel":
             func = self.eval(s.expr.func, s)
             if isinstance(func, _Def):
@@ -693,20 +741,37 @@ class _Scope:
         if s.name in self.args:  # at the line that gave it, not this one
             message = f"{s.name} is an expression: set its inputs"
             raise self.error(message, self.at[s.name])
-        return self.eval(s.expr, s)
+        return self.stated(s, self.eval(s.expr, s))
+
+    def stated(self, s, value):
+        """A named expression's value, in the units its line states: value itself if
+        it is in them, so that another name for a variable is that variable.
+
+        gpkit makes anything times 0 a bare 0, which is 0 in any units."""
+        given = [v for v in np.ravel(value) if not isinstance(v, Numbers) or v != 0]
+        self.check_units(s, given)
+        if all(_unit(v) == qty(s.units).units for v in given):
+            return value
+        return value.to(s.units)
+
+    def check_units(self, s, value):
+        "The units s states match the dimensions its value works out to."
+        try:
+            _check_dimensions(s.name, value, _in_units(s.units))
+        except ValueError as e:
+            raise self.error(str(e), s) from None
 
     def computed(self, s):
         "computed name = expr: a variable whose Formula is evaluated before each solve."
         tree = _Tree(self.reading(s))
         try:
             formula = Formula(tree.visit(s.expr))
-            with np.errstate(all="ignore"):  # its units and shape, from inputs of 1
-                probe = evaluate(formula.ast, lambda ref: _ones(tree.inputs[ref]))
+            probe = tree.probe(formula.ast)
         except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
         self.computed_inputs.append((s, tree.inputs.values()))
-        units = f"{probe.units:~}" if hasattr(probe, "units") else None
-        return self.variable(s, units, np.shape(probe) or None, formula)
+        self.check_units(s, probe)
+        return self.variable(s, s.units, np.shape(probe) or None, formula)
 
     def value(self, key):
         "key's value: one set on it or its whole vector, else its own; None if free."
@@ -774,7 +839,6 @@ class _Scope:
 
     def variable(self, s, units, shape, value):
         "A variable this scope owns; an argument sets its value."
-        units = None if units in ("", "-") else units
         kw = {"lineage": self.path, "value": value}
         if isinstance(s, Var) and s.growth is not None:
             kw["growth"] = s.growth
@@ -840,14 +904,6 @@ class _Scope:
         if s.expr.args:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
-        for use in definition.names.values():
-            if not isinstance(use, Use) or use.units is None:
-                continue
-            given = np.ravel(args.get(use.name, ()))
-            if not all(isinstance(v, Signomial) and v.vks for v in given):
-                message = f"uses {use.name} takes a variable or an expression of them,"
-                message += " not a number or a guess: declare a variable and pass it"
-                raise self.error(message, s)
         if s.count is None:
             return self.child(s.name, definition, args, s, ())
         n = self.eval(s.count, s)
@@ -1080,6 +1136,9 @@ def _problem(module, root_def, files, settings):
     args = {name: _argument(module, s) for name, s in at.items()}
     root = _Scope(root_def, (), args, ({}, {}, {}), at)
     root.check_args(root)
+    for name, s in at.items():
+        if isinstance(use := root_def.names[name], Use):
+            root.give(use, s)
     sets = [s for s in given if isinstance(s, Set)]
     for s in sets:  # the caller's are outermost, and the last setter wins
         root.chosen[_names(s.target)] = (root, s)
@@ -1308,7 +1367,7 @@ class _Eval(ast.NodeVisitor):
     def visit_Quantity(self, node):
         "A gpkit constant, so gpkit does the arithmetic, units and all."
         value = self.visit(node.value)
-        return value if node.units == "-" else value * units(node.units)
+        return value * units(node.units) if node.units else value
 
     def visit_Name(self, node):
         return self.names[node.id]
@@ -1334,6 +1393,8 @@ class _Eval(ast.NodeVisitor):
         if op is operator.pow and any(_read_variables(right)):
             name = ast.unparse(node.right)
             raise ValueError(f"{name} is a variable: an exponent is a number or param")
+        if op is operator.pow:
+            _check_power(left, node.right)
         return op(left, right)
 
     def visit_UnaryOp(self, node):
@@ -1375,7 +1436,7 @@ class _Number(_Eval):
 
     def visit_Quantity(self, node):
         value = self.visit(node.value)
-        return value if node.units == "-" else ureg.Quantity(value, node.units)
+        return ureg.Quantity(value, node.units) if node.units else value
 
     def visit_List(self, node):
         if any(isinstance(n, Quantity) for e in node.elts for n in ast.walk(e)):
@@ -1416,6 +1477,11 @@ class _Tree(_Eval):
             raise TypeError(f"{ast.unparse(node)} can't be read in a computed value")
         return tree
 
+    def probe(self, tree):
+        "What tree works out to with every input 1: its units and shape."
+        with np.errstate(all="ignore"):
+            return evaluate(tree, lambda ref: _ones(self.inputs[ref]))
+
     visit_Name = visit_Attribute = visit_Quantity = leaf
     visit_List = visit_Dict = _Eval.generic_visit
 
@@ -1428,6 +1494,8 @@ class _Tree(_Eval):
 
     def visit_BinOp(self, node):
         children = (self.visit(node.left), self.visit(node.right))
+        if isinstance(node.op, ast.Pow):
+            _check_power(self.probe(children[0]), node.right)
         return ExprNode(_TREE_OPS[type(node.op)], children)
 
     def visit_UnaryOp(self, node):
