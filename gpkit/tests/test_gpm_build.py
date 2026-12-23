@@ -901,6 +901,12 @@ class TestExtends:
         child = "model Welded extends tanks::Tank\n  override r = 2 [m]\n"
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
 
+    def test_a_childs_param_can_make_a_parents_line_data(self, tmp_path):
+        text = "model Parent\n  L = 2*k\n"
+        text += "model Child extends Parent\n  param k = 3\n  x\n  c: x >= L\n"
+        model = build(tmp_path, text + "  minimize x\n", settings={"L": "5"})
+        assert cost(model) == pytest.approx(5)
+
     def test_an_error_on_a_parents_line_names_its_file(self, tmp_path):
         child = (
             "model Weak\n  s = 1 [MPa]\n"

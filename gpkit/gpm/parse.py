@@ -14,7 +14,7 @@ import io
 import itertools
 import keyword
 import tokenize
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from tokenize import TokenError
 
 from ..units import qty
@@ -57,8 +57,13 @@ class Statement:
     "One line of GPM: where it was written, its description, whether it overrides."
 
     line: int
+    file: str = field(default="<string>", compare=False)
     description: str = ""
     override: bool = False
+
+    def error(self, message):
+        "An error in this line, naming its file."
+        return GPMError(message, self.file, self.line)
 
 
 @dataclass(frozen=True)
@@ -333,14 +338,21 @@ class _Parser:
             raise self.error(
                 f'import "{path}": {stem!r} isn\'t a name; rename the file', ln.line
             )
-        return Import(path, self.name(toks[3]) if renamed else stem, line=ln.line)
+        name = self.name(toks[3]) if renamed else stem
+        return Import(path, name, line=ln.line, file=self.filename)
 
     def const_block(self, ln):
         toks, description = self.description(ln.tokens[1:])
         if _find(toks, "=") != 1:
             raise self.error("write const name = value", ln.line)
         expr = self.expr(toks[2:], ln.line)
-        return Assign(self.name(toks[0]), expr, line=ln.line, description=description)
+        return Assign(
+            self.name(toks[0]),
+            expr,
+            line=ln.line,
+            file=self.filename,
+            description=description,
+        )
 
     def model_block(self, ln):
         toks, description = self.description(ln.tokens[1:])
@@ -358,6 +370,7 @@ class _Parser:
             body,
             ln.end,
             line=ln.line,
+            file=self.filename,
             description=description,
         )
 
@@ -374,7 +387,7 @@ class _Parser:
             if toks[1].type != tokenize.NAME:
                 break
             mods.add(toks.pop(0).string)
-        common = {"line": ln.line, "description": description}
+        common = {"line": ln.line, "file": self.filename, "description": description}
         common["override"] = "override" in mods
         checks = mods & {"tight", "loose"}
         if len(checks) > 1:
@@ -454,7 +467,7 @@ class _Parser:
         margin = len(toks) > 1 and toks[0].string == "margin"
         if sense == "maximize" and margin and toks[1].type == tokenize.NAME:
             sense, toks = "margin", toks[1:]
-        return Objective(sense, self.expr(toks, line), line=line)
+        return Objective(sense, self.expr(toks, line), line=line, file=self.filename)
 
     maximize_statement = minimize_statement
 
