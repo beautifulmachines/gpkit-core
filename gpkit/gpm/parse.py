@@ -17,8 +17,22 @@ import tokenize
 from dataclasses import dataclass, field
 from tokenize import TokenError
 
-from ..units import qty
+from ..units import qty, ureg
 
+# the names a type may use, each with its dimensions; pint only does the arithmetic
+DIMENSIONS = {
+    name: qty(units).dimensionality
+    for name, units in {
+        "dimensionless": "", "length": "m", "mass": "kg", "time": "s",
+        "temperature": "K", "current": "A", "substance": "mol", "money": "USD",
+        "area": "m^2", "volume": "m^3", "speed": "m/s", "acceleration": "m/s^2",
+        "frequency": "Hz", "force": "N", "torque": "N*m", "energy": "J",
+        "power": "W", "pressure": "Pa", "density": "kg/m^3", "viscosity": "Pa*s",
+        "kinematic_viscosity": "m^2/s", "entropy": "J/K", "charge": "C",
+        "voltage": "V", "resistance": "ohm", "capacitance": "F", "inductance": "H",
+        "magnetic_flux": "Wb", "magnetic_field": "T",
+    }.items()
+}  # fmt: skip
 KEYWORDS = frozenset(
     ["import", "const", "model", "extends", "uses", "param", "override"]
     + ["tight", "loose", "minimize", "maximize", "computed"]
@@ -44,9 +58,17 @@ class GPMError(Exception):
 
 
 class Quantity(ast.expr):
-    "A number, list of numbers or numeric expression with its units: 0.5 [kg]."
+    'A number, list of numbers or numeric expression with its units, "" for [-].'
 
     _fields = ("value", "units")
+
+
+@dataclass(frozen=True)
+class Dimensions:
+    "A value's type: its dimensions, as written and as pint compares them."
+
+    text: str
+    dims: ureg.UnitsContainer
 
 
 # ── Definitions ──────────────────────────────────────────────────────────────
@@ -72,17 +94,17 @@ class Var(Statement):
     growth f after the units declares its growth allowance."""
 
     name: str
-    units: str  # "" when written without brackets
+    units: str  # "" when dimensionless: no brackets, or [-]
     shape: ast.expr | None
     growth: float | None = None
 
 
 @dataclass(frozen=True)
 class Use(Statement):
-    "uses name [units]: a variable owned elsewhere; with no units, a given submodel."
+    "uses name: type, a value given from outside; with no type, a given submodel."
 
     name: str
-    units: str | None
+    type: Dimensions | None
     shape: ast.expr | None
 
 
@@ -96,15 +118,17 @@ class Param(Statement):
 
 @dataclass(frozen=True)
 class Assign(Statement):
-    """name = expr, or name(count) = Model(...): what it is depends on expr's inputs.
+    """name [units] = expr, or name(count) = Model(...): what it is depends on expr's
+    inputs.  Data's units follow its number instead.
 
-    computed: written computed name = expr, a value evaluated before each solve.
+    computed: written computed name [units] = expr, evaluated before each solve.
     """
 
     name: str
     expr: ast.expr
     count: ast.expr | None = None
     computed: bool = False
+    units: str = ""  # as in Var
 
 
 @dataclass(frozen=True)
@@ -253,6 +277,21 @@ def _units(tokens):
     )
 
 
+def _spelled(dims):
+    "Dimensions as a type writes them: each name they have, else length, mass, ..."
+    names = [name for name, d in DIMENSIONS.items() if d == dims]
+    powers = (k[1:-1] + ("" if p == 1 else f"^{p:g}") for k, p in dims.items())
+    return " or ".join(names) or "*".join(powers)
+
+
+def _not_a_dimension(name):
+    "Why name can't be in a type; a unit's error says the dimension to write."
+    try:
+        return f"{name} is a unit: write its dimension, {_spelled(qty(name).dimensionality)}"
+    except AttributeError:  # pint knows no such unit
+        return f"{name} isn't a dimension, such as length or force"
+
+
 def _reserved(name):
     return name in KEYWORDS or keyword.iskeyword(name)
 
@@ -397,7 +436,9 @@ class _Parser:
             mods or unlabeled is not None
         ):
             raise self.error("an objective is a plain line of a model's body", ln.line)
-        if _find(toks, ":") is not None or unlabeled is not None:
+        head = toks[0].string
+        labeled = _find(toks, ":") is not None and head != "uses"
+        if labeled or unlabeled is not None:
             return self.constraint(toks, ln, check, common, unlabeled)
         if ln.block:
             raise self.error("an indented block follows only a group's label", ln.line)
@@ -405,13 +446,15 @@ class _Parser:
             raise self.error(f"{check} is written before a constraint's label", ln.line)
         if any(tok.string in ("<=", ">=", "==") for _, tok in _depth0(toks)):
             raise self.error("a constraint needs a label: write name: ...", ln.line)
-        head = toks[0].string
         if head == "computed":
             eq = _find(toks, "=")
-            if eq != 2:
-                raise self.error("computed is written computed name = value", ln.line)
-            expr = self.expr(toks[3:], ln.line)
-            return Assign(self.name(toks[1]), expr, computed=True, **common)
+            name, units, shape = self.declared(toks[1:eq], ln.line)
+            if eq is None or shape is not None:
+                raise self.error(
+                    "computed is written computed name [units] = value", ln.line
+                )
+            expr = self.expr(toks[eq + 1 :], ln.line)
+            return Assign(name, expr, computed=True, units=units, **common)
         if head in ("uses", "param", "minimize", "maximize"):
             return getattr(self, f"{head}_statement")(toks, common)
         eq = _find(toks, "=")
@@ -450,10 +493,49 @@ class _Parser:
                     "growth is followed by a number: growth 0.1", common["line"]
                 )
             growth, toks = float(toks[-1].string), toks[:-2]
-        return Var(*self.declared(toks, common["line"], var=True), growth, **common)
+        return Var(*self.declared(toks, common["line"]), growth, **common)
 
     def uses_statement(self, toks, common):
-        return Use(*self.declared(toks[1:], common["line"]), **common)
+        "uses name: type, or uses name for a submodel."
+        line, colon = common["line"], _find(toks, ":")
+        name, units, shape = self.declared(toks[1:colon], line)
+        if toks[1:colon][-1].string == "]":
+            wanted = _spelled(qty(units).dimensionality)
+            raise self.error(f"a use states a type, not units: {name}: {wanted}", line)
+        given = None if colon is None else self.type(toks[colon + 1 :], line)
+        return Use(name, given, shape, **common)
+
+    def type(self, toks, line):
+        "A value's type: dimension names and 1, combined with *, /, ^ and parentheses."
+        return Dimensions(_units(toks), self.dimensions(self.expr(toks, line), line))
+
+    def dimensions(self, node, line):
+        "The dimensions a type's expression works out to."
+        if isinstance(node, ast.Name):
+            if node.id not in DIMENSIONS:
+                raise self.error(_not_a_dimension(node.id), line)
+            return DIMENSIONS[node.id]
+        if isinstance(node, ast.Constant) and node.value == 1:
+            return DIMENSIONS["dimensionless"]
+        if isinstance(node, ast.BinOp):
+            op, right = node.op, node.right
+            if isinstance(op, ast.Mult):
+                return self.dimensions(node.left, line) * self.dimensions(right, line)
+            if isinstance(op, ast.Div):
+                return self.dimensions(node.left, line) / self.dimensions(right, line)
+            sign = -1 if isinstance(getattr(right, "op", None), ast.USub) else 1
+            power = getattr(right, "operand", right)
+            if (
+                isinstance(op, ast.Pow)
+                and isinstance(power, ast.Constant)
+                and power.value != 0
+            ):
+                return self.dimensions(node.left, line) ** (sign * power.value)
+        raise self.error(
+            "a type is dimension names, and 1, combined with *, / and ^ a number,"
+            " such as mass/energy",
+            line,
+        )
 
     def param_statement(self, toks, common):
         if _find(toks, "=") != 2:
@@ -472,22 +554,24 @@ class _Parser:
     maximize_statement = minimize_statement
 
     def assignment(self, lhs, rhs, common):
-        "name = expr, name(count) = Model(...), or path = expr, such as x[0] = 1."
+        """name [units] = expr, name(count) = Model(...), or path = expr, such as
+        x[0] = 1."""
         line, expr = common["line"], self.expr(rhs, common["line"])
-        if len(lhs) == 1:
-            return Assign(self.name(lhs[0]), expr, **common)
-        if lhs[1].string == "(" and _closing(lhs, 1) == len(lhs) - 1:
-            count = self.expr(lhs[2:-1], line)
-            return Assign(self.name(lhs[0]), expr, count, **common)
+        index = len(lhs) > 1 and lhs[1].string == "[" and lhs[1].start == lhs[0].end
+        if not index and _find(lhs, ".") is None:
+            name, units, count = self.declared(lhs, line)
+            return Assign(name, expr, count, units=units, **common)
         if common["override"]:
             raise self.error("override changes a declaration, not a value", line)
         return Set(self.target(lhs, line), expr, **common)
 
     def units(self, toks, line):
-        """A units bracket's text as written, once it reads as units: a file is
-        well-formed whether or not its model is used."""
+        """A units bracket's text as written, "" for [-], once it reads as units: a
+        file is well-formed whether or not its model is used."""
         text = _units(toks)
-        if text not in ("", "-"):
+        if text == "-":
+            return ""
+        if text:
             try:
                 qty(text)
             # what pint raises for text it can't read: m^^3, m**, 3 m, flurbs, m^x
@@ -495,10 +579,10 @@ class _Parser:
                 raise self.error(f"[{text}] isn't units", line) from None
         return text
 
-    def declared(self, toks, line, var=False):
+    def declared(self, toks, line):
         """(name, units, shape) from name, name [units] or name(shape) [units]: with
         no space before it, a bracket is an index."""
-        i, shape, units = 1, None, None
+        i, shape, units = 1, None, ""
         if i < len(toks) and toks[i].string == "(":
             end = _closing(toks, i)
             shape, i = self.expr(toks[i + 1 : end], line), end + 1
@@ -517,7 +601,7 @@ class _Parser:
                 " is name = value, and a constraint is label: relation",
                 line,
             )
-        return self.name(toks[0]), ("" if var and units is None else units), shape
+        return self.name(toks[0]), units, shape
 
     # ── Names ────────────────────────────────────────────────────────────
 
@@ -638,7 +722,7 @@ class _Units(ast.NodeTransformer):
         if key not in self.units:
             return node
         if not _numeric(node.value):
-            units = self.units[key]
+            units = self.units[key] or "-"
             raise self.parser.error(
                 f"units [{units}] follow a number, such as 0.5 [{units}];"
                 " to index, write x[i] with no space",
