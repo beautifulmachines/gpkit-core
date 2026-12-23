@@ -1146,8 +1146,28 @@ class TestErrors:
     def test_a_use_takes_no_number(self, tmp_path, volume):
         "What a use names is declared somewhere: only a root's use has a value of its own."
         text = FIRST_LOOK.replace("V = V", f"V = {volume}")
-        with pytest.raises(GPMError, match="uses V takes a variable: declare one"):
+        with pytest.raises(GPMError, match="uses V takes a variable .*, not a number"):
             build(tmp_path, text, materials=MATERIALS)
+
+    @pytest.mark.parametrize("guess", ["exp_guess(r, 1)", "guess({r: 0.5, r^2: 0.5})"])
+    @pytest.mark.parametrize("given", ["{guess}", "named"])
+    def test_a_use_takes_no_guess(self, tmp_path, guess, given):
+        "A guess stays in the constraint that needs it."
+        text = f"""\
+            model Part
+              uses q [-]
+              x
+              c: x*q >= 1
+            model M
+              r
+              cap: r <= 2
+              named = {guess}
+              part = Part(q = {given.format(guess=guess)})
+              minimize part.x
+            """
+        with pytest.raises(GPMError, match="uses q takes .* or a guess") as err:
+            build(tmp_path, text, "M")
+        assert err.value.line == 9
 
     @pytest.mark.parametrize(
         ("given", "expected"),
@@ -1183,6 +1203,56 @@ class TestErrors:
             assert err.value.line == 10
         else:
             assert cost(build(tmp_path, text, "M")) == pytest.approx(expected, rel=1e-4)
+
+    @pytest.mark.parametrize(
+        ("use", "given", "match"),
+        [
+            ("q [lbf]", "F", None),
+            ("q [lbf]", "F + G", None),
+            ("q [-]", "F/G", None),
+            ("q [kg]", "F", r"same dimensions as \[kg\], not \[N\] \(in part\)"),
+            ("q [kg]", "F + G", r"same dimensions as \[kg\], not \[N\]"),
+            ("q [-]", "F", r"same dimensions as \[-\], not \[N\]"),
+            ("q [N]", "F/G", r"same dimensions as \[N\], not \[-\]"),
+            ("q(2) [N]", "[F, F*L]", r"same dimensions as \[N\], not \[m \* N\]"),
+            ("q(2) [N]", "F", r"q has shape \(2,\), but is bound to shape \(\)"),
+        ],
+    )
+    def test_a_use_takes_its_declared_type(self, tmp_path, use, given, match):
+        "Its dimensions and shape, in any units; an error is at the line that gives it."
+        text = f"""\
+            model Part
+              uses {use}
+              x [m]
+              c: x >= 1 [m]
+            model M
+              F = 3 [N]
+              G = 1 [N]
+              L = 1 [m]
+              part = Part(q = {given})
+              minimize part.x
+            """
+        if match is None:
+            assert cost(build(tmp_path, text, "M")) == pytest.approx(1)
+        else:
+            with pytest.raises(GPMError, match=match) as err:
+                build(tmp_path, text, "M")
+            assert err.value.line == 9
+
+    def test_a_use_keeps_its_owners_units(self, tmp_path):
+        text = """\
+            model Wing
+              uses W [lbf]
+              S [m^2]
+              c: S >= W/(1000 [N/m^2])
+            model Plane
+              W = 9000 [N]
+              wing = Wing(W = W)
+              minimize wing.S
+            """
+        model = build(tmp_path, text, "Plane")
+        assert cost(model) == pytest.approx(9)
+        assert model.to_ir()["variables"]["W"]["units"] == "N"
 
     def test_an_argument_names_something_declared(self, tmp_path):
         with pytest.raises(GPMError, match="SphericalTank has no q to set"):

@@ -33,7 +33,15 @@ from ..constraints.loose import Loose
 from ..constraints.tight import Tight
 from ..margin_objective import MarginObjective
 from ..model import Model
-from ..nomials import ArrayVariable, NomialArray, Variable, exp_guess, guess
+from ..nomials import (
+    ArrayVariable,
+    NomialArray,
+    Signomial,
+    Variable,
+    exp_guess,
+    guess,
+)
+from ..nomials.map import DIMLESS_QUANTITY
 from ..units import units, ureg
 from ..util.small_classes import Numbers
 from ..varkey import growth_fraction_name
@@ -636,17 +644,24 @@ class _Scope:
         if isinstance(s, Use):
             if s.name not in self.args:
                 raise self.error(f"uses {s.name} is never bound", s)
-            value = self.args[s.name]
-            if s.units is not None:  # a variable use, whose shape is declared
-                shape = self.declared_shape(s)
-                if np.shape(value) != shape:
-                    raise self.error(
-                        f"uses {s.name} has shape {shape},"
-                        f" but is bound to shape {np.shape(value)}",
-                        s,
-                    )
-            return value
+            if s.units is not None:  # a variable use, whose type is declared
+                self.check_type(s, self.args[s.name])
+            return self.args[s.name]
         return self.assigned(s)
+
+    def check_type(self, use, value):
+        "A value bound to a variable use has its shape and dimensions, or errs where given."
+        shape = self.declared_shape(use)
+        if np.shape(value) != shape:
+            message = f"uses {use.name} has shape {shape}"
+            message += f", but is bound to shape {np.shape(value)}"
+            raise self.error_at(message, self.at[use.name])
+        for v in np.ravel(value):
+            given = v.units or DIMLESS_QUANTITY
+            if given.dimensionality != _dims(use.units):
+                message = f"uses {use.name} must have the same dimensions as"
+                message += f" [{use.units}], not [{f'{given.units:~}' or '-'}]"
+                raise self.error_at(message, self.at[use.name])
 
     def declared_shape(self, s):
         "The shape a variable or use declares, () for a scalar."
@@ -829,9 +844,12 @@ class _Scope:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
         for use in definition.body()[0]:
-            takes_variable = isinstance(use, Use) and use.units is not None
-            if takes_variable and not all(_read_variables(args.get(use.name, ()))):
-                message = f"uses {use.name} takes a variable: declare one and pass it"
+            if not isinstance(use, Use) or use.units is None:
+                continue
+            given = np.ravel(args.get(use.name, ()))
+            if not all(isinstance(v, Signomial) and v.vks for v in given):
+                message = f"uses {use.name} takes a variable or an expression of them,"
+                message += " not a number or a guess: declare a variable and pass it"
                 raise self.error(message, s)
         if s.count is None:
             return self.child(s.name, definition, args, s, ())
