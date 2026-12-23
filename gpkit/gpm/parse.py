@@ -13,25 +13,23 @@ import ast
 import io
 import itertools
 import keyword
+import re
 import tokenize
 from dataclasses import dataclass, field
 from tokenize import TokenError
 
 from ..units import qty, ureg
 
-# the names a type may use, each with its dimensions; pint only does the arithmetic
-DIMENSIONS = {
-    name: qty(units).dimensionality
-    for name, units in {
-        "dimensionless": "", "length": "m", "mass": "kg", "time": "s",
-        "temperature": "K", "current": "A", "substance": "mol", "money": "USD",
-        "area": "m^2", "volume": "m^3", "speed": "m/s", "acceleration": "m/s^2",
-        "frequency": "Hz", "force": "N", "torque": "N*m", "energy": "J",
-        "power": "W", "pressure": "Pa", "density": "kg/m^3", "viscosity": "Pa*s",
-        "kinematic_viscosity": "m^2/s", "entropy": "J/K", "charge": "C",
-        "voltage": "V", "resistance": "ohm", "capacitance": "F", "inductance": "H",
-        "magnetic_flux": "Wb", "magnetic_field": "T",
-    }.items()
+# the names a type may use, each with its dimensions, which pint works out
+DIMENSIONS = {"dimensionless": ureg.UnitsContainer()} | {
+    name: ureg.get_dimensionality(f"[{name}]")
+    for name in (
+        "length", "mass", "time", "temperature", "current", "substance", "money",
+        "area", "volume", "speed", "acceleration", "frequency",
+        "force", "torque", "energy", "power", "pressure", "density", "viscosity",
+        "kinematic_viscosity", "entropy", "charge", "voltage", "resistance",
+        "capacitance", "inductance", "magnetic_flux", "magnetic_field",
+    )
 }  # fmt: skip
 KEYWORDS = frozenset(
     ["import", "const", "model", "extends", "uses", "param", "override"]
@@ -46,6 +44,9 @@ _ALLOWED = (
     ast.BinOp, ast.UnaryOp, ast.Call, ast.keyword, ast.List, ast.Dict, ast.Compare,
     ast.Load, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.USub, ast.UAdd,
     ast.LtE, ast.GtE, ast.Eq,
+)  # fmt: skip
+_ALLOWED_IN_TYPE = (
+    ast.Name, ast.Constant, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop, ast.Load
 )  # fmt: skip
 
 
@@ -507,35 +508,23 @@ class _Parser:
 
     def type(self, toks, line):
         "A value's type: dimension names and 1, combined with *, /, ^ and parentheses."
-        return Dimensions(_units(toks), self.dimensions(self.expr(toks, line), line))
-
-    def dimensions(self, node, line):
-        "The dimensions a type's expression works out to."
-        if isinstance(node, ast.Name):
-            if node.id not in DIMENSIONS:
-                raise self.error(_not_a_dimension(node.id), line)
-            return DIMENSIONS[node.id]
-        if isinstance(node, ast.Constant) and node.value == 1:
-            return DIMENSIONS["dimensionless"]
-        if isinstance(node, ast.BinOp):
-            op, right = node.op, node.right
-            if isinstance(op, ast.Mult):
-                return self.dimensions(node.left, line) * self.dimensions(right, line)
-            if isinstance(op, ast.Div):
-                return self.dimensions(node.left, line) / self.dimensions(right, line)
-            sign = -1 if isinstance(getattr(right, "op", None), ast.USub) else 1
-            power = getattr(right, "operand", right)
-            if (
-                isinstance(op, ast.Pow)
-                and isinstance(power, ast.Constant)
-                and power.value != 0
-            ):
-                return self.dimensions(node.left, line) ** (sign * power.value)
-        raise self.error(
-            "a type is dimension names, and 1, combined with *, / and ^ a number,"
-            " such as mass/energy",
-            line,
-        )
+        tree = self.expr(toks, line)
+        names = [n.id for n in ast.walk(tree) if isinstance(n, ast.Name)]
+        if unknown := [name for name in names if name not in DIMENSIONS]:
+            raise self.error(_not_a_dimension(unknown[0]), line)
+        text = _units(toks)
+        try:
+            if not all(isinstance(n, _ALLOWED_IN_TYPE) for n in ast.walk(tree)):
+                raise ValueError
+            pint_text = re.sub(r"\b[a-z]\w*", r"[\g<0>]", text)
+            dims = ureg.get_dimensionality(pint_text.replace("[dimensionless]", "1"))
+        except (ValueError, TypeError, ArithmeticError):  # 2*length, length + mass
+            raise self.error(
+                "a type is dimension names, and 1, combined with *, / and ^ a number,"
+                " such as mass/energy",
+                line,
+            ) from None
+        return Dimensions(text, dims)
 
     def param_statement(self, toks, common):
         if _find(toks, "=") != 2:

@@ -61,10 +61,15 @@ from .parse import (
     parse,
 )
 
+_RELATIONS = {ast.LtE: operator.le, ast.GtE: operator.ge, ast.Eq: operator.eq}
+_OP_NAMES = {
+    ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div", ast.Pow: "pow"
+}  # fmt: skip
+# what a GP expression may apply; a computed value's may also subtract, and FUNCTIONS
 _OPS = {
-    ast.Add: operator.add, ast.Mult: operator.mul, ast.Div: operator.truediv,
-    ast.Pow: operator.pow, ast.LtE: operator.le, ast.GtE: operator.ge,
-    ast.Eq: operator.eq,
+    "add": operator.add, "mul": operator.mul, "div": operator.truediv,
+    "pow": operator.pow, "neg": operator.neg, "index": operator.getitem,
+    "sum": operator.methodcaller("sum"),
 }  # fmt: skip
 _BUILTINS = {"pi": pi}
 # what an expression that can't be evaluated raises, to be told with its line
@@ -368,17 +373,6 @@ def _unit(value):
     return getattr(unit, "units", unit)
 
 
-def _check_dimensions(name, value, wanted):
-    "Raise unless value, element by element, has the dimensions wanted."
-    for v in np.ravel(value):
-        unit = _unit(v)
-        if unit.dimensionality != wanted.dims:
-            given = f"{unit:~C}".replace("**", "^") or "-"
-            raise ValueError(
-                f"{name} must have the dimensions of {wanted.text}, not [{given}]"
-            )
-
-
 def _check_power(base, exponent):
     """Raise unless a base with dimensions has a plain number as its exponent: a
     param's value would change the result's dimensions."""
@@ -674,9 +668,12 @@ class _Scope:
         if isinstance(s, Use):
             if s.name not in self.args:
                 raise self.error(f"uses {s.name} is never bound", s)
+            value = self.args[s.name]
+            if not self.path:  # load's caller gives a root's use a number
+                value = self.data(s, self.at[s.name])
             if s.type is not None:  # not a given submodel
-                self.check_type(s, self.args[s.name])
-            return self.args[s.name]
+                self.check_type(s, value)
+            return value
         return self.assigned(s)
 
     def check_type(self, use, value):
@@ -691,20 +688,16 @@ class _Scope:
             message = f"uses {use.name} has shape {shape}"
             message += f", but is bound to shape {np.shape(value)}"
             raise self.error(message, at)
-        try:
-            _check_dimensions(f"uses {use.name}", value, use.type)
-        except ValueError as e:
-            raise self.error(str(e), at) from None
+        self.check_dimensions(f"uses {use.name}", value, use.type, at)
 
-    def give(self, use, s):
-        """A root's use, bound to a variable holding the value that load's caller
-        gave it in setting s, in the units written there."""
-        try:
-            magnitude, units = _literal(s.expr, self.module.sources[s.file])
-        except _MATH_ERRORS as e:
-            raise self.error(str(e), s) from None
-        shape = np.shape(magnitude) or None
-        self.args[use.name] = self.variable(use, units, shape, None)
+    def check_dimensions(self, name, value, wanted, s):
+        "value, element by element, has the dimensions wanted, or errs at line s."
+        for v in np.ravel(value):
+            unit = _unit(v)
+            if unit.dimensionality != wanted.dims:
+                given = f"{unit:~C}".replace("**", "^") or "-"
+                message = f"{name} must have the dimensions of {wanted.text}"
+                raise self.error(f"{message}, not [{given}]", s)
 
     def declared_shape(self, s):
         "The shape a variable or use declares, () for a scalar."
@@ -733,15 +726,19 @@ class _Scope:
         if s.count is not None:
             raise self.error("an array places a model: name(N) = Model(...)", s)
         if kind == "data":
-            try:
-                magnitude, units = _literal(s.expr, self.reading(s))
-            except _MATH_ERRORS as e:
-                raise self.error(str(e), s) from None
-            return self.variable(s, units, np.shape(magnitude) or None, magnitude)
+            return self.data(s, s)
         if s.name in self.args:  # at the line that gave it, not this one
             message = f"{s.name} is an expression: set its inputs"
             raise self.error(message, self.at[s.name])
         return self.stated(s, self.eval(s.expr, s))
+
+    def data(self, s, written):
+        "The variable s declares, with the value and units that line `written` gives."
+        try:
+            magnitude, units = _literal(written.expr, self.reading(written))
+        except _MATH_ERRORS as e:
+            raise self.error(str(e), written) from None
+        return self.variable(s, units, np.shape(magnitude) or None, magnitude)
 
     def stated(self, s, value):
         """A named expression's value, in the units its line states: value itself if
@@ -749,17 +746,10 @@ class _Scope:
 
         gpkit makes anything times 0 a bare 0, which is 0 in any units."""
         given = [v for v in np.ravel(value) if not isinstance(v, Numbers) or v != 0]
-        self.check_units(s, given)
+        self.check_dimensions(s.name, given, _in_units(s.units), s)
         if all(_unit(v) == qty(s.units).units for v in given):
             return value
         return value.to(s.units)
-
-    def check_units(self, s, value):
-        "The units s states match the dimensions its value works out to."
-        try:
-            _check_dimensions(s.name, value, _in_units(s.units))
-        except ValueError as e:
-            raise self.error(str(e), s) from None
 
     def computed(self, s):
         "computed name = expr: a variable whose Formula is evaluated before each solve."
@@ -770,7 +760,7 @@ class _Scope:
         except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
         self.computed_inputs.append((s, tree.inputs.values()))
-        self.check_units(s, probe)
+        self.check_dimensions(s.name, probe, _in_units(s.units), s)
         return self.variable(s, s.units, np.shape(probe) or None, formula)
 
     def value(self, key):
@@ -1025,7 +1015,7 @@ class _Scope:
         try:
             self.check_nonzero("left", left)
             self.check_nonzero("right", right)
-            c = _OPS[type(op)](left, right)
+            c = _RELATIONS[type(op)](left, right)
         except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
         if isinstance(c, bool):  # == on a posynomial compares; only a monomial builds
@@ -1136,9 +1126,6 @@ def _problem(module, root_def, files, settings):
     args = {name: _argument(module, s) for name, s in at.items()}
     root = _Scope(root_def, (), args, ({}, {}, {}), at)
     root.check_args(root)
-    for name, s in at.items():
-        if isinstance(use := root_def.names[name], Use):
-            root.give(use, s)
     sets = [s for s in given if isinstance(s, Set)]
     for s in sets:  # the caller's are outermost, and the last setter wins
         root.chosen[_names(s.target)] = (root, s)
@@ -1379,27 +1366,37 @@ class _Eval(ast.NodeVisitor):
         return base.part(node.attr)
 
     def visit_Subscript(self, node):
-        return self.visit(node.value)[self.visit(node.slice)]
+        idx = _Eval(self.names).visit(node.slice)
+        return self.apply("index", self.visit(node.value), idx)
 
     def visit_Slice(self, node):
         parts = (node.lower, node.upper, node.step)
         return slice(*(None if p is None else self.visit(p) for p in parts))
 
+    def apply(self, op, *values):
+        "An operation's result."
+        if op not in _OPS:
+            name = "subtraction" if op == "sub" else op
+            raise ValueError(f"{name} isn't GP-compatible")
+        return _OPS[op](*values)
+
+    def probe(self, value):
+        "Something with value's units."
+        return value
+
     def visit_BinOp(self, node):
-        op = _OPS.get(type(node.op))
-        if op is None:
-            raise ValueError("subtraction isn't GP-compatible")
         left, right = self.visit(node.left), self.visit(node.right)
-        if op is operator.pow and any(_read_variables(right)):
-            name = ast.unparse(node.right)
-            raise ValueError(f"{name} is a variable: an exponent is a number or param")
-        if op is operator.pow:
-            _check_power(left, node.right)
-        return op(left, right)
+        if isinstance(node.op, ast.Pow):
+            if any(_read_variables(right)):
+                name = ast.unparse(node.right)
+                message = f"{name} is a variable: an exponent is a number or param"
+                raise ValueError(message)
+            _check_power(self.probe(left), node.right)
+        return self.apply(_OP_NAMES[type(node.op)], left, right)
 
     def visit_UnaryOp(self, node):
         value = self.visit(node.operand)
-        return -value if isinstance(node.op, ast.USub) else value
+        return self.apply("neg", value) if isinstance(node.op, ast.USub) else value
 
     def visit_List(self, node):
         return np.array([self.visit(e) for e in node.elts])
@@ -1412,16 +1409,16 @@ class _Eval(ast.NodeVisitor):
 
     def visit_Call(self, node):
         name = getattr(node.func, "id", None)
-        if name in FUNCTIONS:
-            raise ValueError(f"{name} isn't GP-compatible")
+        one = len(node.args) == 1 and not node.keywords
+        if one and (name == "sum" or name in FUNCTIONS):
+            return self.apply(name, self.visit(node.args[0]))
         if name == "linspace" and len(node.args) == 3 and not node.keywords:
             args = [self.visit(a) for a in node.args]
             if not all(isinstance(a, int | float) for a in args):
                 raise ValueError("linspace takes numbers: linspace(start, stop, N)")
             return np.linspace(*args)
-        if name in ("sum", "guess") and len(node.args) == 1 and not node.keywords:
-            arg = self.visit(node.args[0])
-            return arg.sum() if name == "sum" else guess(arg)
+        if one and name == "guess":
+            return guess(self.visit(node.args[0]))
         if name == "exp_guess" and len(node.args) == 2 and not node.keywords:
             return exp_guess(*(self.visit(a) for a in node.args))
         raise ValueError(f"{ast.unparse(node.func)} isn't a GPM function")
@@ -1442,15 +1439,6 @@ class _Number(_Eval):
         if any(isinstance(n, Quantity) for e in node.elts for n in ast.walk(e)):
             raise ValueError("a list's units follow it: [1, 2] [m]")
         return super().visit_List(node)
-
-
-_TREE_OPS = {
-    ast.Add: "add",
-    ast.Sub: "sub",
-    ast.Mult: "mul",
-    ast.Div: "div",
-    ast.Pow: "pow",
-}
 
 
 def _ones(key):
@@ -1482,30 +1470,14 @@ class _Tree(_Eval):
         with np.errstate(all="ignore"):
             return evaluate(tree, lambda ref: _ones(self.inputs[ref]))
 
-    visit_Name = visit_Attribute = visit_Quantity = leaf
+    def apply(self, op, *values):
+        return ExprNode(op, values)
+
+    visit_Constant = visit_Name = visit_Attribute = visit_Quantity = leaf
     visit_List = visit_Dict = _Eval.generic_visit
 
-    def visit_Constant(self, node):
-        return ConstNode(node.value)
-
-    def visit_Subscript(self, node):
-        idx = _Eval(self.names).visit(node.slice)
-        return ExprNode("index", (self.visit(node.value), idx))
-
-    def visit_BinOp(self, node):
-        children = (self.visit(node.left), self.visit(node.right))
-        if isinstance(node.op, ast.Pow):
-            _check_power(self.probe(children[0]), node.right)
-        return ExprNode(_TREE_OPS[type(node.op)], children)
-
-    def visit_UnaryOp(self, node):
-        value = self.visit(node.operand)
-        return ExprNode("neg", (value,)) if isinstance(node.op, ast.USub) else value
-
     def visit_Call(self, node):
-        name = getattr(node.func, "id", None)
-        if (name in FUNCTIONS or name == "sum") and len(node.args) == 1:
-            return ExprNode(name, (self.visit(node.args[0]),))
-        raise ValueError(
-            f"{ast.unparse(node.func)} can't be called in a computed value"
-        )
+        if getattr(node.func, "id", None) not in {"sum", *FUNCTIONS}:
+            name = ast.unparse(node.func)
+            raise ValueError(f"{name} can't be called in a computed value")
+        return super().visit_Call(node)
