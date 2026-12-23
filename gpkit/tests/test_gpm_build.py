@@ -1146,8 +1146,28 @@ class TestErrors:
     def test_a_use_takes_no_number(self, tmp_path, volume):
         "What a use names is declared somewhere: only a root's use has a value of its own."
         text = FIRST_LOOK.replace("V = V", f"V = {volume}")
-        with pytest.raises(GPMError, match="uses V takes a variable: declare one"):
+        with pytest.raises(GPMError, match="uses V takes a variable .*, not a number"):
             build(tmp_path, text, materials=MATERIALS)
+
+    @pytest.mark.parametrize("guess", ["exp_guess(r, 1)", "guess({r: 0.5, r^2: 0.5})"])
+    @pytest.mark.parametrize("given", ["{guess}", "named"])
+    def test_a_use_takes_no_guess(self, tmp_path, guess, given):
+        "A guess stays in the constraint that needs it."
+        text = f"""\
+            model Part
+              uses q [-]
+              x
+              c: x*q >= 1
+            model M
+              r
+              cap: r <= 2
+              named = {guess}
+              part = Part(q = {given.format(guess=guess)})
+              minimize part.x
+            """
+        with pytest.raises(GPMError, match="uses q takes .* or a guess") as err:
+            build(tmp_path, text, "M")
+        assert err.value.line == 9
 
     @pytest.mark.parametrize(
         ("given", "expected"),

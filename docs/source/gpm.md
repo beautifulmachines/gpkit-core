@@ -141,7 +141,8 @@ which. In `pipe = Pipe(Q = 2*Q_in, eps = 0.05 [mm], N = 10)`, where `Pipe` decla
 
 Every use must be bound; a model with unbound uses runs only as the root. A use takes a
 variable, or an expression of them, and never a bare number: declare `V = 20 [m/s]` and pass it,
-`Leg(V = V)`.
+`Leg(V = V)`. Nor does it take a `guess` or `exp_guess`: write the guess in a constraint on a
+variable, and pass the variable.
 
 A declaration's units fix its dimensions, and are the units its variable is shown in. A use has no
 variable of its own, so what it's given must have its dimensions and shape, but is shown in its
@@ -399,7 +400,7 @@ Building a model is an error, with a message that names the file, line and path,
 - a signomial constraint has no guess, or is an equality;
 - a constraint outside a group has no label;
 - a child reuses a parent's name without `override`, or `override` matches nothing;
-- a use is left unbound, or is given a number or a value of other dimensions or shape;
+- a use is left unbound, or is given a number, a guess, or a value of other dimensions or shape;
 - a value is set on a path that doesn't exist, or on a computed value or named expression;
 - a computed value has an input that isn't fixed;
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;

@@ -33,7 +33,14 @@ from ..constraints.loose import Loose
 from ..constraints.tight import Tight
 from ..margin_objective import MarginObjective
 from ..model import Model
-from ..nomials import ArrayVariable, NomialArray, Variable, exp_guess, guess
+from ..nomials import (
+    ArrayVariable,
+    NomialArray,
+    Signomial,
+    Variable,
+    exp_guess,
+    guess,
+)
 from ..nomials.map import DIMLESS_QUANTITY
 from ..units import units, ureg
 from ..util.small_classes import Numbers
@@ -837,9 +844,12 @@ class _Scope:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
         for use in definition.body()[0]:
-            takes_variable = isinstance(use, Use) and use.units is not None
-            if takes_variable and not all(_read_variables(args.get(use.name, ()))):
-                message = f"uses {use.name} takes a variable: declare one and pass it"
+            if not isinstance(use, Use) or use.units is None:
+                continue
+            given = np.ravel(args.get(use.name, ()))
+            if not all(isinstance(v, Signomial) and v.vks for v in given):
+                message = f"uses {use.name} takes a variable or an expression of them,"
+                message += " not a number or a guess: declare a variable and pass it"
                 raise self.error(message, s)
         if s.count is None:
             return self.child(s.name, definition, args, s, ())
