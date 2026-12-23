@@ -162,8 +162,9 @@ class _Def:
 
     def ndim(self, name):
         "How many axes name is declared with, read from its syntax."
-        shape = getattr(self.names.get(name), "shape", None)
-        if shape is None:
+        s = self.names.get(name)
+        shape = getattr(s, "shape", None)
+        if shape is None or s.name != name:  # growth's fraction is one number
             return 0
         return len(shape.elts) if isinstance(shape, ast.Tuple) else 1
 
@@ -286,7 +287,7 @@ def _is_data(expr, named):
         if isinstance(node, ast.Attribute | ast.Subscript | ast.Dict):
             return False
         if node in called:
-            if node.id not in ("linspace", "sum"):
+            if getattr(node, "id", None) not in ("linspace", "sum"):
                 return False
         elif isinstance(node, ast.Name) and node.id in named:
             param = named[node.id]
