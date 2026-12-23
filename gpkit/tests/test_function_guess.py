@@ -5,8 +5,9 @@ from itertools import pairwise
 import numpy as np
 import pytest
 
-from gpkit import Model, Variable, VectorVariable, exp_guess, pi
+from gpkit import Model, Variable, VectorVariable, exp_guess, pi, units
 from gpkit.constraints.set import keyed_constraints
+from gpkit.constraints.tight import Tight
 from gpkit.display.render import LATEX, render
 from gpkit.exceptions import InvalidGPConstraint
 from gpkit.tests.test_gpm_build import build
@@ -79,6 +80,20 @@ class TestShield:
         sol = m.localsolve(solver=solver, verbosity=0, reltol=1e-2)
         assert sol.sens.variables[v["t"]] == pytest.approx(0, abs=1e-6)
         assert sol.sens.variables["mu"] == pytest.approx(-1, abs=1e-6)
+
+    @pytest.mark.parametrize("t_min", [0.1, 2])
+    def test_tight_compares_with_its_exact_value(self, solver, t_min):
+        "Tight where the dose limit sets t, 1.359 m, and loose where t_min does."
+        _, dose, v = shield()
+        m = Model(v["t"], [Tight([dose]), v["t"] >= t_min * units("m")])
+        sol = m.localsolve(solver=solver, verbosity=0)
+        warnings = sol.meta["warnings"].get("Unexpectedly Loose Constraints", [])
+        if t_min == 0.1:
+            assert not warnings
+        else:
+            (warn,) = warnings
+            expected = 1 - np.exp(LN_K - MU * t_min)
+            assert warn["value"] == pytest.approx(expected, rel=1e-6)
 
     def test_a_guess_far_too_low_overflows_clearly(self, solver):
         m, _, _ = shield(guess=1)
