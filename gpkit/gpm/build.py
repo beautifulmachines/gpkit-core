@@ -30,6 +30,7 @@ from ..ast_nodes import (
     variables_of,
 )
 from ..constraints.loose import Loose
+from ..constraints.set import constraint_varkeys
 from ..constraints.tight import Tight
 from ..margin_objective import MarginObjective
 from ..model import Model
@@ -505,6 +506,15 @@ class _Reading:
         return self.module[name]
 
 
+class _LocalReading(_Reading):
+    "A scope as its own report section reads it: a stand-in for each local name."
+
+    def __getitem__(self, name):
+        if name in self.scope.stand_ins:
+            return self.scope.stand_ins[name]
+        return super().__getitem__(name)
+
+
 class _Array:
     "A placed array of submodels: points[2] is one, points.x is x across them."
 
@@ -561,6 +571,7 @@ class _Scope:
         self.at = at or {}
         self.statements = definition.names
         self.children, self.resolved = {}, {}
+        self.stand_ins = {}  # for its report section: write
         self.own = {}  # each key this scope owns, and the line declaring it
         self.resolving, self.computed_inputs, self.sets = [], [], []
         self.params, self.bindings = {}, {}  # each param's value; each use's path
@@ -962,10 +973,10 @@ class _Scope:
             return ".".join((*self.path, node.id))
         return None
 
-    def eval(self, node, s):
+    def eval(self, node, s, reading=_Reading):
         "node's value, read in this scope, for statement s."
         try:
-            return _Eval(self.reading(s)).visit(node)
+            return _Eval(reading(self, self.module.sources[s.file])).visit(node)
         except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
 
@@ -1018,15 +1029,8 @@ class _Scope:
         "A constraint, wrapped in what its check, or its group's, says it should be."
         if s.check and group_check and s.check != group_check:
             raise self.error("a constraint is tight or loose, not both", s)
-        (op,), (right,) = s.expr.ops, s.expr.comparators
         check = s.check or group_check
-        left, right = self.eval(s.expr.left, s), self.eval(right, s)
-        try:
-            self.check_nonzero("left", left)
-            self.check_nonzero("right", right)
-            c = _RELATIONS[type(op)](left, right)
-        except _MATH_ERRORS as e:
-            raise self.error(str(e), s) from None
+        c = self.relation(s)
         if isinstance(c, bool):  # == on a posynomial compares; only a monomial builds
             raise self.error("signomial equalities aren't supported", s)
         if not check:
@@ -1035,12 +1039,69 @@ class _Scope:
             raise self.error(f"{check} on an equality checks nothing", s)
         return (Tight if check == "tight" else Loose)([c])
 
+    def relation(self, s, reading=_Reading):
+        "The relation constraint s writes, its names read by reading."
+        (op,), (right,) = s.expr.ops, s.expr.comparators
+        left, right = (self.eval(e, s, reading) for e in (s.expr.left, right))
+        try:
+            self.check_nonzero("left", left)
+            self.check_nonzero("right", right)
+            return _RELATIONS[type(op)](left, right)
+        except _MATH_ERRORS as e:
+            raise self.error(str(e), s) from None
+
+    def write(self, node):
+        """Give node what its report section shows of its source.
+
+        A stand-in is a variable that isn't the problem's, for each value use and
+        named expression. _local holds (stand-in, value, formula) for each, and
+        _written each constraint, by group and name, read again with stand-ins."""
+        for name, s in self.statements.items():
+            if self.definition.kind(name) not in ("use", "expression"):
+                continue
+            elements = np.ravel(self[name])
+            if isinstance(s, Use) and not self.path:
+                continue  # the root's is its own variable
+            if len(elements) and all(hasattr(v, "hmap") for v in elements):
+                self.stand_ins[name] = self.stand_in(s, self[name])
+        node._local, node._written = [], {}
+        for name, s in self.statements.items():
+            if name in self.stand_ins:
+                named = isinstance(s, Assign)
+                formula = self.eval(s.expr, s, _LocalReading) if named else self[name]
+                node._local.append((self.stand_ins[name], self[name], formula))
+            elif isinstance(s, Constraint):
+                node._written["", name] = self.relation(s, _LocalReading)
+            elif isinstance(s, Group):
+                for m in s.members:
+                    node._written[name, m.name] = self.relation(m, _LocalReading)
+        shown = constraint_varkeys(node._written.values())
+        for stand_in, value, _ in tuple(node._local):  # an allowance applied here
+            if stand_in.key.growth is not None:
+                name, own = (Variable(v.key.growth_fraction) for v in (stand_in, value))
+                if name.key in shown:
+                    node._local.append((name, own, own))
+        return node
+
+    def stand_in(self, s, value):
+        "A variable that isn't the problem's, named, shaped and in units as s's value."
+        unit = _unit(np.ravel(value)[0])
+        units = None if unit == ureg.dimensionless else f"{unit:C}"
+        args = (s.name, units, s.description)
+        growth = getattr(getattr(value, "key", None), "growth", None)
+        kw = {"lineage": self.path, "growth": growth}
+        if np.shape(value):
+            return ArrayVariable(np.shape(value), *args, **kw)
+        return Variable(*args, **kw)
+
     def node(self, cost=None):
         "This scope as a Model node, its children first."
         children = {name: child.node() for name, child in self.children.items()}
         groups = {label: g for label, g in self.groups.items() if g or label}
         node_class = self.definition.node_class
-        return node_class._node(self.path, groups, children, self.own, cost=cost)
+        return self.write(
+            node_class._node(self.path, groups, children, self.own, cost=cost)
+        )
 
 
 class _Given:

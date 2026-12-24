@@ -1,5 +1,6 @@
 [AirTank]
   free  p
+  free  V
   free  m
   fixed m_air
   fixed R_air
@@ -9,16 +10,14 @@
   free  r
   free  r_m
   free  t
-  free  p
+  free  p  [p]
+  free  V
   fixed f_growth_m
   fixed rho
   fixed SF
   fixed sigma
   fixed t_min
-  fixed m_air
-  fixed R_air
-  fixed T
-  cons  m_air⋅R_air⋅T/p ≤ 1.333⋅π⋅r³
+  cons  V ≤ 1.333⋅π⋅r³
   cons  p⋅r/(2⋅t⋅sigma/SF) + 0.1⋅p⋅SF/sigma ≤ 1
   cons  t ≥ t_min
   cons  r_m ≥ r + t/2

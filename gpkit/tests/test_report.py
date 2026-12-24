@@ -304,7 +304,9 @@ class TestConstraintEntries:
         "Each constraint carries its text, its math, its key, and what it is."
         d = _IdParent().report(fmt="dict")
         entry = d["constraint_groups"][0]["constraints"][0]
-        assert set(entry) == {"str", "latex", "key", "type"}
+        assert set(entry) == {"str", "latex", "expanded", "key", "type"}
+        # nothing here has a local name, so the two forms agree
+        assert entry["expanded"] == {k: entry[k] for k in ("str", "latex")}
         assert entry["str"] and entry["latex"]
         assert entry["key"] == "_IdParent.Sizing[0]"
         assert entry["type"] == "PosynomialInequality"

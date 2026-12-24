@@ -93,7 +93,7 @@ def _compute_vec_col_widths(variables: list, precision: int, vecn: int) -> list:
 
 
 def _var_name_cell(ve) -> str:
-    "Name with inline source annotation for cross-model variables."
+    "Name with inline source annotation: its model, or what a use is bound to."
     if ve.source:
         return f"{ve.name} [{ve.source}]"
     return ve.name
@@ -116,7 +116,8 @@ def _text_var_rows(
         ]
         if include_sensitivity:
             row.append(_fmt_sensitivity(ve.sensitivity))
-        row.append(ve.label)
+        formula = f"= {ve.formula['str']}" if ve.formula else ""
+        row.append("  ".join(filter(None, (ve.label, formula))))
         rows.append(row)
     align = "<<<<<" if include_sensitivity else "<<<<"
     return _format_aligned_columns(rows, align, "  ")
@@ -255,7 +256,8 @@ def _md_var_table(variables: list, include_sensitivity: bool = False) -> list:
         cells += [_fmt_value(ve.value), _md_escape(ve.units)]
         if include_sensitivity:
             cells.append(_fmt_sensitivity(ve.sensitivity))
-        cells.append(_md_escape(ve.label))
+        formula = f"$= {ve.formula['latex']}$" if ve.formula else ""
+        cells.append(" ".join(filter(None, (_md_escape(ve.label), formula))))
         rows.append(cells)
     return _md_table(cols, rows)
 

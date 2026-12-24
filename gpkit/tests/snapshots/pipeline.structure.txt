@@ -34,6 +34,7 @@
   free  D
   free  m
   free  t
+  free  A
   fixed c_mat
   fixed Dt_max
   fixed dz
@@ -123,10 +124,11 @@
   cons (fit_range)  Re ≤ 1e+06
 [span]
   free  M
+  free  w
   free  D  [pipe]
   free  t  [pipe]
   fixed L_span
   fixed g
   fixed rho  [water]
   fixed rho_m  [pipe]
-  cons  M ≥ (rho_m⋅π⋅D⋅t + rho⋅π/4⋅D²)⋅g⋅L_span²/8
+  cons  M ≥ w⋅L_span²/8
