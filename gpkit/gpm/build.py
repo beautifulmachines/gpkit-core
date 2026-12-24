@@ -723,14 +723,14 @@ class _Scope:
         if kind == "submodel":
             func = self.eval(s.expr.func, s)
             if isinstance(func, _Def):
-                if s.units:
+                if s.units is not None:
                     raise self.error("a submodel has no units", s)
                 return self.place(s, func)
         if s.count is not None:
             raise self.error("an array places a model: name(N) = Model(...)", s)
         if kind == "data":
-            if s.units:
-                message = f"data's units follow its number: {s.name} = 5 [{s.units}]"
+            if s.units is not None:
+                message = f"data's units go after its number, not after {s.name}"
                 raise self.error(message, s)
             return self.data(s, s)
         if s.name in self.args:  # at the line that gave it, not this one
@@ -752,10 +752,11 @@ class _Scope:
 
         gpkit makes anything times 0 a bare 0, which is 0 in any units."""
         given = [v for v in np.ravel(value) if not isinstance(v, Numbers) or v != 0]
-        self.check_dimensions(s.name, given, _in_units(s.units), s)
-        if all(_unit(v) == qty(s.units).units for v in given):
+        units = s.units or ""
+        self.check_dimensions(s.name, given, _in_units(units), s)
+        if all(_unit(v) == qty(units).units for v in given):
             return value
-        return value.to(s.units)
+        return value.to(units)
 
     def computed(self, s):
         "computed name = expr: a variable whose Formula is evaluated before each solve."
@@ -766,8 +767,9 @@ class _Scope:
         except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
         self.computed_inputs.append((s, tree.inputs.values()))
-        self.check_dimensions(s.name, probe, _in_units(s.units), s)
-        return self.variable(s, s.units, np.shape(probe) or None, formula)
+        units = s.units or ""
+        self.check_dimensions(s.name, probe, _in_units(units), s)
+        return self.variable(s, units, np.shape(probe) or None, formula)
 
     def value(self, key):
         "key's value: one set on it or its whole vector, else its own; None if free."

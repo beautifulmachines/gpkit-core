@@ -130,7 +130,7 @@ class Assign(Statement):
     expr: ast.expr
     count: ast.expr | None = None
     computed: bool = False
-    units: str = ""  # as in Var
+    units: str | None = None  # None with no brackets, "" for [-]
 
 
 @dataclass(frozen=True)
@@ -495,7 +495,8 @@ class _Parser:
                     "growth is followed by a number: growth 0.1", common["line"]
                 )
             growth, toks = float(toks[-1].string), toks[:-2]
-        return Var(*self.declared(toks, common["line"]), growth, **common)
+        name, units, shape = self.declared(toks, common["line"])
+        return Var(name, units or "", shape, growth, **common)
 
     def uses_statement(self, toks, common):
         "uses name: type, or uses name for a submodel."
@@ -571,8 +572,8 @@ class _Parser:
 
     def declared(self, toks, line):
         """(name, units, shape) from name, name [units] or name(shape) [units]: with
-        no space before it, a bracket is an index."""
-        i, shape, units = 1, None, ""
+        no space before it, a bracket is an index.  units is None with no brackets."""
+        i, shape, units = 1, None, None
         if i < len(toks) and toks[i].string == "(":
             end = _closing(toks, i)
             shape, i = self.expr(toks[i + 1 : end], line), end + 1
