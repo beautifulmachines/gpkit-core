@@ -120,7 +120,10 @@ class TestDefinitions:
         ).replace(
             "  loose asme_range:\n", "  loose asme_range:\n    wide: t <= 0.5*r\n"
         )
-        text = text.replace("param Tank = SphericalTank", "param Tank = Welded")
+        text = text.replace(
+            "param Tank: SphericalTank = SphericalTank",
+            "param Tank: SphericalTank = Welded",
+        )
         ir = build(tmp_path, text, materials=MATERIALS).to_ir()
         welded = ir["gpm"]["definitions"]["main::Welded"]
         assert welded["extends"] == "main::SphericalTank"
@@ -179,14 +182,14 @@ class TestParams:
           m [kg]
         model Store
           minimize tank.m
-          param Tank = Spherical
-          param N = 2
+          param Tank: Vessel = Spherical
+          param N: integer = 2
           V = 1 [m^3]
           tank = Tank(V = V)
           total: tank.m <= 10 [kg]
         """
 
-    def test_the_defaults_family_default_first(self, tmp_path):
+    def test_every_model_of_its_type_default_first(self, tmp_path):
         ir = build(tmp_path, self.TANKS).to_ir()
         store = ir["gpm"]["definitions"]["main::Store"]
         assert store["params"] == {
@@ -196,8 +199,8 @@ class TestParams:
         assert ir["model_tree"]["params"] == {"Tank": "main::Spherical"}
         assert "main::Cylindrical" in ir["gpm"]["definitions"]
 
-    def test_from_the_topmost_ancestor(self, tmp_path):
-        "A model the default extends is a choice too, and the family starts at the top."
+    def test_no_model_its_type_extends(self, tmp_path):
+        "The type is where the choices start, whatever it extends."
         text = """\
             model Spherical
               uses V: volume
@@ -209,14 +212,12 @@ class TestParams:
               override mass: m >= 1.1 [kg/m^3]*V
             model Store
               minimize tank.m
-              param Tank = Welded
+              param Tank: Welded = Strapped
               V = 1 [m^3]
               tank = Tank(V = V)
             """
         store = build(tmp_path, text).to_ir()["gpm"]["definitions"]["main::Store"]
-        assert store["params"] == {
-            "Tank": ["main::Welded", "main::Spherical", "main::Strapped"]
-        }
+        assert store["params"] == {"Tank": ["main::Strapped", "main::Welded"]}
 
     def test_a_param_nothing_places(self, tmp_path):
         "A choice not taken still lists its own params' choices: what it would bring."
@@ -225,14 +226,14 @@ class TestParams:
               D [N]
               drag: D >= 1 [N]
             model Lumped
-              param Aero = Fixed
+              param Aero: Fixed = Fixed
               W [N]
               weight: W >= 1 [N]
             model Boom extends Lumped
               override weight: W >= 2 [N]
             model Gas
               minimize W
-              param Tail = Boom
+              param Tail: Lumped = Boom
               tail = Tail()
               W [N]
               total: W >= tail.W
@@ -248,7 +249,7 @@ class TestParams:
               floor: W >= 1 [N]
             model Gas
               minimize W
-              param Tail = Lumped
+              param Tail: Lumped = Lumped
               tail = Tail()
               W [N]
               total: W >= tail.W
@@ -272,7 +273,7 @@ class TestParams:
             model Lift
               uses S: area
             model Wing
-              param Aero = Drag
+              param Aero: Drag = Drag
               S = 2 [m^2]
             model Flight
               uses wing
