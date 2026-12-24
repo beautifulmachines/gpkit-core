@@ -6,6 +6,7 @@ import pint
 
 ureg = pint.UnitRegistry()
 ureg.define("USD = [money] = $")
+ureg.define("[voltage] = [electric_potential]")
 pint.set_application_registry(ureg)
 Quantity = ureg.Quantity
 DimensionalityError = pint.DimensionalityError

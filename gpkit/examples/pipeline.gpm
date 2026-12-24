@@ -27,7 +27,7 @@ model Pipe "The pipe: a thin wall of constant section along the run."
   sigma = 200 [MPa] "allowable stress"
   Dt_max = 240 "largest bore/wall ratio for handling, cement-mortar lined"
   c_mat = 6.0 [1/kg] "installed material cost"
-  A = pi/4*D^2
+  A [m^2] = pi/4*D^2
 
   handling: t >= D/Dt_max
   mass: m >= rho_m*pi*D*t*L
@@ -74,7 +74,7 @@ model Span "Bending of a full pipe, simply supported between supports."
 
   M [N*m] "midspan bending moment"
   L_span = 12 [m] "support spacing"
-  w = (pipe.rho_m*pi*pipe.D*pipe.t + fluid.rho*pipe.A)*g
+  w [N/m] = (pipe.rho_m*pi*pipe.D*pipe.t + fluid.rho*pipe.A)*g
 
   bending: M >= w*L_span^2/8
 

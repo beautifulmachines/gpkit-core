@@ -67,6 +67,8 @@ class NomialMap(HashVector):
         sunits = self.units or DIMLESS_QUANTITY
         nm = self * sunits.to(to_units).magnitude  # note that * creates a copy
         nm.units_of_product(to_units)
+        if nm.units == DIMLESS_QUANTITY:  # held as None, so that a number adds to it
+            nm.units = None
         return nm
 
     def __add__(self, other):

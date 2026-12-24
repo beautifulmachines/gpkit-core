@@ -23,8 +23,8 @@ stays in Python, which writes its result as GPM text.
 import "materials.gpm" as mat
 
 model SphericalTank "A spherical pressure vessel."
-  uses V [m^3] "volume to hold"
-  uses p [Pa] "internal pressure"
+  uses V: volume "volume to hold"
+  uses p: pressure "internal pressure"
   r [m] "inner radius"
   t [m] "wall thickness"
   r_m [m] "mean radius"
@@ -49,8 +49,8 @@ model AirStore "Compressed air and the tank that holds it."
   p = 2 [MPa] "storage pressure"
   T = 290 [K] "storage temperature"
   R_air = 287 [J/(kg*K)] "gas constant of air"
-  rho = p/(R_air*T)
-  V = m_air/rho
+  rho [kg/m^3] = p/(R_air*T)
+  V [m^3] = m_air/rho
   tank = Tank(V = V, p = p)
   m [kg] "total mass"
 
@@ -78,8 +78,22 @@ bracket is open. Declarations inside a block are order-independent.
 Every declaration may end with a description in quotes. A variable's description is its gpkit
 `label`, as in `Variable("r", "m", "radius")`. Units are always in brackets (`5 [m/s]`, `x [m]`),
 so they never collide with names such as `N`, `W` or `m`. `[-]` means dimensionless, and so do
-no brackets, except on a `uses` line: there no brackets means a given submodel, so a
-dimensionless use is written `uses eta [-]`.
+no brackets.
+
+Brackets give the units a value is shown in, and a colon gives a type. A value's type is its
+dimensions, so a use, which has no units of its own, states a type: `uses V: volume`. Writing a
+unit there is an error. A type is made of these names, and `1`, combined with `*`, `/`,
+parentheses and `^` a number, as in `mass/energy` or `1/time`:
+
+- `dimensionless`, `length`, `mass`, `time`, `temperature`, `current`, `substance`, `money`,
+  `luminosity`
+- `area`, `volume`, `speed`, `acceleration`, `frequency`
+- `force`, `torque`, `energy`, `power`, `pressure`, `density`, `viscosity`,
+  `kinematic_viscosity`, `entropy`
+- `charge`, `voltage`, `resistance`, `capacitance`, `inductance`, `magnetic_flux`,
+  `magnetic_field`
+
+Only what a type works out to is compared: `charge/time` is `current`, and `torque` is `energy`.
 
 In an expression, units attach to the number, list of numbers or parenthesized numeric expression
 just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is `0.5 [m]` or
@@ -94,10 +108,10 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 | `m [kg] growth 0.10` | a free variable with a growth allowance (see below) |
 | `rho = 800 [kg/m^3]` | data: a variable this model owns, with a default value |
 | `x(N) [m]` | a vector variable; its length is param arithmetic |
-| `V = m_air/rho` | a named expression: a monomial or posynomial, with no variable of its own |
-| `computed dT = T_hot - T_cold` | a variable computed from fixed inputs before each solve |
-| `uses p [Pa]` | a variable this model uses and another model owns |
-| `uses q(N) [Pa]` | a vector use, given whole |
+| `V [m^3] = m_air/rho` | a named expression: a monomial or posynomial, with no variable of its own |
+| `computed dT [K] = T_hot - T_cold` | a variable computed from fixed inputs before each solve |
+| `uses p: pressure` | a variable this model uses and another model owns |
+| `uses q(N): pressure` | a vector use, given whole |
 | `uses pipe "the pipe this flow runs through"` | a given submodel |
 | `param N = 5` | a number param, without units, fixed before building |
 | `param Tank = SphericalTank` | a model param: a choice of model, with a default |
@@ -133,20 +147,19 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 
 `Model(k = v, ...)` has one syntax for three things, and the model's declaration of `k` decides
 which. In `pipe = Pipe(Q = 2*Q_in, eps = 0.05 [mm], N = 10)`, where `Pipe` declares
-`uses Q [m^3/s]`, a roughness `eps` and `param N`:
+`uses Q: volume/time`, a roughness `eps` and `param N`:
 
 - `Q` is a **use**, bound to the expression `2*Q_in`. No new variable is made.
 - `eps` is an **owned variable**, set to 0.05 mm in this submodel.
 - `N` is a **param**, fixed at 10 in this submodel.
 
-Every use must be bound; a model with unbound uses runs only as the root. A use takes a
+Every use must be bound. A use takes a
 variable, or an expression of them, and never a bare number: declare `V = 20 [m/s]` and pass it,
 `Leg(V = V)`. Nor does it take a `guess` or `exp_guess`: write the guess in a constraint on a
 variable, and pass the variable.
 
-A declaration's units fix its dimensions, and are the units its variable is shown in. A use has no
-variable of its own, so what it's given must have its dimensions and shape, but is shown in its
-owner's units: `uses W [lbf]` takes any force, and a `W` owned in newtons stays in newtons.
+What a use is given must have its dimensions and shape, in any units: `uses W: force` takes a `W`
+owned in newtons or in pounds, and it stays in its owner's units.
 
 ### Arrays and vectors
 
@@ -168,7 +181,7 @@ submodel's param, `cells(pack.Ns)`. Params are fixed when the model is built, be
 so a free variable can't size a vector or an array.
 
 `linspace(start, stop, N)` makes a vector of numbers when the model is built, as param arithmetic
-does: `eta = linspace(0, 1, N)` is data, and `x = L*linspace(0, 1, N)` is a vector of named
+does: `eta = linspace(0, 1, N)` is data, and `x [m] = L*linspace(0, 1, N)` is a vector of named
 expressions.
 
 ### Owned and given submodels
@@ -185,7 +198,7 @@ A given submodel has no declared type. The paths a model reads through it (every
 `pipe.` in its constraints, expressions, arguments and values) are its **inferred interface**, and
 the build checks that the bound submodel has each of them. gpkit checks units on the built
 constraints. A model that needs a variable's dimensions pinned takes it as a variable use,
-`uses D [m]`, which also lets it read from more kinds of submodel.
+`uses D: length`, which also lets it read from more kinds of submodel.
 
 A model given a submodel should read few paths, and shallow ones. Reading a dozen paths into
 another submodel is a sign that the knowledge belongs there: let it name its own performance
@@ -213,7 +226,8 @@ and everything below takes it as a use.
   mark it `tight`.
 - **Functions don't appear in constraints,** except `exp_guess` as above. Constraints may use
   `sum`, slicing, `^` with an exponent that is a number or a param, and `guess`. Data is a variable, so an exponent
-  that needs a name is a param: `param n = 2/3`.
+  that needs a name is a param: `param n = 2/3`. One that isn't a plain number needs a
+  dimensionless base, since its value would change the units: `(rho/rho_0)^n`, not `rho^n`.
 
 Every constraint has a name: its label, or `group.label` for a member of a group. A label is a
 name, like a variable's, so prose belongs in a description. A member of a group may go
@@ -251,15 +265,20 @@ makes the geometry provide 3% more than required.
 
 ## Computed values
 
-`name = expression` declares one of three things:
+`name [units] = expression` declares one of three things:
 
 - **data**, if the expression is made only of numbers, `pi` and number params, e.g. `SF = 1.5`,
-  `k = 3/2` or `L = 2*400 [m]`. A list's units follow it, `[1, 2] [m]`. It is a variable with a default value, which can be set from above;
+  `k = 3/2` or `L = 2*400 [m]`. Its units follow its number, or its list, `[1, 2] [m]`, and never its
+  name. It is a variable with a default value, which can be set from above;
 - a **named expression**, if it is a monomial or posynomial that reads a variable or a const, e.g.
-  `V = m_air/rho`. It adds no variable: each use of the name is replaced by the expression.
-- a **computed value**, if the line starts with `computed`, e.g. `computed dT = T_hot - T_cold`.
+  `V [m^3] = m_air/rho`. It adds no variable: each use of the name is replaced by the expression.
+- a **computed value**, if the line starts with `computed`, e.g.
+  `computed dT [K] = T_hot - T_cold`.
   It is a variable whose value is evaluated before each solve, so every input must be fixed:
   data, constants, params, other computed values, or variables given a value.
+
+A named expression or computed value states its units: its dimensions must match them, and its
+value is converted to them. No brackets means dimensionless.
 
 Computed values are the only place `sqrt`, `exp`, `log`, `cos`, `sin`, `diff` and subtraction
 are allowed; anywhere else they aren't GP-compatible.
@@ -346,8 +365,9 @@ to solve, not how: sweeping a value is done on the compiled model, as for any gp
   and its sensitivity to each constant, taken from B's. The margin may be negative.
 - **Loading names the root:** `load("store.gpm", "Fleet")`, or `parts/tank::Tank` for another file's
   model, named as a setting names it.
-  With no name, the root is the file's one model with an objective. A root's uses become
-  variables, so any model runs alone.
+  With no name, the root is the file's one model with an objective. A model with uses runs alone
+  once each is given a value: `load(path, "Tank", settings={"V": "2 [m^3]", "p": "3 [MPa]"})`. If
+  a use names a submodel, the model runs only where something places it.
 - **Settings are lines of the root, given from outside:**
   `load(path, settings={"tank.SF": "2", "Tank": "WeldedTank", "minimize": "tank.m"})`. Each
   replaces what the files set on the same path, and an objective replaces the root's, so trying
@@ -397,6 +417,8 @@ Building a model is an error, with a message that names the file, line and path,
 - a name is claimed twice in one scope, or is a reserved word;
 - a line reads a name that is both its model's and a const in the line's file;
 - units are missing their brackets, don't follow a number, or don't balance;
+- a use's type names a unit, or an expression's dimensions don't match its stated units;
+- an exponent that isn't a plain number has a base with dimensions;
 - a signomial constraint has no guess, or is an equality;
 - a constraint outside a group has no label;
 - a child reuses a parent's name without `override`, or `override` matches nothing;

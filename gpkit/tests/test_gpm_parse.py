@@ -7,7 +7,9 @@ import textwrap
 import pytest
 
 from gpkit.gpm.parse import (
+    DIMENSIONS,
     Constraint,
+    Dimensions,
     GPMError,
     Group,
     Import,
@@ -22,8 +24,8 @@ FIRST_LOOK = """\
 import "materials.gpm" as mat
 
 model SphericalTank "A spherical pressure vessel."
-  uses V [m^3] "volume to hold"
-  uses p [Pa] "internal pressure"
+  uses V: volume "volume to hold"
+  uses p: pressure "internal pressure"
   r [m] "inner radius"
   t [m] "wall thickness"
   r_m [m] "mean radius"
@@ -48,8 +50,8 @@ model AirStore "Compressed air and the tank that holds it."
   p = 2 [MPa] "storage pressure"
   T = 290 [K] "storage temperature"
   R_air = 287 [J/(kg*K)] "gas constant of air"
-  rho = p/(R_air*T)
-  V = m_air/rho
+  rho [kg/m^3] = p/(R_air*T)
+  V [m^3] = m_air/rho
   tank = Tank(V = V, p = p)
   m [kg] "total mass"
 
@@ -99,8 +101,9 @@ class TestFile:
             ("Constraint", "gauge"), ("Constraint", "mean_radius"),
             ("Constraint", "mass"),
         ]  # fmt: skip
+        volume = Dimensions("volume", DIMENSIONS["volume"])
         assert tank.body[0] == Use(
-            "V", "m^3", None, line=4, description="volume to hold"
+            "V", volume, None, line=4, description="volume to hold"
         )
         assert show(tank.body[9].expr) == "V <= 4 / 3 * pi * r ** 3"
         assert (store.body[0].sense, show(store.body[0].expr)) == ("minimize", "m")
@@ -193,9 +196,52 @@ class TestDeclarations:
         )
 
     def test_uses(self):
-        p, eta, pipe = body('uses p [Pa]\nuses eta [-]\nuses pipe "the pipe"')
-        assert (p.units, eta.units, pipe.units) == ("Pa", "-", None)
-        assert pipe.description == "the pipe"
+        p, q, pipe = body('uses p: pressure\nuses q(N): 1/time\nuses pipe "the pipe"')
+        assert (p.type.text, q.type.text, pipe.type) == ("pressure", "1/time", None)
+        assert (show(q.shape), pipe.description) == ("N", "the pipe")
+
+    @pytest.mark.parametrize(
+        ("written", "same"),
+        [
+            ("charge/time", "current"),
+            ("1/time", "frequency"),
+            ("force*1*time", "mass*speed"),
+            ("(mass/length)*speed^2", "force"),
+            ("area^0.5", "length"),
+            ("time^-1", "frequency"),
+            ("length/length", "dimensionless"),
+            ("voltage*current", "power"),
+        ],
+    )
+    def test_a_type_is_what_its_dimensions_work_out_to(self, written, same):
+        a, b = body(f"uses a: {written}\nuses b: {same}")
+        assert a.type.dims == b.type.dims
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("uses V [m^3]", "a use states a type, not units: V: volume"),
+            ("uses eta [-]", "a use states a type, not units: eta: dimensionless"),
+            ("uses W: lbf", "lbf is a unit: write its dimension, force"),
+            ("uses E: J", "write its dimension, torque or energy"),
+            ("uses V: cd", "cd is a unit: write its dimension, luminosity"),
+            ("uses V: flurbs", "flurbs isn't a dimension"),
+            ("uses V: 2*length", "a type is dimension names"),
+            ("uses V: length^n", "n isn't a dimension"),
+            ("uses V: length(time)", "a type is dimension names"),
+            ("uses V: length + length", "a type is dimension names"),
+            ("uses V:", "expected an expression"),
+        ],
+    )
+    def test_a_type_is_made_of_dimensions(self, line, match):
+        raises(f"model M\n  {line}", match, 2)
+
+    def test_expressions_state_their_units(self):
+        V, dT, eta = body("V [m^3] = m/rho\ncomputed dT [K] = a - b\neta [-] = a/b")
+        assert (V.units, V.computed) == ("m^3", False)
+        assert (dT.units, dT.computed) == ("K", True)
+        assert eta.units == ""
+        raises("model M\n  computed x(2) = y", "computed is written", 2)
 
     def test_assignments(self):
         sub, array, value, element = body(

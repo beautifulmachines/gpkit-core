@@ -23,10 +23,6 @@ class NomialData(ReprMixin):
         self.units = self.hmap.units
         self.any_nonpositive_cs = any(c <= 0 for c in self.hmap.values())
 
-    def to(self, units):
-        "Create new Signomial converted to new units"
-        return self.__class__(self.hmap.to(units))
-
     @property
     def exps(self):
         "Create exps or return cached exps"

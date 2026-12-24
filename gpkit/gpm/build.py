@@ -42,12 +42,13 @@ from ..nomials import (
     guess,
 )
 from ..nomials.map import DIMLESS_QUANTITY
-from ..units import units, ureg
+from ..units import qty, units, ureg
 from ..util.small_classes import Numbers
 from ..varkey import growth_fraction_name
 from .parse import (
     Assign,
     Constraint,
+    Dimensions,
     GPMError,
     Group,
     Objective,
@@ -56,13 +57,19 @@ from .parse import (
     Set,
     Use,
     Var,
+    is_numeric,
     parse,
 )
 
+_RELATIONS = {ast.LtE: operator.le, ast.GtE: operator.ge, ast.Eq: operator.eq}
+_OP_NAMES = {
+    ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div", ast.Pow: "pow"
+}  # fmt: skip
+# what a GP expression may apply; a computed value's may also subtract, and FUNCTIONS
 _OPS = {
-    ast.Add: operator.add, ast.Mult: operator.mul, ast.Div: operator.truediv,
-    ast.Pow: operator.pow, ast.LtE: operator.le, ast.GtE: operator.ge,
-    ast.Eq: operator.eq,
+    "add": operator.add, "mul": operator.mul, "div": operator.truediv,
+    "pow": operator.pow, "neg": operator.neg, "index": operator.getitem,
+    "sum": operator.methodcaller("sum"),
 }  # fmt: skip
 _BUILTINS = {"pi": pi}
 # what an expression that can't be evaluated raises, to be told with its line
@@ -315,14 +322,14 @@ def _places(s):
 
 def _mismatch(old, new, named):
     """Why new can't stand where old is, or None: it keeps old's kind, where data and
-    a free variable are both variables, and a variable's units and shape."""
+    a free variable are both variables, and a value's dimensions and shape."""
     kind, given = (_WORDS.get(k, k) for k in (_kind(old, named), _kind(new, named)))
     if kind != given:
         return f"must stay a {kind}"
-    if kind not in ("variable", "use"):
+    if kind not in ("variable", "use", "computed value", "named expression"):
         return None
-    if _dims(units := _units(old, named)) != _dims(_units(new, named)):
-        return f"must have the same dimensions as [{units}]"
+    if (was := _type(old, named)) != _type(new, named):
+        return f"must have the dimensions of {was.text}" if was else "takes no type"
     declared = isinstance(old, Var | Use) and isinstance(new, Var | Use)
     if declared and _text(old.shape) != _text(new.shape):  # data's is its value's
         return "must keep its shape"
@@ -330,7 +337,7 @@ def _mismatch(old, new, named):
 
 
 def _check_replacement(old, new, named):
-    "An override keeps the kind it replaces, and a variable's units, shape and growth."
+    "An override keeps the kind it replaces, and a value's dimensions, shape and growth."
     try:
         why = _mismatch(old, new, named)
     except _MATH_ERRORS as e:
@@ -344,19 +351,38 @@ def _check_replacement(old, new, named):
         )
 
 
-def _units(s, named):
-    "A variable's units: its data's, or as declared."
-    if isinstance(s, Assign):
+def _type(s, named):
+    "The dimensions a value's line declares; None for a given submodel's use."
+    if isinstance(s, Use):
+        return s.type
+    units = s.units
+    if _kind(s, named) == "data":  # its units follow its number
         ones = dict.fromkeys(named, 1)  # a param is a plain number, whatever its value
-        return _literal(s.expr, _BUILTINS | ones)[1] or ""
-    return s.units
+        units = _literal(s.expr, _BUILTINS | ones)[1]
+    return _in_units(units or "")
 
 
-def _dims(units):
-    "Units' dimensions, to compare: None for a given submodel's use."
-    if units is None:
-        return None
-    return ureg.Quantity(1, units if units not in ("", "-") else "").dimensionality
+def _in_units(units):
+    "The type of a value shown in units."
+    return Dimensions(f"[{units or '-'}]", qty(units).dimensionality)
+
+
+def _unit(value):
+    "One value's pint unit, whether it is a number, a quantity or a gpkit expression."
+    unit = getattr(value, "units", None) or DIMLESS_QUANTITY
+    return getattr(unit, "units", unit)
+
+
+def _check_power(base, exponent):
+    """Raise unless a base with dimensions has a plain number as its exponent: a
+    param's value would change the result's dimensions."""
+    if not is_numeric(exponent) and any(
+        _unit(v).dimensionality for v in np.ravel(base)
+    ):
+        raise ValueError(
+            f"{ast.unparse(exponent)} isn't a plain number: as an exponent, it needs"
+            " a dimensionless base"
+        )
 
 
 def _text(node):
@@ -508,6 +534,8 @@ def _literal(node, names):
     if isinstance(node, Quantity):
         return _Number(names).visit(node.value), node.units
     value = _Number(names).visit(node)
+    if any(_read_variables(value)):
+        raise ValueError(f"a fixed value is made of numbers, not {ast.unparse(node)}")
     if isinstance(value, ureg.Quantity):
         return value.magnitude, f"{value.units:~}"
     return value, None
@@ -637,31 +665,45 @@ class _Scope:
         if isinstance(s, Param):
             self.params[s.name] = self.param(s)
             return self.params[s.name]
-        if isinstance(s, Var) or (isinstance(s, Use) and not self.path):
-            if s.units is None:
-                raise self.error("a given submodel can't be a problem's root", s)
+        if isinstance(s, Var):
             return self.variable(s, s.units, self.declared_shape(s) or None, None)
         if isinstance(s, Use):
             if s.name not in self.args:
                 raise self.error(f"uses {s.name} is never bound", s)
-            if s.units is not None:  # a variable use, whose type is declared
-                self.check_type(s, self.args[s.name])
-            return self.args[s.name]
+            value, at = self.args[s.name], self.at[s.name]
+            if s.type is None:
+                if not isinstance(value, _Scope | _Array):
+                    message = f"uses {s.name} takes a submodel, not {value}"
+                    raise self.error(message, at)
+                return value
+            if not self.path:  # load's caller gives a root's use a number
+                value = self.data(s, at)
+            self.check_type(s, value)
+            return value
         return self.assigned(s)
 
     def check_type(self, use, value):
-        "A value bound to a variable use has its shape and dimensions, or errs where given."
-        shape = self.declared_shape(use)
+        """A value use is bound to variables, or expressions of them, of its shape and
+        dimensions, or errs where given."""
+        at, shape = self.at[use.name], self.declared_shape(use)
+        if not all(isinstance(v, Signomial) and v.vks for v in np.ravel(value)):
+            message = f"uses {use.name} takes a variable or an expression of them,"
+            message += " not a number or a guess: declare a variable and pass it"
+            raise self.error(message, at)
         if np.shape(value) != shape:
             message = f"uses {use.name} has shape {shape}"
             message += f", but is bound to shape {np.shape(value)}"
-            raise self.error(message, self.at[use.name])
+            raise self.error(message, at)
+        self.check_dimensions(f"uses {use.name}", value, use.type, at)
+
+    def check_dimensions(self, name, value, wanted, s):
+        "value, element by element, has the dimensions wanted, or errs at line s."
         for v in np.ravel(value):
-            given = v.units or DIMLESS_QUANTITY
-            if given.dimensionality != _dims(use.units):
-                message = f"uses {use.name} must have the same dimensions as"
-                message += f" [{use.units}], not [{f'{given.units:~}' or '-'}]"
-                raise self.error(message, self.at[use.name])
+            unit = _unit(v)
+            if unit.dimensionality != wanted.dims:
+                given = f"{unit:~C}".replace("**", "^") or "-"
+                message = f"{name} must have the dimensions of {wanted.text}"
+                raise self.error(f"{message}, not [{given}]", s)
 
     def declared_shape(self, s):
         "The shape a variable or use declares, () for a scalar."
@@ -681,31 +723,52 @@ class _Scope:
         if kind == "submodel":
             func = self.eval(s.expr.func, s)
             if isinstance(func, _Def):
+                if s.units is not None:
+                    raise self.error("a submodel has no units", s)
                 return self.place(s, func)
         if s.count is not None:
             raise self.error("an array places a model: name(N) = Model(...)", s)
         if kind == "data":
-            try:
-                magnitude, units = _literal(s.expr, self.reading(s))
-            except _MATH_ERRORS as e:
-                raise self.error(str(e), s) from None
-            return self.variable(s, units, np.shape(magnitude) or None, magnitude)
+            if s.units is not None:
+                message = f"data's units go after its number, not after {s.name}"
+                raise self.error(message, s)
+            return self.data(s, s)
         if s.name in self.args:  # at the line that gave it, not this one
             message = f"{s.name} is an expression: set its inputs"
             raise self.error(message, self.at[s.name])
-        return self.eval(s.expr, s)
+        return self.stated(s, self.eval(s.expr, s))
+
+    def data(self, s, written):
+        "The variable s declares, with the value and units that line `written` gives."
+        try:
+            magnitude, units = _literal(written.expr, self.reading(written))
+        except _MATH_ERRORS as e:
+            raise self.error(str(e), written) from None
+        return self.variable(s, units, np.shape(magnitude) or None, magnitude)
+
+    def stated(self, s, value):
+        """A named expression's value, in the units its line states: value itself if
+        it is in them, so that another name for a variable is that variable.
+
+        gpkit makes anything times 0 a bare 0, which is 0 in any units."""
+        given = [v for v in np.ravel(value) if not isinstance(v, Numbers) or v != 0]
+        units = s.units or ""
+        self.check_dimensions(s.name, given, _in_units(units), s)
+        if all(_unit(v) == qty(units).units for v in given):
+            return value
+        return value.to(units)
 
     def computed(self, s):
         "computed name = expr: a variable whose Formula is evaluated before each solve."
         tree = _Tree(self.reading(s))
         try:
             formula = Formula(tree.visit(s.expr))
-            with np.errstate(all="ignore"):  # its units and shape, from inputs of 1
-                probe = evaluate(formula.ast, lambda ref: _ones(tree.inputs[ref]))
+            probe = tree.probe(formula.ast)
         except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
         self.computed_inputs.append((s, tree.inputs.values()))
-        units = f"{probe.units:~}" if hasattr(probe, "units") else None
+        units = s.units or ""
+        self.check_dimensions(s.name, probe, _in_units(units), s)
         return self.variable(s, units, np.shape(probe) or None, formula)
 
     def value(self, key):
@@ -737,7 +800,8 @@ class _Scope:
             raise self.error("a margin is written maximize margin A - B", s)
         plus = self.eval(node, s)
         if not isinstance(plus, Variable):
-            raise self.error("a margin is taken from one variable, A", s)
+            message = "a margin is taken from one variable, A:"
+            raise self.error(f"{message} {ast.unparse(node)} is an expression", s)
         if not self.fixed(plus.key):
             raise self.error(
                 f"a margin is taken from a fixed value: fix {plus.key.name}", s
@@ -774,7 +838,6 @@ class _Scope:
 
     def variable(self, s, units, shape, value):
         "A variable this scope owns; an argument sets its value."
-        units = None if units in ("", "-") else units
         kw = {"lineage": self.path, "value": value}
         if isinstance(s, Var) and s.growth is not None:
             kw["growth"] = s.growth
@@ -840,14 +903,6 @@ class _Scope:
         if s.expr.args:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
-        for use in definition.names.values():
-            if not isinstance(use, Use) or use.units is None:
-                continue
-            given = np.ravel(args.get(use.name, ()))
-            if not all(isinstance(v, Signomial) and v.vks for v in given):
-                message = f"uses {use.name} takes a variable or an expression of them,"
-                message += " not a number or a guess: declare a variable and pass it"
-                raise self.error(message, s)
         if s.count is None:
             return self.child(s.name, definition, args, s, ())
         n = self.eval(s.count, s)
@@ -969,7 +1024,7 @@ class _Scope:
         try:
             self.check_nonzero("left", left)
             self.check_nonzero("right", right)
-            c = _OPS[type(op)](left, right)
+            c = _RELATIONS[type(op)](left, right)
         except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
         if isinstance(c, bool):  # == on a posynomial compares; only a monomial builds
@@ -1308,7 +1363,7 @@ class _Eval(ast.NodeVisitor):
     def visit_Quantity(self, node):
         "A gpkit constant, so gpkit does the arithmetic, units and all."
         value = self.visit(node.value)
-        return value if node.units == "-" else value * units(node.units)
+        return value * units(node.units) if node.units else value
 
     def visit_Name(self, node):
         return self.names[node.id]
@@ -1320,25 +1375,37 @@ class _Eval(ast.NodeVisitor):
         return base.part(node.attr)
 
     def visit_Subscript(self, node):
-        return self.visit(node.value)[self.visit(node.slice)]
+        idx = _Eval(self.names).visit(node.slice)
+        return self.apply("index", self.visit(node.value), idx)
 
     def visit_Slice(self, node):
         parts = (node.lower, node.upper, node.step)
         return slice(*(None if p is None else self.visit(p) for p in parts))
 
+    def apply(self, op, *values):
+        "An operation's result."
+        if op not in _OPS:
+            name = "subtraction" if op == "sub" else op
+            raise ValueError(f"{name} isn't GP-compatible")
+        return _OPS[op](*values)
+
+    def probe(self, value):
+        "Something with value's units."
+        return value
+
     def visit_BinOp(self, node):
-        op = _OPS.get(type(node.op))
-        if op is None:
-            raise ValueError("subtraction isn't GP-compatible")
         left, right = self.visit(node.left), self.visit(node.right)
-        if op is operator.pow and any(_read_variables(right)):
-            name = ast.unparse(node.right)
-            raise ValueError(f"{name} is a variable: an exponent is a number or param")
-        return op(left, right)
+        if isinstance(node.op, ast.Pow):
+            if any(_read_variables(right)):
+                name = ast.unparse(node.right)
+                message = f"{name} is a variable: an exponent is a number or param"
+                raise ValueError(message)
+            _check_power(self.probe(left), node.right)
+        return self.apply(_OP_NAMES[type(node.op)], left, right)
 
     def visit_UnaryOp(self, node):
         value = self.visit(node.operand)
-        return -value if isinstance(node.op, ast.USub) else value
+        return self.apply("neg", value) if isinstance(node.op, ast.USub) else value
 
     def visit_List(self, node):
         return np.array([self.visit(e) for e in node.elts])
@@ -1351,16 +1418,16 @@ class _Eval(ast.NodeVisitor):
 
     def visit_Call(self, node):
         name = getattr(node.func, "id", None)
-        if name in FUNCTIONS:
-            raise ValueError(f"{name} isn't GP-compatible")
+        one = len(node.args) == 1 and not node.keywords
+        if one and (name == "sum" or name in FUNCTIONS):
+            return self.apply(name, self.visit(node.args[0]))
         if name == "linspace" and len(node.args) == 3 and not node.keywords:
             args = [self.visit(a) for a in node.args]
             if not all(isinstance(a, int | float) for a in args):
                 raise ValueError("linspace takes numbers: linspace(start, stop, N)")
             return np.linspace(*args)
-        if name in ("sum", "guess") and len(node.args) == 1 and not node.keywords:
-            arg = self.visit(node.args[0])
-            return arg.sum() if name == "sum" else guess(arg)
+        if one and name == "guess":
+            return guess(self.visit(node.args[0]))
         if name == "exp_guess" and len(node.args) == 2 and not node.keywords:
             return exp_guess(*(self.visit(a) for a in node.args))
         raise ValueError(f"{ast.unparse(node.func)} isn't a GPM function")
@@ -1375,21 +1442,12 @@ class _Number(_Eval):
 
     def visit_Quantity(self, node):
         value = self.visit(node.value)
-        return value if node.units == "-" else ureg.Quantity(value, node.units)
+        return ureg.Quantity(value, node.units) if node.units else value
 
     def visit_List(self, node):
         if any(isinstance(n, Quantity) for e in node.elts for n in ast.walk(e)):
             raise ValueError("a list's units follow it: [1, 2] [m]")
         return super().visit_List(node)
-
-
-_TREE_OPS = {
-    ast.Add: "add",
-    ast.Sub: "sub",
-    ast.Mult: "mul",
-    ast.Div: "div",
-    ast.Pow: "pow",
-}
 
 
 def _ones(key):
@@ -1416,28 +1474,19 @@ class _Tree(_Eval):
             raise TypeError(f"{ast.unparse(node)} can't be read in a computed value")
         return tree
 
-    visit_Name = visit_Attribute = visit_Quantity = leaf
+    def probe(self, tree):
+        "What tree works out to with every input 1: its units and shape."
+        with np.errstate(all="ignore"):
+            return evaluate(tree, lambda ref: _ones(self.inputs[ref]))
+
+    def apply(self, op, *values):
+        return ExprNode(op, values)
+
+    visit_Constant = visit_Name = visit_Attribute = visit_Quantity = leaf
     visit_List = visit_Dict = _Eval.generic_visit
 
-    def visit_Constant(self, node):
-        return ConstNode(node.value)
-
-    def visit_Subscript(self, node):
-        idx = _Eval(self.names).visit(node.slice)
-        return ExprNode("index", (self.visit(node.value), idx))
-
-    def visit_BinOp(self, node):
-        children = (self.visit(node.left), self.visit(node.right))
-        return ExprNode(_TREE_OPS[type(node.op)], children)
-
-    def visit_UnaryOp(self, node):
-        value = self.visit(node.operand)
-        return ExprNode("neg", (value,)) if isinstance(node.op, ast.USub) else value
-
     def visit_Call(self, node):
-        name = getattr(node.func, "id", None)
-        if (name in FUNCTIONS or name == "sum") and len(node.args) == 1:
-            return ExprNode(name, (self.visit(node.args[0]),))
-        raise ValueError(
-            f"{ast.unparse(node.func)} can't be called in a computed value"
-        )
+        if getattr(node.func, "id", None) not in {"sum", *FUNCTIONS}:
+            name = ast.unparse(node.func)
+            raise ValueError(f"{name} can't be called in a computed value")
+        return super().visit_Call(node)

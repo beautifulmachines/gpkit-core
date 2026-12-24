@@ -22,9 +22,9 @@ model Beam "A cantilever of N solid round segments, sized to stress and deflecti
   sigma = 20 [ksi] "allowable stress"
   rho = 0.098 [lb/in^3] "density, aluminum"
   y_max = 1 [in] "tip deflection limit"
-  l = L/N
-  A = pi*r^2
-  I = pi*r^4/4
+  l [in] = L/N
+  A [in^2] = pi*r^2
+  I [in^4] = pi*r^4/4
 
   M[-1] = 0 [lbf*in]
   theta[0] = 0

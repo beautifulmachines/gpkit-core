@@ -13,8 +13,8 @@
 
 
 model SphericalTank "A spherical pressure vessel."
-  uses V [m^3] "volume to hold"
-  uses p [Pa] "internal pressure"
+  uses V: volume "volume to hold"
+  uses p: pressure "internal pressure"
   r [m] "inner radius"
   t [m] "wall thickness"
   r_m [m] "mean radius"
@@ -40,5 +40,5 @@ model AirTank "Compressed air and the tank that holds it."
   p [MPa] "storage pressure"
   T = 293 [K] "storage temperature"
   R_air = 287 [J/(kg*K)] "gas constant of air"
-  V = m_air*R_air*T/p
+  V [m^3] = m_air*R_air*T/p
   tank = SphericalTank(V = V, p = p)

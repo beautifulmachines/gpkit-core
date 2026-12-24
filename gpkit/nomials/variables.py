@@ -4,6 +4,7 @@ from collections.abc import Iterable, Mapping, MutableMapping
 
 import numpy as np
 
+from ..ast_nodes import to_ast
 from ..util.globals import NamedVariables, Vectorize
 from ..util.small_classes import HashVector, Numbers, Strings
 from ..util.small_scripts import computed_element
@@ -143,8 +144,8 @@ class Variable(Monomial):
         )
 
     def to(self, units):
-        "Create new Signomial converted to new units"
-        return Monomial(self).to(units)
+        "The same quantity in other units, a Monomial still written as this variable."
+        return Monomial(self, ast=to_ast(self)).to(units)
 
     def sub(self, *args, **kwargs):
         """Same as nomial substitution, but also allows single-argument calls

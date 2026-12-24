@@ -430,6 +430,28 @@ class TestPi:
         assert sol[A] / A.units == pytest.approx(np.pi, rel=1e-4)
 
 
+class TestTo:
+    "The same quantity in other units"
+
+    def test_it_is_still_written_as_it_was(self):
+        a, b = Variable("a", "in"), Variable("b", "ft")
+        area = (a * b).to("ft^2")
+        assert area.hmap[area.exps[0]] == pytest.approx(1 / 12)
+        assert area.ast == (a * b).ast
+        assert render(a.to("ft"), TEXT) == "a [ft]"
+
+    def test_a_ratio_made_dimensionless_adds_to_a_number(self):
+        a, b = Variable("a", "in"), Variable("b", "ft")
+        total = 1 + (a / b).to("dimensionless")
+        assert sorted(total.hmap.values()) == pytest.approx([1 / 12, 1])
+
+    def test_an_array(self):
+        "Its zeros, which have no units, stay zero."
+        x = Variable("x", "ft") * np.array([0, 1])
+        assert x.to("in")[0] == 0
+        assert x.to("in")[1].hmap.units == gpkit.units.inch.units
+
+
 class TestPosynomial:
     """TestCase for the Posynomial class"""
 
