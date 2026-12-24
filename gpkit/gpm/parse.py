@@ -32,6 +32,7 @@ DIMENSIONS = {"dimensionless": ureg.UnitsContainer()} | {
         "capacitance", "inductance", "magnetic_flux", "magnetic_field",
     )
 }  # fmt: skip
+NUMBERS = ("integer", "number")  # a number param's types
 KEYWORDS = frozenset(
     ["import", "const", "model", "extends", "uses", "param", "override"]
     + ["tight", "loose", "minimize", "maximize", "computed"]
@@ -112,9 +113,11 @@ class Use(Statement):
 
 @dataclass(frozen=True)
 class Param(Statement):
-    "param name = default: fixed before building."
+    """param name: type = default: fixed before building.  type is integer, number,
+    or a model's name as written, Tank or lib::Tank."""
 
     name: str
+    type: str
     default: ast.expr
 
 
@@ -439,7 +442,7 @@ class _Parser:
         ):
             raise self.error("an objective is a plain line of a model's body", ln.line)
         head = toks[0].string
-        labeled = _find(toks, ":") is not None and head != "uses"
+        labeled = _find(toks, ":") is not None and head not in ("uses", "param")
         if labeled or unlabeled is not None:
             return self.constraint(toks, ln, check, common, unlabeled)
         if ln.block:
@@ -529,10 +532,17 @@ class _Parser:
         return Dimensions(text, dims)
 
     def param_statement(self, toks, common):
-        if _find(toks, "=") != 2:
-            raise self.error("write param name = default", common["line"])
-        default = self.expr(toks[3:], common["line"])
-        return Param(self.name(toks[1]), default, **common)
+        "param name: type = default, whose type is one name, and never a dimension."
+        line = common["line"]
+        typed = _find(toks, "=") == 4 and toks[2].string == ":"
+        if not typed or toks[3].type != tokenize.NAME or toks[3].string in DIMENSIONS:
+            raise self.error(
+                "write param name: type = default, where type is integer, number"
+                " or a model",
+                line,
+            )
+        default = self.expr(toks[5:], line)
+        return Param(self.name(toks[1]), toks[3].string, default, **common)
 
     def minimize_statement(self, toks, common):
         "A name after margin makes a margin: two names in a row aren't an expression."
@@ -683,10 +693,7 @@ class _Parser:
                 message = "use <= or >=: a GP has no strict inequalities"
             elif not isinstance(node, (*_ALLOWED, Quantity)):
                 message = "this expression uses syntax GPM doesn't have"
-            elif isinstance(node, ast.Constant) and type(node.value) not in (
-                int,
-                float,
-            ):
+            elif isinstance(node, ast.Constant) and not is_numeric(node):
                 message = "a string can only end a line, as its description"
             elif isinstance(node, ast.Compare) and (node is not root or not relation):
                 message = "a comparison is written only as a constraint"

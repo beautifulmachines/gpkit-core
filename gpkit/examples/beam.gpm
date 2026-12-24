@@ -8,7 +8,7 @@ const g = 32.174 [ft/s^2]
 
 model Beam "A cantilever of N solid round segments, sized to stress and deflection limits."
   minimize m
-  param N = 8
+  param N: integer = 8
 
   r(N) [in] "radius of each segment, from the wall"
   V(N + 1) [lbf] "shear at each node, from the wall"

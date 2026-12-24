@@ -45,7 +45,7 @@ model SphericalTank "A spherical pressure vessel."
 
 model AirStore "Compressed air and the tank that holds it."
   minimize m
-  param Tank = SphericalTank
+  param Tank: SphericalTank = SphericalTank
   m_air = 10 [kg] "mass of air to store"
   p = 2 [MPa] "storage pressure"
   T = 290 [K] "storage temperature"
@@ -235,6 +235,24 @@ class TestDeclarations:
     )
     def test_a_type_is_made_of_dimensions(self, line, match):
         raises(f"model M\n  {line}", match, 2)
+
+    def test_params(self):
+        N, Tank = body("param N: integer = 5\nparam Tank: lib::Tank = Welded")
+        assert (N.name, N.type, show(N.default)) == ("N", "integer", "5")
+        assert (Tank.type, show(Tank.default)) == ("lib::Tank", "Welded")
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "param N = 5",
+            "param N: integer",
+            "param N: = 5",
+            "param L: length = 5",
+            "param x: mass/energy = 5",
+        ],
+    )
+    def test_a_param_states_a_type_and_a_default(self, line):
+        raises(f"model M\n  {line}", "write param name: type = default", 2)
 
     def test_expressions_state_their_units(self):
         V, dT, eta = body("V [m^3] = m/rho\ncomputed dT [K] = a - b\neta [-] = a/b")

@@ -44,7 +44,7 @@ model SphericalTank "A spherical pressure vessel."
 
 model AirStore "Compressed air and the tank that holds it."
   minimize m
-  param Tank = SphericalTank
+  param Tank: SphericalTank = SphericalTank
   m_air = 10 [kg] "mass of air to store"
   p = 2 [MPa] "storage pressure"
   T = 290 [K] "storage temperature"
@@ -113,8 +113,8 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 | `uses p: pressure` | a variable this model uses and another model owns |
 | `uses q(N): pressure` | a vector use, given whole |
 | `uses pipe "the pipe this flow runs through"` | a given submodel |
-| `param N = 5` | a number param, without units, fixed before building |
-| `param Tank = SphericalTank` | a model param: a choice of model, with a default |
+| `param N: integer = 5` | a number param, without units, fixed before building |
+| `param Tank: SphericalTank = WeldedTank` | a model param: a choice of model, with a default |
 | `tank = Tank(V = V, p = p)` | a submodel: a scope built from a model |
 | `points(3) = Point(Q = [2, 5, 8] [L/s])` | an array of submodels, with a value for each |
 | `mass: m >= ...` | a labeled constraint |
@@ -147,7 +147,7 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 
 `Model(k = v, ...)` has one syntax for three things, and the model's declaration of `k` decides
 which. In `pipe = Pipe(Q = 2*Q_in, eps = 0.05 [mm], N = 10)`, where `Pipe` declares
-`uses Q: volume/time`, a roughness `eps` and `param N`:
+`uses Q: volume/time`, a roughness `eps` and `param N: integer = 5`:
 
 - `Q` is a **use**, bound to the expression `2*Q_in`. No new variable is made.
 - `eps` is an **owned variable**, set to 0.05 mm in this submodel.
@@ -202,7 +202,8 @@ constraints. A model that needs a variable's dimensions pinned takes it as a var
 
 A model given a submodel should read few paths, and shallow ones. Reading a dozen paths into
 another submodel is a sign that the knowledge belongs there: let it name its own performance
-model as a model param (`param Perf`), place `pump.Perf(...)`, and read only its outputs.
+model as a model param (`param Perf: PumpPerf = PumpPerf`), place `pump.Perf(...)`, and read only
+its outputs.
 
 A variable lives in the lowest scope that contains every constraint that must see the same value,
 and everything below takes it as a use.
@@ -226,7 +227,7 @@ and everything below takes it as a use.
   mark it `tight`.
 - **Functions don't appear in constraints,** except `exp_guess` as above. Constraints may use
   `sum`, slicing, `^` with an exponent that is a number or a param, and `guess`. Data is a variable, so an exponent
-  that needs a name is a param: `param n = 2/3`. One that isn't a plain number needs a
+  that needs a name is a param: `param n: number = 2/3`. One that isn't a plain number needs a
   dimensionless base, since its value would change the units: `(rho/rho_0)^n`, not `rho^n`.
 
 Every constraint has a name: its label, or `group.label` for a member of a group. A label is a
@@ -297,10 +298,18 @@ are allowed; anywhere else they aren't GP-compatible.
 
 ## Model params and inheritance
 
-`param Tank = SphericalTank` declares a model param with a default. Like any param, it is set as
-an argument or by path from anywhere above: `store.Tank = WeldedTank`. A model param can be set to
-any model at or below its default's topmost ancestor in `extends`. The build fails, naming the
-cause, if:
+Every param states its type after a colon, and its default. The type says what the param takes:
+
+- `integer` takes a whole number: `5` or `2*3`, but not `4/2`, since division gives a `number`.
+- `number` takes any number, an integer included.
+- A model, `Tank` or `tanks::Tank`, takes that model and every model that extends it, at any depth.
+
+`param Tank: SphericalTank = SphericalTank` declares a model param. Like any param, it is set as an
+argument or by path from anywhere above: `store.Tank = WeldedTank`. The default, and whatever is
+set in its place, must be of the type. Types and defaults are checked in every file loaded, whether
+or not a model is used.
+
+A choice of the right type may still not build. The build fails, naming the cause, if:
 
 - the owner passes an argument the chosen model doesn't declare,
 - the chosen model declares a use the owner doesn't bind, or
@@ -310,9 +319,9 @@ cause, if:
 A choice that builds can still leave a variable unbounded, as a family's interface does; the solve
 says which.
 
-Name a model param by its role: two pumps chosen separately are two params, `param FeedPump` and
-`param ReturnPump`. A param may share its model's name, `param Wing = Wing`: a param's own name as
-its default means the model of that name in the file the line is written in.
+Name a model param by its role: two pumps chosen separately are two params, `FeedPump` and
+`ReturnPump`. A param can't have the name of a model in its own file, where the name could mean
+either. Another file's model is no conflict: `param Wing: wing::Wing = wing::Wing`.
 
 ```text
 model WeldedTank extends SphericalTank "A spherical tank whose welds are weaker than its wall."
@@ -327,7 +336,8 @@ names are resolved, so the parent's constraints see the child's declarations.
 - A child changes a parent's declaration or constraint only with `override`.
 - `override` with no matching parent name is an error, and so is reusing a parent's name without
   `override`.
-- A replacement keeps the kind, dimensions and shape.
+- A replacement keeps the kind, dimensions and shape. A param's states its type again, and may
+  narrow it: `override param Tank: WeldedTank = WeldedTank`, or `integer` for `number`.
 - An override replaces one line and nothing else. A value only the replaced line read stays in the
   child, fixed and unused, as any model's unread value does.
 - One member of a group is overridden by its label: `override geometry.volume: ...`.
@@ -426,7 +436,8 @@ Building a model is an error, with a message that names the file, line and path,
 - a value is set on a path that doesn't exist, or on a computed value or named expression;
 - a computed value has an input that isn't fixed;
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;
-- a model param is set to a model outside its default's `extends` family;
+- a param has no type, or its default or a value set for it isn't of its type;
+- a param has the name of a model in its file;
 - a given submodel or a chosen model lacks a path its reader names;
 - a constraint marked `tight` or `loose` is an equality, or is marked both;
 - a free variable reaches no constraint and not the objective, so it would have no value. A

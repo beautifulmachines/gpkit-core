@@ -21,7 +21,7 @@ model Thick extends Thin
   override floor: t >= 3 [mm]
 model Part
   minimize scale*wall.t
-  param Wall = Thin
+  param Wall: Thin = Thin
   wall = Wall()
   scale = 2
 """
@@ -39,7 +39,7 @@ model Boom extends Tail
 AIRCRAFT = """\
 import "tail.gpm" as tails
 model Gas
-  param Tail = tails::Lumped
+  param Tail: tails::Tail = tails::Lumped
   tail = Tail()
   W [N]
   total: W >= tail.W
@@ -180,15 +180,15 @@ class TestSettings:
             ("  part = Part(Wall = Other)\n", None, "<text>:15"),
         ],
     )
-    def test_a_model_outside_the_family(self, root, settings, where):
-        "A setting, a line of a model or an argument: each must stay in the family."
+    def test_a_model_outside_the_type(self, root, settings, where):
+        "A setting, a line of a model or an argument: each must have the param's type."
         text = CHOICE + "model Other\n  t [m]\n"
         name = "Part"
         if root:
             text += "model Top\n  minimize part.wall.t\n" + root
             name = "Top"
         with pytest.raises(
-            GPMError, match=f"{where}: Other isn't in Thin's extends family"
+            GPMError, match=f"{where}: param Wall has type Thin, and Other isn't one"
         ):
             loads(text, name, settings=settings)
 

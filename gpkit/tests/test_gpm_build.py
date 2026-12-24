@@ -128,7 +128,9 @@ class TestDeclarations:
     def test_numbers_and_params_are_data(self, tmp_path, expr, value):
         "It has its value until one is set from above, as k = 1.5 does."
         units = "[m]" if "[m]" in expr else ""
-        text = f"model M\n  param N = 4\n  L = {expr}\n  x {units}\n  c: x >= L\n"
+        text = (
+            f"model M\n  param N: integer = 4\n  L = {expr}\n  x {units}\n  c: x >= L\n"
+        )
         text += "  minimize x\n"
         model = build(tmp_path, text)
         assert model.to_ir()["variables"]["L"]["kind"] == "fixed"
@@ -144,7 +146,7 @@ class TestDeclarations:
         assert cost(build(tmp_path, text)) == pytest.approx(6, rel=1e-4)
 
     def test_a_param_may_be_an_exponent_or_written_with_pi(self, tmp_path):
-        text = "model M\n  param e = 2/3\n  param a = 2*pi\n  k = 8^e*a\n  x\n"
+        text = "model M\n  param e: number = 2/3\n  param a: number = 2*pi\n  k = 8^e*a\n  x\n"
         text += "  c: x >= k\n  minimize x\n"
         assert cost(build(tmp_path, text)) == pytest.approx(25.1327, rel=1e-4)
 
@@ -158,7 +160,7 @@ class TestDeclarations:
         text = f"""\
             const g = 10
             model Part
-              param k = 3
+              param k: integer = 3
               w = 2*k
               x
               c: x >= w
@@ -167,7 +169,7 @@ class TestDeclarations:
               part = Part(k = {given})
               minimize part.x
             """
-        with pytest.raises(GPMError, match="a number without units") as err:
+        with pytest.raises(GPMError, match="param k has type integer, and") as err:
             build(tmp_path, text, "M")
         assert err.value.line == 9
 
@@ -184,7 +186,7 @@ class TestDeclarations:
             """\
             model Legs
               minimize total
-              param N = 3
+              param N: integer = 3
               d(N) [m]
               total [m]
               each: d >= 2 [m]
@@ -449,7 +451,7 @@ class TestComputedValues:
             f"""\
             model Rail
               minimize total
-              param N = 3
+              param N: integer = 3
               L = 1 [m]
               x [ft] = L*linspace({start}, 3, N)
               total [m]
@@ -507,7 +509,7 @@ class TestComputedValues:
 
 LAYERS = """\
 model Rod
-  param N = 2
+  param N: integer = 2
   x(N) [m]
   each: x >= 1 [m]
 model A
@@ -516,7 +518,7 @@ model A
 model B extends A
   override lo: x >= 2 [m]
 model Store
-  param M = A
+  param M: A = A
   part = M()
   rod = Rod()
 model Top
@@ -724,7 +726,7 @@ model Point
   power: P >= k*Q
 model Pumps
   minimize total
-  param N = 3
+  param N: integer = 3
   Q = [2, 5, 8] [m^3/s]
   points(N) = Point(Q = Q)
   total [W]
@@ -764,7 +766,7 @@ class TestArrays:
               rise: T_out >= 1.1*T_in
             model Chain
               minimize T[3]
-              param N = 3
+              param N: integer = 3
               T(N + 1) [K]
               segments(N) = Segment(T_in = T[:-1], T_out = T[1:])
               start: T[0] >= 300 [K]
@@ -777,7 +779,7 @@ class TestArrays:
             tmp_path,
             """\
             model Pack
-              param N = 2
+              param N: integer = 2
             model Cell
               x(2) [kg]
               each: x >= 1 [kg]
@@ -795,7 +797,7 @@ class TestArrays:
         ("old", "new", "match"),
         [
             ("[2, 5, 8] [m^3/s]", "[2, 5] [m^3/s]", "3 elements, but Q has 2 values"),
-            ("points(N)", "points(1.5)", "points needs a whole number of elements"),
+            ("points(N)", "points(1.5)", "size must be a whole number"),
             (
                 "uses Q: volume/time",
                 "uses Q(2): volume/time",
@@ -836,7 +838,9 @@ class TestExtends:
     "Merged by name before names resolve; free names read the file a line is in"
 
     plain = 12.57 * 1 * 2 / (2 * 200) * 8000  # r = 1 m, t = p*r/(2*sigma)
-    store = TANKS + "model Store\n  minimize tank.m\n  param T = Tank\n  tank = T()\n"
+    store = (
+        TANKS + "model Store\n  minimize tank.m\n  param T: Tank = Tank\n  tank = T()\n"
+    )
 
     def test_a_childs_override_is_seen_by_the_parents_lines(self, tmp_path):
         child = (
@@ -879,25 +883,23 @@ class TestExtends:
         theirs = build(tmp_path, main, "tanks::Store", tanks=self.store)
         assert cost(theirs) == pytest.approx(self.plain)
 
-    def test_a_model_param_may_share_its_models_name(self, tmp_path):
-        "as a default, and as a setting's choice of the loaded file's model"
-        store = TANKS + "model Store\n  minimize tank.m\n  param Tank = Tank\n"
+    def test_a_param_may_share_the_name_of_another_files_model(self, tmp_path):
+        "but not of a model in its own file, where the name would mean either"
+        store = "model Store\n  minimize tank.m\n  param Tank: {0}Tank = {0}Tank\n"
         store += "  tank = Tank()\n"
-        main = 'import "tanks.gpm" as tanks\n'
-        plain = build(tmp_path, main, "tanks::Store", tanks=store)
-        assert cost(plain) == pytest.approx(self.plain)
-        main += "model Tank extends tanks::Tank\n  override rho = 4000 [kg/m^3]\n"
-        light = build(tmp_path, main, "tanks::Store", {"Tank": "Tank"}, tanks=store)
-        assert cost(light) == pytest.approx(self.plain / 2)
+        main = 'import "tanks.gpm" as tanks\n' + store.format("tanks::")
+        assert cost(build(tmp_path, main, tanks=TANKS)) == pytest.approx(self.plain)
+        with pytest.raises(GPMError, match="Tank is a model in this file: name the"):
+            build(tmp_path, TANKS + store.format(""), "Store")
 
     def test_a_model_passes_its_param_down_under_the_same_name(self, tmp_path):
         "the name means the setter's param, not the file's model"
-        store = TANKS + "model Store\n  param Tank = Tank\n  tank = Tank()\n"
+        store = TANKS + "model Store\n  param Kind: Tank = Tank\n  tank = Kind()\n"
         main = (
             'import "tanks.gpm" as tanks\n'
             "model Heavy extends tanks::Tank\n  override rho = 16000 [kg/m^3]\n"
-            "model Plant\n  minimize store.tank.m\n  param Tank = Heavy\n"
-            "  store = tanks::Store()\n  store.Tank = Tank\n"
+            "model Plant\n  minimize store.tank.m\n  param Kind: tanks::Tank = Heavy\n"
+            "  store = tanks::Store()\n  store.Kind = Kind\n"
         )
         assert cost(build(tmp_path, main, tanks=store)) == pytest.approx(self.plain * 2)
 
@@ -907,7 +909,7 @@ class TestExtends:
 
     def test_a_childs_param_can_make_a_parents_line_data(self, tmp_path):
         text = "model Parent\n  L = 2*k\n"
-        text += "model Child extends Parent\n  param k = 3\n  x\n  c: x >= L\n"
+        text += "model Child extends Parent\n  param k: integer = 3\n  x\n  c: x >= L\n"
         model = build(tmp_path, text + "  minimize x\n", settings={"L": "5"})
         assert cost(model) == pytest.approx(5)
 
@@ -965,6 +967,128 @@ class TestExtends:
         text = "const g = 9.8 [m/s^2]\nmodel A extends g\n  x [m]\n"
         with pytest.raises(GPMError, match="g isn't a model"):
             build(tmp_path, text + "  minimize x\n")
+
+
+class TestParamTypes:
+    "A param states its type, and takes only that type or a narrower one"
+
+    MODELS = """\
+model Tank
+  m [kg]
+  floor: m >= 1 [kg]
+model Welded extends Tank
+model Strapped extends Welded
+model Pump
+  P [W]
+"""
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("param N: integer = 4/2", "N has type integer, and 2.0 isn't one"),
+            ("param N: integer = 2.5", "N has type integer, and 2.5 isn't one"),
+            ("param N: integer = Tank", "N has type integer, and Tank isn't one"),
+            ("param T: Tank = 2", "T has type Tank, and 2 isn't one"),
+            ("param T: Tank = Pump", "T has type Tank, and Pump isn't one"),
+            ("param T: Welded = Tank", "T has type Welded, and Tank isn't one"),
+            ("param T: Tnak = Tank", "Tnak isn't defined"),
+            ("param Tank: Tank = Tank", "Tank is a model in this file"),
+        ],
+    )
+    def test_a_default_is_checked_in_a_model_nothing_places(
+        self, tmp_path, line, match
+    ):
+        text = self.MODELS + f"model Unused\n  {line}\n"
+        text += "model M\n  minimize x\n  x\n  c: x >= 1\n"
+        with pytest.raises(GPMError, match=match) as err:
+            build(tmp_path, text, "M")
+        assert err.value.line == 9
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "param N: number = 5",
+            "param N: integer = 2*3",
+            "param T: Tank = Tank",
+            "param T: Tank = Strapped",
+        ],
+    )
+    def test_what_fits(self, tmp_path, line):
+        text = self.MODELS + f"model M\n  minimize x\n  {line}\n  x\n  c: x >= 1\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(1)
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("override param T: Welded = Strapped", None),
+            ("override param T: Tank = Welded", None),
+            ("override param k: integer = 2", None),
+            ("override param T: Pump = Pump", "keep its type, Tank, or narrow it"),
+            ("override param k: Tank = Tank", "keep its type, number, or narrow it"),
+            ("override param N: number = 2", "keep its type, integer, or narrow it"),
+        ],
+    )
+    def test_an_override_keeps_or_narrows_the_type(self, tmp_path, line, match):
+        text = self.MODELS + "model M\n  minimize x\n  param T: Tank = Tank\n"
+        text += "  param k: number = 1.5\n  param N: integer = 1\n  x\n  c: x >= 1\n"
+        text += f"model Child extends M\n  {line}\n"
+        if match is None:
+            assert cost(build(tmp_path, text, "Child")) == pytest.approx(1)
+            return
+        with pytest.raises(GPMError, match=match):
+            build(tmp_path, text, "Child")
+
+    @pytest.mark.parametrize("k", ["2", "2.5"])
+    def test_a_default_that_reads_a_use_is_checked_where_placed(self, tmp_path, k):
+        "whether it reads the use itself or through another param"
+        text = f"""\
+            model Spec
+              param k: number = {k}
+              param Kind: Tank = Welded
+            model Rack
+              uses spec
+              param N: integer = spec.k
+              param Count: integer = N
+              param Kind: Tank = spec.Kind
+              tanks(Count) = Kind()
+            model M
+              minimize sum(rack.tanks.m)
+              spec = Spec()
+              rack = Rack(spec = spec)
+            """
+        text = self.MODELS + textwrap.dedent(text)
+        if k == "2.5":
+            match = "13: param N has type integer, and 2.5 isn't one"
+            with pytest.raises(GPMError, match=match):
+                build(tmp_path, text, "M")
+            return
+        model = build(tmp_path, text, "M")
+        assert cost(model) == pytest.approx(2)
+        rack = model.to_ir()["gpm"]["definitions"]["main::Rack"]
+        fits = ["main::Tank", "main::Welded", "main::Strapped"]
+        assert rack["params"] == {"Kind": fits}
+
+    def test_a_type_that_isnt_defined_is_an_error_at_its_own_line(self, tmp_path):
+        "not at the override of a child written before it"
+        text = "model Child extends M\n  override param T: Tank = Tank\n"
+        text += "model M\n  minimize x\n  param T: Tnak = Tank\n  x\n  c: x >= 1\n"
+        with pytest.raises(GPMError, match="Tnak isn't defined") as err:
+            build(tmp_path, text + self.MODELS, "M")
+        assert err.value.line == 5
+
+    @pytest.mark.parametrize("kind", ["integer", "number"])
+    def test_an_array_takes_an_integer_for_each_element(self, tmp_path, kind):
+        text = f"model Part\n  param k: {kind} = 1\n  x\n  c: x >= k\n"
+        text += "model M\n  minimize sum(parts.x)\n  parts(2) = Part(k = [2, 3])\n"
+        assert cost(build(tmp_path, text, "M")) == pytest.approx(5)
+
+    def test_a_narrowed_type_limits_what_is_chosen_above(self, tmp_path):
+        text = self.MODELS + "model M\n  minimize t.m\n  param T: Tank = Tank\n"
+        text += "  t = T()\nmodel Child extends M\n"
+        text += "  override param T: Welded = Welded\n"
+        assert cost(build(tmp_path, text, "M", {"T": "Tank"})) == pytest.approx(1)
+        with pytest.raises(GPMError, match="T has type Welded, and Tank isn't one"):
+            build(tmp_path, text, "Child", {"T": "Tank"})
 
 
 class TestReached:
@@ -1121,9 +1245,9 @@ class TestErrors:
             ("y [m]\n  c: x + y == 1 [m]", "signomial equalities aren't supported", 4),
             ("c: x >= foo(x)", "foo isn't a GPM function", 3),
             ("y = foo(1)(2)", "foo isn't a GPM function", 3),
-            ("param Foo = Foo", "Foo isn't defined", 3),
-            ("param L = 4 [m]\n  c: x >= L", "a number without units", 3),
-            ("param K = [1, 2]", "a number without units", 3),
+            ("param Foo: M = Bar", "Bar isn't defined", 3),
+            ("param L: number = 4 [m]", "L has type number, and 4 meter isn't one", 3),
+            ("param K: number = [1, 2]", "K has type number, and", 3),
             ("v = [1 [m], 2 [m]]", "a list's units follow it", 3),
             ("e = 2/3\n  c: x >= 8^e*1 [m]", "e is a variable: an exponent is", 4),
             ("e = [2, 3]\n  c: x >= sum(2^e)*1 [m]", "e is a variable: an exponent", 4),
@@ -1337,7 +1461,7 @@ class TestErrors:
         ],
     )
     def test_stated_units(self, tmp_path, line, match):
-        text = "model Part\n  param N = 1\nmodel M\n  param N = 2\n  a = 1 [m]\n  x\n"
+        text = "model Part\n  param N: integer = 1\nmodel M\n  param N: integer = 2\n  a = 1 [m]\n  x\n"
         text += f"  {line}\n  part = Part()\n  c: x >= 1\n  minimize x\n"
         with pytest.raises(GPMError, match=match) as err:
             build(tmp_path, text, "M")
@@ -1387,7 +1511,7 @@ class TestErrors:
     @pytest.mark.parametrize("word", ["", "computed "])
     def test_exponents_that_are_allowed(self, tmp_path, word):
         "A plain number on any base, and a param on a dimensionless one."
-        text = "model M\n  param N = 2\n  a = 4 [m]\n  b = 2 [m]\n"
+        text = "model M\n  param N: integer = 2\n  a = 4 [m]\n  b = 2 [m]\n"
         text += f"  {word}s [m] = (a*b*b)^(1/3)*(a/b)^N*1.0\n"
         text += "  x [m]\n  c: x >= s\n  minimize x\n"
         assert cost(build(tmp_path, text)) == pytest.approx(16 ** (1 / 3) * 4)
@@ -1432,7 +1556,7 @@ class TestZeros:
           minimize D
         """
 
-    @pytest.mark.parametrize("k", ["k = 0", "param k = 0"])
+    @pytest.mark.parametrize("k", ["k = 0", "param k: integer = 0"])
     @pytest.mark.parametrize(
         ("constraint", "match"),
         [
@@ -1448,12 +1572,12 @@ class TestZeros:
             build(tmp_path, self.TEXT.format(k=k, constraint=constraint))
         assert err.value.line == 6
 
-    @pytest.mark.parametrize("k", ["k = 0", "param k = 0"])
+    @pytest.mark.parametrize("k", ["k = 0", "param k: integer = 0"])
     def test_a_zero_drops_some_terms(self, tmp_path, k):
         text = self.TEXT.format(k=k, constraint="D >= 2 [m] + k*V")
         assert cost(build(tmp_path, text)) == pytest.approx(2, rel=1e-4)
 
-    @pytest.mark.parametrize("k", ["k = 1", "param k = 1"])
+    @pytest.mark.parametrize("k", ["k = 1", "param k: integer = 1"])
     def test_a_zero_setting_is_as_if_written(self, tmp_path, k):
         text = self.TEXT.format(k=k, constraint="D >= k*V")
         assert cost(build(tmp_path, text)) == pytest.approx(4, rel=1e-4)

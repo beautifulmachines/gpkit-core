@@ -5,7 +5,7 @@ const g = 9.8 [m/s^2] "gravitational acceleration"
 
 
 model Wing "The wing, and a spar sized for bending and shear."
-  param Aero = WingAero
+  param Aero: WingAero = WingAero
   uses W_carried: force "weight the wing carries, excluding its own"
 
   S [m^2] "wing area"
@@ -68,7 +68,7 @@ model WingAero "The wing's lift and drag in flight."
 
 
 model Engine "A turboprop and its propeller."
-  param Perf = PropulsionPerf
+  param Perf: PropulsionPerf = PropulsionPerf
 
   P_max [kW] "maximum shaft power"
   W [N] "engine weight"

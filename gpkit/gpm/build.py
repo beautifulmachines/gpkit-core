@@ -47,6 +47,7 @@ from ..units import qty, units, ureg
 from ..util.small_classes import Numbers
 from ..varkey import growth_fraction_name
 from .parse import (
+    NUMBERS,
     Assign,
     Constraint,
     Dimensions,
@@ -117,9 +118,13 @@ def _load(path, text, root, model, settings):
     module = _Module(path, loaded, root, text)
     for m in loaded.values():  # every model read is well-formed, used or not
         for definition in m.file.models:
-            m.names[definition.name].body()
+            m.names[definition.name].check_params()
     files = {m.key: m for m in loaded.values()}
     return _problem(module, _root(module, model, files), files, settings or {})
+
+
+class _Unbound(GPMError):
+    "A use was read with nothing bound to it."
 
 
 class _Def:
@@ -144,17 +149,48 @@ class _Def:
         except (ValueError, TypeError) as e:
             raise self.model.error(str(e)) from None
 
-    def body(self, chain=()):
+    def ancestors(self):
+        "Each model this one extends, nearest first."
+        chain = [self]
+        while chain[-1].model.extends:
+            d = chain[-1].parent()
+            chain.append(d)
+            if d in chain[:-1]:
+                names = " -> ".join(d.model.name for d in chain)
+                raise d.model.error(f"{d.model.name} extends itself: {names}")
+        return chain[1:]
+
+    def body(self):
         "This model's lines, its parent's merged in."
         if self.merged is None:
-            if self in chain:
-                names = " -> ".join(d.model.name for d in (*chain, self))
-                raise self.model.error(f"{self.model.name} extends itself: {names}")
-            extends = self.model.extends
-            inherited = self.parent().body((*chain, self)) if extends else ()
-            self.merged = _merge(self, inherited)
+            ancestors = self.ancestors()
+            self.merged = _merge(self, ancestors[0].body() if ancestors else ())
             _check_consts(self, self.merged)
         return self.merged
+
+    @cached_property
+    def defaults(self):
+        """The default of each param this model writes, by name, read as if it ran
+        alone. One that reads a use has none until the model is placed."""
+        alone, out = _Scope(self, (), {}, ({}, {}, {})), {}
+        for s in self.model.body:
+            if isinstance(s, Param):
+                try:
+                    out[s.name] = alone[s.name]
+                except _Unbound:
+                    continue
+        return out
+
+    def check_params(self):
+        """Each param this model writes is named for its role, not for a model in its
+        file, and has a default of its type."""
+        self.body()
+        for s in self.model.body:
+            if isinstance(s, Param) and isinstance(self.module.names.get(s.name), _Def):
+                raise s.error(
+                    f"{s.name} is a model in this file: name the param for its role"
+                )
+        _ = self.defaults
 
     @cached_property
     def names(self):
@@ -228,7 +264,7 @@ def _merge(definition, lines):
                 " write override to change it"
             )
         if old is not None:
-            _check_replacement(old, s, declared)
+            _check_replacement(old, s, declared, definition.module.sources)
         named[s.name] = s
     return (*objective, *own_sets, *sets, *named.values())
 
@@ -298,9 +334,7 @@ def _is_data(expr, named):
             if getattr(node, "id", None) not in ("linspace", "sum"):
                 return False
         elif isinstance(node, ast.Name) and node.id in named:
-            param = named[node.id]
-            others = {k: s for k, s in named.items() if k != node.id}
-            if not isinstance(param, Param) or not _is_data(param.default, others):
+            if getattr(named[node.id], "type", None) not in NUMBERS:
                 return False
         elif isinstance(node, ast.Name) and node.id not in _BUILTINS:
             return False
@@ -321,15 +355,36 @@ def _places(s):
     )
 
 
-def _mismatch(old, new, named):
+def _type_of(value):
+    """The type of what a param holds, or a size: a model is its own, and a number is
+    an integer or a number. None for anything else, whose dimensions _unit gives."""
+    if isinstance(value, _Def):
+        return value
+    if isinstance(value, int | float):
+        return "integer" if isinstance(value, int) else "number"
+    return None
+
+
+def _fits(given, wanted):
+    """Whether what has type given can stand where type wanted is asked for: a type
+    fits itself, an integer fits number, and a model fits any it extends."""
+    if isinstance(given, _Def):
+        return wanted in (given, *given.ancestors())
+    return given == wanted or (given, wanted) == ("integer", "number")
+
+
+def _mismatch(old, new, named, sources):
     """Why new can't stand where old is, or None: it keeps old's kind, where data and
-    a free variable are both variables, and a value's dimensions and shape."""
+    a free variable are both variables, its type, or a narrower one, and its shape."""
     kind, given = (_WORDS.get(k, k) for k in (_kind(old, named), _kind(new, named)))
     if kind != given:
         return f"must stay a {kind}"
-    if kind not in ("variable", "use", "computed value", "named expression"):
+    if kind not in ("variable", "use", "param", "computed value", "named expression"):
         return None
-    if (was := _type(old, named)) != _type(new, named):
+    was = _type(old, named, sources)
+    if not _fits(_type(new, named, sources), was):
+        if kind == "param":
+            return f"must keep its type, {old.type}, or narrow it"
         return f"must have the dimensions of {was.text}" if was else "takes no type"
     declared = isinstance(old, Var | Use) and isinstance(new, Var | Use)
     if declared and _text(old.shape) != _text(new.shape):  # data's is its value's
@@ -337,10 +392,10 @@ def _mismatch(old, new, named):
     return None
 
 
-def _check_replacement(old, new, named):
-    "An override keeps the kind it replaces, and a value's dimensions, shape and growth."
+def _check_replacement(old, new, named, sources):
+    "An override keeps the kind it replaces, its type, or a narrower one, and growth."
     try:
-        why = _mismatch(old, new, named)
+        why = _mismatch(old, new, named, sources)
     except _MATH_ERRORS as e:
         raise new.error(str(e)) from None
     if why:
@@ -352,8 +407,20 @@ def _check_replacement(old, new, named):
         )
 
 
-def _type(s, named):
-    "The dimensions a value's line declares; None for a given submodel's use."
+def _param_type(s, sources):
+    "The type param s declares: integer, number, or the model it names in its file."
+    if s.type in NUMBERS:
+        return s.type
+    try:
+        return sources[s.file].definition(s.type)
+    except (ValueError, TypeError) as e:
+        raise s.error(str(e)) from None
+
+
+def _type(s, named, sources):
+    "The type s declares, a value's its dimensions; None for a given submodel's use."
+    if isinstance(s, Param):
+        return _param_type(s, sources)
     if isinstance(s, Use):
         return s.type
     units = s.units
@@ -551,6 +618,11 @@ def _literal(node, names):
     return value, None
 
 
+def _plain(value):
+    "A number numpy gives, a list's sum or element, as good as one written."
+    return value.item() if isinstance(value, np.generic) else value
+
+
 def _read_variables(value):
     "Whether value reads a variable, element by element."
     return [bool(getattr(v, "vks", None)) for v in np.ravel(value)]
@@ -639,35 +711,24 @@ class _Scope:
         return fraction
 
     def param(self, s):
-        """A param's value: set by path from above, an argument, or its default.
-
-        A default that is the param's own name means the model of that name in
-        its file, as in param Wing = Wing. A model param is set only to a model
-        in its default's extends family, and any other only to a plain number.
-        """
-        value = default = self.default(s)
-        at = None
+        """A param's value, of its type: set by path from above, an argument, or its
+        default."""
         if (setter := self.chosen.get((*self.path, s.name))) is not None:
-            scope, line = setter
-            value, at = scope.eval(line.expr, line), line
+            scope, at = setter
+            value = scope.eval(at.expr, at)
         elif s.name in self.args:
             value, at = self.args[s.name], self.at[s.name]
+        else:
+            value, at = self.eval(s.default, s), None
         if not getattr(value, "vks", None):  # gpkit holds 2*pi as a constant
             value = getattr(value, "value", value)
-        if why := _outside(value, default):
-            raise self.error(why, at or s)
+        if not _fits(_type_of(value), _param_type(s, self.module.sources)):
+            shown = value.model.name if isinstance(value, _Def) else value
+            message = f"param {s.name} has type {s.type}, and {shown} isn't one"
+            raise self.error(message, at or s)
         if at is not None:
             self.settings[".".join((*self.path, s.name))] = at
         return value
-
-    def default(self, s):
-        "A param's default, as its line writes it."
-        if isinstance(s.default, ast.Name) and s.default.id == s.name:
-            try:
-                return self.module.sources[s.file][s.name]
-            except ValueError as e:
-                raise self.error(str(e), s) from None
-        return self.eval(s.default, s)
 
     def resolve(self, s):
         "The value a declaration gives its name."
@@ -680,7 +741,8 @@ class _Scope:
             return self.variable(s, s.units, self.declared_shape(s) or None, None)
         if isinstance(s, Use):
             if s.name not in self.args:
-                raise self.error(f"uses {s.name} is never bound", s)
+                e = self.error(f"uses {s.name} is never bound", s)
+                raise _Unbound(e.message, e.file, e.line)
             value, at = self.args[s.name], self.at[s.name]
             if s.type is None:
                 if not isinstance(value, _Scope | _Array):
@@ -718,13 +780,15 @@ class _Scope:
 
     def declared_shape(self, s):
         "The shape a variable or use declares, () for a scalar."
-        if s.shape is None:
-            return ()
-        size = self.eval(s.shape, s)
-        if not isinstance(size, int):
+        return () if s.shape is None else (self.size(s.shape, s),)
+
+    def size(self, node, s):
+        "How many elements a vector or an array that s declares has."
+        size = self.eval(node, s)
+        if not _fits(_type_of(size), "integer") or size < 0:
             message = f"{s.name}'s size must be a whole number, from params and numbers"
             raise self.error(message, s)
-        return (size,)
+        return size
 
     def assigned(self, s):
         "name = expr: a submodel, data's variable, a named expression or computed."
@@ -916,9 +980,7 @@ class _Scope:
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
         if s.count is None:
             return self.child(s.name, definition, args, s, ())
-        n = self.eval(s.count, s)
-        if not isinstance(n, int) or isinstance(n, bool) or n < 0:
-            raise self.error(f"{s.name} needs a whole number of elements", s)
+        n = self.size(s.count, s)
         each = set()
         for name, value in args.items():
             shape = (len(value),) if isinstance(value, _Array) else np.shape(value)
@@ -931,7 +993,9 @@ class _Scope:
                 each.add(name)
         elements = []
         for i in range(n):
-            element_args = {k: v[i] if k in each else v for k, v in args.items()}
+            element_args = {
+                k: _plain(v[i]) if k in each else v for k, v in args.items()
+            }
             name = f"{s.name}[{i}]"
             element = self.child(name, definition, element_args, s, each)
             element.array = (s.name, n)
@@ -1350,41 +1414,13 @@ class _Source:
         return out
 
     def choices(self, owner, param):
-        """A model param's choices, its default first: the default's extends family,
-        every model below its topmost ancestor, that ancestor included. Empty for a
-        param that isn't a model. A choice may still not build or solve; the build
-        says why when it is chosen."""
-        try:
-            default = owner.module.definition(_text(param.default))
-        except (ValueError, TypeError):  # a number
-            return []
-        top = _top(default)
-        return [default, *(d for d in self.defs if d is not default and _top(d) is top)]
-
-
-def _ancestors(d):
-    "Each model d extends, nearest first."
-    while d.model.extends:
-        d = d.parent()
-        yield d
-
-
-def _top(d):
-    "The topmost model d extends, or d itself: what names its extends family."
-    *_, top = d, *_ancestors(d)
-    return top
-
-
-def _outside(value, default):
-    "Why value can't fill a param whose default is default, or None."
-    if not isinstance(default, _Def):
-        number = isinstance(value, int | float)
-        return None if number else "a param is a model or a number without units"
-    if not isinstance(value, _Def):
-        return f"{value} isn't a model"
-    if _top(value) is not _top(default):
-        return f"{value.model.name} isn't in {default.model.name}'s extends family"
-    return None
+        """A model param's choices, its default first: every model of its type. Empty
+        for a number. A choice may still not build or solve; the build says why when
+        it is chosen."""
+        wanted = _param_type(param, owner.module.sources)
+        default = owner.defaults.get(param.name)
+        fits = [d for d in self.defs if _fits(d, wanted)]
+        return sorted(fits, key=lambda d: d is not default)
 
 
 def _paths(node):
@@ -1411,9 +1447,8 @@ class _Eval(ast.NodeVisitor):
         self.names = names
 
     def visit(self, node):
-        "A number numpy gives, a list's sum or element, is as good as one written."
-        value = super().visit(node)
-        return value.item() if isinstance(value, np.generic) else value
+        "node's value, a plain number if it is one."
+        return _plain(super().visit(node))
 
     def generic_visit(self, node):
         raise ValueError(f"{ast.unparse(node)} isn't a GPM expression")
@@ -1484,7 +1519,7 @@ class _Eval(ast.NodeVisitor):
             return self.apply(name, self.visit(node.args[0]))
         if name == "linspace" and len(node.args) == 3 and not node.keywords:
             args = [self.visit(a) for a in node.args]
-            if not all(isinstance(a, int | float) for a in args):
+            if not all(_fits(_type_of(a), "number") for a in args):
                 raise ValueError("linspace takes numbers: linspace(start, stop, N)")
             return np.linspace(*args)
         if one and name == "guess":
@@ -1529,7 +1564,7 @@ class _Tree(_Eval):
         value = _Eval(self.names).visit(node)
         self.inputs.update(variables_of(value))
         tree = to_ast(value)
-        if isinstance(tree, int | float):
+        if _fits(_type_of(tree), "number"):
             return ConstNode(tree)
         if not isinstance(tree, ASTNode):  # none, or a scope, model or array
             raise TypeError(f"{ast.unparse(node)} can't be read in a computed value")
