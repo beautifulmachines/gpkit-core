@@ -1267,11 +1267,16 @@ class TestErrors:
             ({}, "uses S is never bound"),
             ({"S": "3 [m]"}, r"uses S must have the dimensions of area, not \[m\]"),
             ({"S": "3"}, r"uses S must have the dimensions of area, not \[-\]"),
+            (
+                {"S": "2*A_0"},
+                r"settings\['S'\]: a fixed value is made of numbers, not 2",
+            ),
             ({"S": "[1, 2] [m^2]"}, r"uses S has shape \(\), but is bound to"),
         ],
     )
     def test_a_model_run_alone_is_given_its_uses(self, tmp_path, given, match):
         text = """\
+            const A_0 = 2 [m^2]
             model Skin
               uses S: area
               m [kg]
@@ -1322,6 +1327,7 @@ class TestErrors:
             ("V [m^3] = 5", r"units follow its number: V = 5 \[m\^3\]"),
             ("V [m] = 2*N", "units follow its number"),
             ("V [m] = Part()", "a submodel has no units"),
+            ("V [m] = max(a)", "max isn't defined"),
             ("V [m^2] = a^N", "N isn't a plain number"),
             ("computed V [m^2] = a^N", "N isn't a plain number"),
         ],
@@ -1332,6 +1338,47 @@ class TestErrors:
         with pytest.raises(GPMError, match=match) as err:
             build(tmp_path, text, "M")
         assert err.value.line == 7
+
+    @pytest.mark.parametrize("given", ["2", "part.D", "Part"])
+    def test_a_submodel_use_takes_a_submodel(self, tmp_path, given):
+        "whether load's caller gives it or the model placing it, and read or not."
+        text = f"""\
+            model Part
+              D = 1 [m]
+            model Flow
+              uses pipe
+              x
+              c: x >= 1
+              minimize x
+            model Plant
+              part = Part()
+              flow = Flow(pipe = {given})
+              minimize flow.x
+            """
+        with pytest.raises(GPMError, match="uses pipe takes a submodel, not") as err:
+            build(tmp_path, text, "Plant")
+        assert err.value.line == 10
+        if given != "part.D":
+            with pytest.raises(GPMError, match="uses pipe takes a submodel, not"):
+                build(tmp_path, text, "Flow", settings={"pipe": given})
+
+    @pytest.mark.parametrize("word", ["", "computed "])
+    def test_an_override_keeps_stated_dimensions(self, tmp_path, word):
+        text = f"""\
+            model A
+              t = 2 [s]
+              l = 3 [m]
+              {word}c [m] = l
+              x [m]
+              d: x >= c
+              minimize x
+            model B extends A
+              override {word}c [{{}}] = {{}}
+            """
+        assert cost(build(tmp_path, text.format("ft", "2*l"), "B")) == pytest.approx(6)
+        match = r"override c must have the dimensions of \[m\]"
+        with pytest.raises(GPMError, match=match):
+            build(tmp_path, text.format("s", "t"), "B")
 
     @pytest.mark.parametrize("word", ["", "computed "])
     def test_exponents_that_are_allowed(self, tmp_path, word):

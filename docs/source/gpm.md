@@ -85,7 +85,8 @@ dimensions, so a use, which has no units of its own, states a type: `uses V: vol
 unit there is an error. A type is made of these names, and `1`, combined with `*`, `/`,
 parentheses and `^` a number, as in `mass/energy` or `1/time`:
 
-- `dimensionless`, `length`, `mass`, `time`, `temperature`, `current`, `substance`, `money`
+- `dimensionless`, `length`, `mass`, `time`, `temperature`, `current`, `substance`, `money`,
+  `luminosity`
 - `area`, `volume`, `speed`, `acceleration`, `frequency`
 - `force`, `torque`, `energy`, `power`, `pressure`, `density`, `viscosity`,
   `kinematic_viscosity`, `entropy`

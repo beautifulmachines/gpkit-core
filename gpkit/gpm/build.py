@@ -322,11 +322,11 @@ def _places(s):
 
 def _mismatch(old, new, named):
     """Why new can't stand where old is, or None: it keeps old's kind, where data and
-    a free variable are both variables, and a variable's units and shape."""
+    a free variable are both variables, and a value's dimensions and shape."""
     kind, given = (_WORDS.get(k, k) for k in (_kind(old, named), _kind(new, named)))
     if kind != given:
         return f"must stay a {kind}"
-    if kind not in ("variable", "use"):
+    if kind not in ("variable", "use", "computed value", "named expression"):
         return None
     if (was := _type(old, named)) != _type(new, named):
         return f"must have the dimensions of {was.text}" if was else "takes no type"
@@ -337,7 +337,7 @@ def _mismatch(old, new, named):
 
 
 def _check_replacement(old, new, named):
-    "An override keeps the kind it replaces, and a variable's units, shape and growth."
+    "An override keeps the kind it replaces, and a value's dimensions, shape and growth."
     try:
         why = _mismatch(old, new, named)
     except _MATH_ERRORS as e:
@@ -352,11 +352,11 @@ def _check_replacement(old, new, named):
 
 
 def _type(s, named):
-    "The dimensions a variable or use declares; None for a given submodel's use."
+    "The dimensions a value's line declares; None for a given submodel's use."
     if isinstance(s, Use):
         return s.type
     units = s.units
-    if isinstance(s, Assign):  # data's follow its number
+    if _kind(s, named) == "data":  # its units follow its number
         ones = dict.fromkeys(named, 1)  # a param is a plain number, whatever its value
         units = _literal(s.expr, _BUILTINS | ones)[1]
     return _in_units(units or "")
@@ -534,6 +534,8 @@ def _literal(node, names):
     if isinstance(node, Quantity):
         return _Number(names).visit(node.value), node.units
     value = _Number(names).visit(node)
+    if any(_read_variables(value)):
+        raise ValueError(f"a fixed value is made of numbers, not {ast.unparse(node)}")
     if isinstance(value, ureg.Quantity):
         return value.magnitude, f"{value.units:~}"
     return value, None
@@ -668,11 +670,15 @@ class _Scope:
         if isinstance(s, Use):
             if s.name not in self.args:
                 raise self.error(f"uses {s.name} is never bound", s)
-            value = self.args[s.name]
+            value, at = self.args[s.name], self.at[s.name]
+            if s.type is None:
+                if not isinstance(value, _Scope | _Array):
+                    message = f"uses {s.name} takes a submodel, not {value}"
+                    raise self.error(message, at)
+                return value
             if not self.path:  # load's caller gives a root's use a number
-                value = self.data(s, self.at[s.name])
-            if s.type is not None:  # not a given submodel
-                self.check_type(s, value)
+                value = self.data(s, at)
+            self.check_type(s, value)
             return value
         return self.assigned(s)
 
@@ -714,18 +720,18 @@ class _Scope:
         if s.computed:
             return self.computed(s)
         kind = self.definition.kind(s.name)
-        if s.units and kind != "expression":
-            message = "a submodel has no units"
-            if kind == "data":
-                message = f"data's units follow its number: {s.name} = 5 [{s.units}]"
-            raise self.error(message, s)
         if kind == "submodel":
             func = self.eval(s.expr.func, s)
             if isinstance(func, _Def):
+                if s.units:
+                    raise self.error("a submodel has no units", s)
                 return self.place(s, func)
         if s.count is not None:
             raise self.error("an array places a model: name(N) = Model(...)", s)
         if kind == "data":
+            if s.units:
+                message = f"data's units follow its number: {s.name} = 5 [{s.units}]"
+                raise self.error(message, s)
             return self.data(s, s)
         if s.name in self.args:  # at the line that gave it, not this one
             message = f"{s.name} is an expression: set its inputs"
@@ -792,7 +798,8 @@ class _Scope:
             raise self.error("a margin is written maximize margin A - B", s)
         plus = self.eval(node, s)
         if not isinstance(plus, Variable):
-            raise self.error("a margin is taken from one variable, A", s)
+            message = "a margin is taken from one variable, A:"
+            raise self.error(f"{message} {ast.unparse(node)} is an expression", s)
         if not self.fixed(plus.key):
             raise self.error(
                 f"a margin is taken from a fixed value: fix {plus.key.name}", s

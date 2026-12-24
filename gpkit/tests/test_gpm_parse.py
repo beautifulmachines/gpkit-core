@@ -224,6 +224,7 @@ class TestDeclarations:
             ("uses eta [-]", "a use states a type, not units: eta: dimensionless"),
             ("uses W: lbf", "lbf is a unit: write its dimension, force"),
             ("uses E: J", "write its dimension, torque or energy"),
+            ("uses V: cd", "cd is a unit: write its dimension, luminosity"),
             ("uses V: flurbs", "flurbs isn't a dimension"),
             ("uses V: 2*length", "a type is dimension names"),
             ("uses V: length^n", "n isn't a dimension"),

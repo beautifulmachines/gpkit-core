@@ -25,6 +25,7 @@ DIMENSIONS = {"dimensionless": ureg.UnitsContainer()} | {
     name: ureg.get_dimensionality(f"[{name}]")
     for name in (
         "length", "mass", "time", "temperature", "current", "substance", "money",
+        "luminosity",
         "area", "volume", "speed", "acceleration", "frequency",
         "force", "torque", "energy", "power", "pressure", "density", "viscosity",
         "kinematic_viscosity", "entropy", "charge", "voltage", "resistance",
