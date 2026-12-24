@@ -1315,7 +1315,9 @@ class TestErrors:
             """
         model = build(tmp_path, text)
         assert cost(model) == pytest.approx(72)
-        assert "x ≥ (2⋅a[:]).sum()" in model.report()
+        report = model.report()
+        assert "x ≥ b[:].sum()" in report
+        assert "= 2⋅a[:]" in report
 
     @pytest.mark.parametrize(
         ("line", "match"),

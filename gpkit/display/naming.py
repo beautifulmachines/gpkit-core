@@ -25,7 +25,7 @@ call path, so a scope is what gets threaded through rendering.
 """
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 
 from ..util.lineage import Lineage
@@ -50,20 +50,25 @@ def _contains(anchor: Lineage, lineage: Lineage) -> bool:
 
 
 @lru_cache(maxsize=256)
-def _ambiguous(shown: frozenset) -> frozenset:
-    "Each const in `shown` whose name another key in `shown` has too."
+def _ambiguous(_units: frozenset, shown: frozenset) -> frozenset:
+    """Each const in `shown` whose name another key in `shown` has too.
+
+    _units is as for _resolve."""
     keys = {vk.veckey or vk for vk in shown}
     count = Counter(key.name for key in keys)
     return frozenset(k for k in keys if k.namespace and count[k.name] > 1)
 
 
 @lru_cache(maxsize=256)
-def _resolve(anchor: Lineage, shown: frozenset, abbreviate: bool) -> dict:
+def _resolve(
+    _units: frozenset, anchor: Lineage, shown: frozenset, abbreviate: bool
+) -> dict:
     """Displayed path for every key in `shown`, as {canonical key: lineage}.
 
     Vector elements resolve through their parent veckey, so siblings share one
     name and never count as colliding with each other.  Memoized because a
-    section renders many constraints against one scope.
+    section renders many constraints against one scope.  _units only tells apart
+    two builds that give one ref different units, which would not compare.
     """
     # Names shorten against the full lineage, not the part below the anchor, so
     # one sitting at the anchor can still grow a path when it has to share a
@@ -136,11 +141,14 @@ class DisplayScope:
     shown: frozenset = frozenset()
     excluded: frozenset = frozenset()
     abbreviate: bool = False
+    _units: frozenset = field(init=False, repr=False, compare=False)
 
     def __post_init__(self):
         object.__setattr__(self, "anchor", tuple(self.anchor or ()))
         object.__setattr__(self, "shown", frozenset(self.shown or ()))
         object.__setattr__(self, "excluded", frozenset(self.excluded or ()))
+        units = frozenset((vk.ref, vk.unitrepr) for vk in self.shown)
+        object.__setattr__(self, "_units", units)
 
     @classmethod
     def of(cls, excluded) -> "DisplayScope":
@@ -168,9 +176,9 @@ class DisplayScope:
     def path(self, vk) -> Lineage:
         "Lineage segments shown before vk's name; unshown keys get a full path."
         key = vk.veckey or vk
-        resolved = _resolve(self.anchor, self.shown, self.abbreviate).get(key)
-        if resolved is not None:
-            return resolved
+        resolved = _resolve(self._units, self.anchor, self.shown, self.abbreviate)
+        if key in resolved:
+            return resolved[key]
         lineage = key.lineage or ()
         return lineage[len(self.anchor) :] if self.owns(key) else lineage
 
@@ -194,7 +202,8 @@ class DisplayScope:
         if "lineage" in self.excluded:
             return key.name
         segments = _segments(self.path(key), "modelnums" not in self.excluded)
-        name = key.qualname if key in _ambiguous(self.shown) else key.name
+        ambiguous = key in _ambiguous(self._units, self.shown)
+        name = key.qualname if ambiguous else key.name
         return ".".join(segments + [name])
 
     def latex_path(self, vk) -> str:
@@ -202,7 +211,7 @@ class DisplayScope:
         key = vk.veckey or vk
         if "lineage" in self.excluded:
             return ""
-        if key in _ambiguous(self.shown):
+        if key in _ambiguous(self._units, self.shown):
             return latex_path_label([key.namespace])
         return latex_path_label(
             _segments(self.path(key), "modelnums" not in self.excluded)

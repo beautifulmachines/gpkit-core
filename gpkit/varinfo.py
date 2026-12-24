@@ -75,7 +75,16 @@ def _lookup(mapping, key):
 
 
 def classify_variables(vks, fixed, solution=None) -> list:
-    """The VarInfo for every variable in `vks`, ordered by name.
+    "The VarInfo for every variable in `vks`, as classifier gives them."
+    return classifier(fixed, solution)(vks)
+
+
+def classifier(fixed, solution=None):
+    """A function giving the VarInfo for every variable in the `vks` it is passed,
+    ordered by name.
+
+    It gathers the problem's values once, so many sets of variables can be
+    classified for one problem without gathering them again.
 
     Not by ref, which sorts on its separators: `#shape` puts "CD" before "CDA"
     while `|units` puts "CDA" before "CD", so one pair of names would order two
@@ -96,16 +105,19 @@ def classify_variables(vks, fixed, solution=None) -> list:
     values = solution.variables if solution is not None else fixed
     sens = solution.sens.variables if solution is not None else None
 
-    infos = []
-    for key in vks.vector_parent_keys():
-        elements = _element_keys(vks, key)
-        infos.append(
-            VarInfo(
-                key=key,
-                vks=elements,
-                kinds=tuple(_kind(vk, fixed, computed) for vk in elements),
-                values=tuple(_lookup(values, vk) for vk in elements),
-                sensitivities=tuple(_lookup(sens, vk) for vk in elements),
+    def classify(vks):
+        infos = []
+        for key in vks.vector_parent_keys():
+            elements = _element_keys(vks, key)
+            infos.append(
+                VarInfo(
+                    key=key,
+                    vks=elements,
+                    kinds=tuple(_kind(vk, fixed, computed) for vk in elements),
+                    values=tuple(_lookup(values, vk) for vk in elements),
+                    sensitivities=tuple(_lookup(sens, vk) for vk in elements),
+                )
             )
-        )
-    return sorted(infos, key=lambda info: (info.key.name.casefold(), info.key.ref))
+        return sorted(infos, key=lambda info: (info.key.name.casefold(), info.key.ref))
+
+    return classify

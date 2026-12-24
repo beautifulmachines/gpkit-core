@@ -5,6 +5,8 @@
   free  theta[:]
   free  V[:]
   free  y[:]
+  free  A[:]
+  free  I[:]
   fixed E
   fixed F
   fixed L
@@ -14,12 +16,13 @@
   fixed theta[0]
   fixed y[0]
   fixed y_max
+  fixed l
   fixed g
   cons  V[8] ≥ F
-  cons  V[:-1] ≥ V[1:] + rho⋅g⋅π⋅r[:]²⋅L/8
-  cons  M[:-1] ≥ M[1:] + L/8⋅(V[:-1] + V[1:])/2
-  cons  M[:-1]⋅r[:]/(π⋅r[:]⁴/4) ≤ sigma
-  cons  theta[1:] ≥ theta[:-1] + L/8⋅(M[:-2] + M[1:-1])/(2⋅E⋅(π⋅r[:]⁴/4)[:-1])
-  cons  y[1:] ≥ y[:-1] + L/8⋅theta[:] + (L/8)²⋅(2⋅M[:-1] + M[1:])/(6⋅E⋅π⋅r[:]⁴/4)
+  cons  V[:-1] ≥ V[1:] + rho⋅g⋅A[:]⋅l
+  cons  M[:-1] ≥ M[1:] + l⋅(V[:-1] + V[1:])/2
+  cons  M[:-1]⋅r[:]/I[:] ≤ sigma
+  cons  theta[1:] ≥ theta[:-1] + l⋅(M[:-2] + M[1:-1])/(2⋅E⋅I[:-1])
+  cons  y[1:] ≥ y[:-1] + l⋅theta[:] + l²⋅(2⋅M[:-1] + M[1:])/(6⋅E⋅I[:])
   cons  y[8] ≤ y_max
-  cons  m ≥ rho⋅L/8⋅(π⋅r[:]²).sum()
+  cons  m ≥ rho⋅l⋅A[:].sum()
