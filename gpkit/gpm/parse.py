@@ -502,7 +502,7 @@ class _Parser:
         "uses name: type, or uses name for a submodel."
         line, colon = common["line"], _find(toks, ":")
         name, units, shape = self.declared(toks[1:colon], line)
-        if toks[1:colon][-1].string == "]":
+        if units is not None:
             wanted = _spelled(qty(units).dimensionality)
             raise self.error(f"a use states a type, not units: {name}: {wanted}", line)
         given = None if colon is None else self.type(toks[colon + 1 :], line)
