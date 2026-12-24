@@ -1038,6 +1038,50 @@ model Pump
         with pytest.raises(GPMError, match=match):
             build(tmp_path, text, "Child")
 
+    @pytest.mark.parametrize("k", ["2", "2.5"])
+    def test_a_default_that_reads_a_use_is_checked_where_placed(self, tmp_path, k):
+        "whether it reads the use itself or through another param"
+        text = f"""\
+            model Spec
+              param k: number = {k}
+              param Kind: Tank = Welded
+            model Rack
+              uses spec
+              param N: integer = spec.k
+              param Count: integer = N
+              param Kind: Tank = spec.Kind
+              tanks(Count) = Kind()
+            model M
+              minimize sum(rack.tanks.m)
+              spec = Spec()
+              rack = Rack(spec = spec)
+            """
+        text = self.MODELS + textwrap.dedent(text)
+        if k == "2.5":
+            match = "13: param N has type integer, and 2.5 isn't one"
+            with pytest.raises(GPMError, match=match):
+                build(tmp_path, text, "M")
+            return
+        model = build(tmp_path, text, "M")
+        assert cost(model) == pytest.approx(2)
+        rack = model.to_ir()["gpm"]["definitions"]["main::Rack"]
+        fits = ["main::Tank", "main::Welded", "main::Strapped"]
+        assert rack["params"] == {"Kind": fits}
+
+    def test_a_type_that_isnt_defined_is_an_error_at_its_own_line(self, tmp_path):
+        "not at the override of a child written before it"
+        text = "model Child extends M\n  override param T: Tank = Tank\n"
+        text += "model M\n  minimize x\n  param T: Tnak = Tank\n  x\n  c: x >= 1\n"
+        with pytest.raises(GPMError, match="Tnak isn't defined") as err:
+            build(tmp_path, text + self.MODELS, "M")
+        assert err.value.line == 5
+
+    @pytest.mark.parametrize("kind", ["integer", "number"])
+    def test_an_array_takes_an_integer_for_each_element(self, tmp_path, kind):
+        text = f"model Part\n  param k: {kind} = 1\n  x\n  c: x >= k\n"
+        text += "model M\n  minimize sum(parts.x)\n  parts(2) = Part(k = [2, 3])\n"
+        assert cost(build(tmp_path, text, "M")) == pytest.approx(5)
+
     def test_a_narrowed_type_limits_what_is_chosen_above(self, tmp_path):
         text = self.MODELS + "model M\n  minimize t.m\n  param T: Tank = Tank\n"
         text += "  t = T()\nmodel Child extends M\n"

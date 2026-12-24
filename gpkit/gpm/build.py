@@ -123,6 +123,10 @@ def _load(path, text, root, model, settings):
     return _problem(module, _root(module, model, files), files, settings or {})
 
 
+class _Unbound(GPMError):
+    "A use was read with nothing bound to it."
+
+
 class _Def:
     """A model definition, with the file whose names its body reads.
 
@@ -166,9 +170,16 @@ class _Def:
 
     @cached_property
     def defaults(self):
-        "The default of each param this model writes, by name, read as if it ran alone."
-        alone = _Scope(self, (), {}, ({}, {}, {}))
-        return {s.name: alone[s.name] for s in self.model.body if isinstance(s, Param)}
+        """The default of each param this model writes, by name, read as if it ran
+        alone. One that reads a use has none until the model is placed."""
+        alone, out = _Scope(self, (), {}, ({}, {}, {})), {}
+        for s in self.model.body:
+            if isinstance(s, Param):
+                try:
+                    out[s.name] = alone[s.name]
+                except _Unbound:
+                    continue
+        return out
 
     def check_params(self):
         """Each param this model writes is named for its role, not for a model in its
@@ -398,7 +409,12 @@ def _check_replacement(old, new, named, sources):
 
 def _param_type(s, sources):
     "The type param s declares: integer, number, or the model it names in its file."
-    return s.type if s.type in NUMBERS else sources[s.file].definition(s.type)
+    if s.type in NUMBERS:
+        return s.type
+    try:
+        return sources[s.file].definition(s.type)
+    except (ValueError, TypeError) as e:
+        raise s.error(str(e)) from None
 
 
 def _type(s, named, sources):
@@ -602,6 +618,11 @@ def _literal(node, names):
     return value, None
 
 
+def _plain(value):
+    "A number numpy gives, a list's sum or element, as good as one written."
+    return value.item() if isinstance(value, np.generic) else value
+
+
 def _read_variables(value):
     "Whether value reads a variable, element by element."
     return [bool(getattr(v, "vks", None)) for v in np.ravel(value)]
@@ -701,11 +722,7 @@ class _Scope:
             value, at = self.eval(s.default, s), None
         if not getattr(value, "vks", None):  # gpkit holds 2*pi as a constant
             value = getattr(value, "value", value)
-        try:
-            wanted = _param_type(s, self.module.sources)
-        except (ValueError, TypeError) as e:
-            raise self.error(str(e), s) from None
-        if not _fits(_type_of(value), wanted):
+        if not _fits(_type_of(value), _param_type(s, self.module.sources)):
             shown = value.model.name if isinstance(value, _Def) else value
             message = f"param {s.name} has type {s.type}, and {shown} isn't one"
             raise self.error(message, at or s)
@@ -724,7 +741,8 @@ class _Scope:
             return self.variable(s, s.units, self.declared_shape(s) or None, None)
         if isinstance(s, Use):
             if s.name not in self.args:
-                raise self.error(f"uses {s.name} is never bound", s)
+                e = self.error(f"uses {s.name} is never bound", s)
+                raise _Unbound(e.message, e.file, e.line)
             value, at = self.args[s.name], self.at[s.name]
             if s.type is None:
                 if not isinstance(value, _Scope | _Array):
@@ -975,7 +993,9 @@ class _Scope:
                 each.add(name)
         elements = []
         for i in range(n):
-            element_args = {k: v[i] if k in each else v for k, v in args.items()}
+            element_args = {
+                k: _plain(v[i]) if k in each else v for k, v in args.items()
+            }
             name = f"{s.name}[{i}]"
             element = self.child(name, definition, element_args, s, each)
             element.array = (s.name, n)
@@ -1397,12 +1417,10 @@ class _Source:
         """A model param's choices, its default first: every model of its type. Empty
         for a number. A choice may still not build or solve; the build says why when
         it is chosen."""
-        default = owner.defaults[param.name]
-        if not isinstance(default, _Def):
-            return []
         wanted = _param_type(param, owner.module.sources)
-        fits = [d for d in self.defs if d is not default and _fits(d, wanted)]
-        return [default, *fits]
+        default = owner.defaults.get(param.name)
+        fits = [d for d in self.defs if _fits(d, wanted)]
+        return sorted(fits, key=lambda d: d is not default)
 
 
 def _paths(node):
@@ -1429,9 +1447,8 @@ class _Eval(ast.NodeVisitor):
         self.names = names
 
     def visit(self, node):
-        "A number numpy gives, a list's sum or element, is as good as one written."
-        value = super().visit(node)
-        return value.item() if isinstance(value, np.generic) else value
+        "node's value, a plain number if it is one."
+        return _plain(super().visit(node))
 
     def generic_visit(self, node):
         raise ValueError(f"{ast.unparse(node)} isn't a GPM expression")
