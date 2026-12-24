@@ -35,7 +35,8 @@ class VarEntry:
     """A variable row in a model's view.
 
     `key` names the variable -- the veckey for a vector -- and is what joins a
-    row to a solution or to to_ir()'s variables. It is None for a use or named
+    row to a solution or to to_ir()'s variables. Two rows may share one, where a
+    section has two names for a variable. It is None for a use or named
     expression that isn't one variable, whose `formula` says what it is. The rest
     are renderings of it against this view's DisplayScope, display-layer fields
     that #366 may move out; prefer `key` over `name` for anything but display.
@@ -260,13 +261,17 @@ def _make_var_entry(info, scope, fixed, names) -> VarEntry:
 
 
 def _nomial_value(nomial, values):
-    "nomial's magnitude in its own units, or None if a variable in it has no value."
+    """nomial's magnitude in its own units, or None if it has none: a variable in it
+    has no value, or it divides by a zero."""
     if any(values[vk] is None for vk in nomial.vks):
         return None
-    return sum(
-        c * math.prod(values[vk] ** x for vk, x in exp.items())
-        for exp, c in nomial.hmap.items()
-    )
+    try:
+        return sum(
+            c * math.prod(values[vk] ** x for vk, x in exp.items())
+            for exp, c in nomial.hmap.items()
+        )
+    except ZeroDivisionError:
+        return None
 
 
 def _expression_entry(local, classify, scope):

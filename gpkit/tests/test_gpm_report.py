@@ -215,6 +215,40 @@ class TestConstraints:
         assert out["lift"].startswith("W ≤ q⋅")
 
 
+@pytest.mark.parametrize("name", ["a", "d"], ids=["same name", "another name"])
+def test_builds_whose_units_differ_both_report(tmp_path, name):
+    "A name's units may change from one build to the next in a long-lived process."
+    text = """\
+    model Part
+      uses Q: length
+      y [m]
+      c: y >= Q
+
+    model Whole
+      minimize part.y
+      {0} [{1}]
+      part = Part(Q = {0})
+      least: {0} >= 2 [{1}]
+    """
+    for var, units in (("a", "m"), (name, "ft")):
+        report = build(tmp_path, text.format(var, units)).report(fmt="dict")
+        assert rows(sections(report)["part"], "free")["Q"]["units"] == units
+
+
+def test_an_expression_dividing_by_zero_has_no_value(tmp_path):
+    text = """\
+    model Unused
+      minimize x
+      x [m]
+      z = 0 [s]
+      v [m/s] = x/z
+      least: x >= 2 [m]
+    """
+    model = build(tmp_path, text)
+    report = model.report(model.solve(verbosity=0), fmt="dict")
+    assert rows(report, "free")["v"]["value"] is None
+
+
 def test_the_text_report_marks_local_names(crate):
     text = crate.report(crate.solve(verbosity=0))
     assert "H [h]" in text
