@@ -532,22 +532,6 @@ model Top
 class TestPaths:
     "A path reads only what a scope declares; a param is set by path from above"
 
-    def test_a_given_submodel_must_have_each_path_read_through_it(self, tmp_path):
-        text = """\
-            model Pipe
-              D = 0.1 [m]
-            model Flow
-              uses pipe
-              v [m/s]
-              speed: v >= 1 [m^3/s]/pipe.Dia^2
-            model Plant
-              minimize flow.v
-              pipe = Pipe()
-              flow = Flow(pipe = pipe)
-            """
-        with pytest.raises(GPMError, match=r"pipe has no Dia \(in flow\)"):
-            build(tmp_path, text)
-
     def test_a_path_never_falls_through_to_the_files_names(self, tmp_path):
         with pytest.raises(GPMError, match="store has no Rod"):
             build(tmp_path, LAYERS.replace("store.part.x +", "store.Rod.x +"))
@@ -602,6 +586,159 @@ class TestPaths:
             build(tmp_path, text)
 
 
+class TestSubmodelTypes:
+    "Each model is checked on its own, by the types it states, before any is built"
+
+    MODELS = """\
+model Pipe
+  D = 0.1 [m]
+model Lined extends Pipe
+  t = 1 [mm]
+model Pump
+  P = 5 [W]
+model Good
+  minimize x
+  x
+  c: x >= 1
+model Flow
+  uses pipe: Pipe
+  uses d: length
+  v [m/s]
+  speed: v >= 1 [m^3/s]/(pipe.D*d)
+"""
+
+    def raises(self, tmp_path, text, match, line):
+        "A model Good doesn't place, added after MODELS, errs at its line."
+        with pytest.raises(GPMError, match=match) as err:
+            build(tmp_path, self.MODELS + text, "Good")
+        assert err.value.line == 15 + line
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("c: 1 >= pipe.Dia", "pipe has no Dia: its type is Pipe"),
+            ("c: 1 >= pipe.t", "pipe has no t: its type is Pipe"),  # a Lined has
+            ("y = (2*pipe.D)*pipe.Dia", "pipe has no Dia"),
+            ("computed y = log(pipe.Dia)", "pipe has no Dia"),
+            ("y(pipe.N) [m]", "pipe has no N"),
+            ("pipe.Dia = 3 [m]", "pipe has no Dia"),
+            ("minimize pipe.Dia", "pipe has no Dia"),
+            ("c: 1 >= pipe.D.x", "pipe.D has no parts"),
+            ("c: 1 >= nothing", "nothing isn't defined"),
+            ("group:\n    pipe.Dia >= 1 [m]", "pipe has no Dia"),
+        ],
+    )
+    def test_a_line_reads_what_a_parts_type_declares(self, tmp_path, line, match):
+        at = 3 if line.startswith("group") else 2
+        text = f"model Unused\n  uses pipe: Pipe\n  {line}\n"
+        self.raises(tmp_path, text, match, at + 1)
+
+    @pytest.mark.parametrize(
+        ("given", "match"),
+        [
+            ("pipe = pipe", "uses d is never bound: Flow needs it"),
+            ("pipe = pump, d = d", "pipe has type Pipe, and pump has type Pump"),
+            ("pipe = Pipe, d = d", "pipe has type Pipe, and Pipe isn't one"),
+            ("pipe = 2*d, d = d", r"pipe has type Pipe, and 2 \* d isn't one"),
+            ("pipe = pipe, d = pump.P", r"dimensions of length, not \[W\]"),
+            ("pipe = pipe, d = pump", "uses d takes a value, not pump"),
+            ("pipe = pipe, d = d, e = d", "Flow has no e to set"),
+            ("pipe, d = d", "arguments to a submodel are named"),
+        ],
+    )
+    def test_a_placement_gives_each_use_what_it_needs(self, tmp_path, given, match):
+        text = "model Unused\n  d = 1 [m]\n  pipe = Lined()\n  pump = Pump()\n"
+        text += f"  flow = Flow({given})\n"
+        self.raises(tmp_path, text, match, 5)
+
+    def test_what_fits(self, tmp_path):
+        "The type or what extends it, by any name for it, one per element or for all."
+        text = "model Top\n  minimize sum(a.v) + b.v\n  pipes(2) = Lined()\n"
+        text += "  first = pipes[0]\n  a(2) = Flow(pipe = pipes, d = pipes.D)\n"
+        text += "  b = Flow(pipe = first, d = first.D)\n"
+        model = build(tmp_path, self.MODELS + text, "Top")
+        assert cost(model) == pytest.approx(300, rel=1e-4)
+
+    @pytest.mark.parametrize(
+        ("kind", "match"),
+        [
+            ("Tube", "Tube isn't defined"),
+            ("lbf", "lbf is a unit: write its dimension, force"),
+        ],
+    )
+    def test_a_type_that_names_nothing(self, tmp_path, kind, match):
+        self.raises(tmp_path, f"model Unused\n  uses pipe: {kind}\n", match, 2)
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("override uses pipe: Lined", None),
+            ("override uses pipe: Pump", "pipe must keep its type, Pipe, or narrow it"),
+            ("override uses pipe: length", "pipe must keep its type, Pipe"),
+            ("override uses d: Pipe", "d must have the dimensions of length"),
+            ("uses pump: Pump", "uses pump isn't in Flow: .* adds none"),
+        ],
+    )
+    def test_a_child_narrows_a_use_and_never_adds_one(self, tmp_path, line, match):
+        text = f"model Child extends Flow\n  {line}\n"
+        if match is None:
+            text += "  thick: v >= pipe.t/(1 [s])\n"
+            assert cost(build(tmp_path, self.MODELS + text, "Good")) == pytest.approx(1)
+        else:
+            self.raises(tmp_path, text, match, 2)
+
+    @pytest.mark.parametrize("pipe", ["Lined", "Pipe"])
+    def test_a_choice_that_narrows_a_use_fits_what_it_is_given(self, tmp_path, pipe):
+        "Every line fits the types it states; which models are chosen decides."
+        text = "model LinedFlow extends Flow\n  override uses pipe: Lined\n"
+        text += "model Plant\n  minimize flow.v\n  param Kind: Flow = LinedFlow\n"
+        text += f"  param Of: Pipe = {pipe}\n  pipe = Of()\n"
+        text += "  flow = Kind(pipe = pipe, d = pipe.D)\n"
+        if pipe == "Lined":
+            model = build(tmp_path, self.MODELS + text, "Plant")
+            assert cost(model) == pytest.approx(100)
+            return
+        match = "uses pipe has type Lined, and pipe has type Pipe"
+        with pytest.raises(GPMError, match=match) as err:
+            build(tmp_path, self.MODELS + text, "Plant")
+        assert err.value.line == 23
+
+    @pytest.mark.parametrize(
+        ("text", "names"),
+        [
+            ("model A\n  a = A()\n", "A -> A"),
+            ("model A\n  b(2) = B()\n", "A -> B -> A"),
+            ("model A\n  param K: Base = B\n  b = K()\n", "A -> B -> A"),
+            ("model A\n  c = Chooser()\n  b = c.K()\n", "A -> B -> A"),
+        ],
+    )
+    def test_a_model_never_places_itself(self, tmp_path, text, names):
+        "directly, through its submodels, or by a param's default"
+        text += "model Base\nmodel B extends Base\n  a = A()\n"
+        text += "model Chooser\n  param K: Base = B\n"
+        with pytest.raises(GPMError, match=f"A places itself: {names}"):
+            build(tmp_path, self.MODELS + text, "Good")
+
+    def test_an_override_that_places_an_unlike_model(self, tmp_path):
+        "A Plant's line fits Holder, but not the Odd one it is given."
+        text = (
+            "model Drag\n  k = 1\nmodel Bare\nmodel Wing\n  param Aero: Drag = Drag\n"
+        )
+        text += "model Slab\n  param Aero: Bare = Bare\nmodel Holder\n  wing = Wing()\n"
+        text += "model Odd extends Holder\n  override wing = Slab()\n"
+        text += (
+            "model Plant\n  minimize x\n  x\n  c: x >= 1\n  param Of: Holder = Odd\n"
+        )
+        text += "  holder = Of()\n  aero = holder.wing.Aero(k = 2)\n"
+        with pytest.raises(GPMError, match="Bare has no k to set"):
+            build(tmp_path, self.MODELS + text, "Plant")
+
+    def test_a_model_may_be_placed_in_many_places(self, tmp_path):
+        text = "model Two\n  a = Pipe()\n  b = Pipe()\nmodel Three\n  c = Two()\n"
+        text += "  d = Pipe()\n"
+        assert cost(build(tmp_path, self.MODELS + text, "Good")) == pytest.approx(1)
+
+
 class TestObjectives:
     "A model states one, as a default; only the root's counts"
 
@@ -611,7 +748,7 @@ class TestObjectives:
           W [N]
           floor: W >= 100 [N]
         model Mission
-          uses aircraft
+          uses aircraft: Aircraft
           fuel [N]
           burn: fuel >= 0.2*aircraft.W
         model Flight
@@ -907,18 +1044,20 @@ class TestExtends:
         child = "model Welded extends tanks::Tank\n  override r = 2 [m]\n"
         assert tank_cost(tmp_path, child) == pytest.approx(self.plain * 8, rel=1e-4)
 
-    def test_a_childs_param_can_make_a_parents_line_data(self, tmp_path):
-        text = "model Parent\n  L = 2*k\n"
-        text += "model Child extends Parent\n  param k: integer = 3\n  x\n  c: x >= L\n"
-        model = build(tmp_path, text + "  minimize x\n", settings={"L": "5"})
-        assert cost(model) == pytest.approx(5)
+    def test_a_parent_reads_nothing_only_its_child_declares(self, tmp_path):
+        text = "model Child extends Parent\n  param k: integer = 3\n  x\n  c: x >= L\n"
+        text += "  minimize x\nmodel Parent\n  L = 2*k\n"
+        with pytest.raises(GPMError, match="k isn't defined") as err:
+            build(tmp_path, text)
+        assert err.value.line == 7
 
-    def test_an_error_on_a_parents_line_names_its_file(self, tmp_path):
+    def test_an_error_on_a_parents_line_names_its_file_and_the_child(self, tmp_path):
         child = (
             "model Weak\n  s = 1 [MPa]\n"
             "model Welded extends tanks::Tank\n  override wall = Weak()\n"
         )
-        with pytest.raises(GPMError, match=r"tanks\.gpm:13: wall has no sigma"):
+        match = r"tanks\.gpm:13: wall has no sigma.*\(in Welded\)"
+        with pytest.raises(GPMError, match=match):
             tank_cost(tmp_path, child)  # 13 is the stress line
 
     def test_its_class_extends_the_parents(self, tmp_path):
@@ -1039,14 +1178,14 @@ model Pump
             build(tmp_path, text, "Child")
 
     @pytest.mark.parametrize("k", ["2", "2.5"])
-    def test_a_default_that_reads_a_use_is_checked_where_placed(self, tmp_path, k):
-        "whether it reads the use itself or through another param"
+    def test_a_default_may_read_a_submodel_it_is_given(self, tmp_path, k):
+        "itself or through another param; it is checked, and listed, as its type has it"
         text = f"""\
             model Spec
               param k: number = {k}
               param Kind: Tank = Welded
             model Rack
-              uses spec
+              uses spec: Spec
               param N: integer = spec.k
               param Count: integer = N
               param Kind: Tank = spec.Kind
@@ -1065,7 +1204,7 @@ model Pump
         model = build(tmp_path, text, "M")
         assert cost(model) == pytest.approx(2)
         rack = model.to_ir()["gpm"]["definitions"]["main::Rack"]
-        fits = ["main::Tank", "main::Welded", "main::Strapped"]
+        fits = ["main::Welded", "main::Tank", "main::Strapped"]
         assert rack["params"] == {"Kind": fits}
 
     def test_a_type_that_isnt_defined_is_an_error_at_its_own_line(self, tmp_path):
@@ -1283,11 +1422,6 @@ class TestErrors:
             build(tmp_path, text, "M")
         assert err.value.line == line
 
-    def test_a_child_use_must_be_bound(self, tmp_path):
-        with pytest.raises(GPMError, match=r"uses V is never bound \(in tank\)"):
-            build(tmp_path, FIRST_LOOK.replace("Tank(V = V, p = p)", "Tank(p = p)"),
-                  materials=MATERIALS)  # fmt: skip
-
     @pytest.mark.parametrize("volume", ["0 [m^3]", "2 [m^3]"])
     def test_a_use_takes_no_number(self, tmp_path, volume):
         "What a use names is declared somewhere: only a root's use has a value of its own."
@@ -1356,8 +1490,8 @@ class TestErrors:
             ("q: force", "F", None),
             ("q: force", "F + G", None),
             ("q: dimensionless", "F/G", None),
-            ("q: mass", "F", r"dimensions of mass, not \[N\] \(in part\)"),
-            ("q: mass", "F + G", r"dimensions of mass, not \[N\]"),
+            ("q: mass", "F", r"dimensions of mass, not \[N\]"),
+            ("q: mass", "F + G", r"dimensions of mass, not \[N\] \(in part\)"),
             ("q: dimensionless", "F", r"dimensions of dimensionless, not \[N\]"),
             ("q: force", "F/G", r"dimensions of force, not \[-\]"),
             ("q(2): force", "[F, F*L]", r"dimensions of force, not \[m\*N\]"),
@@ -1467,28 +1601,35 @@ class TestErrors:
             build(tmp_path, text, "M")
         assert err.value.line == 7
 
-    @pytest.mark.parametrize("given", ["2", "part.D", "Part"])
-    def test_a_submodel_use_takes_a_submodel(self, tmp_path, given):
-        "whether load's caller gives it or the model placing it, and read or not."
-        text = f"""\
+    @pytest.mark.parametrize("given", ["2", "Part"])
+    def test_a_setting_gives_no_submodel(self, tmp_path, given):
+        text = """\
             model Part
               D = 1 [m]
             model Flow
-              uses pipe
+              uses part: Part
               x
               c: x >= 1
               minimize x
+            """
+        with pytest.raises(GPMError, match="uses part has type Part, and .* isn't one"):
+            build(tmp_path, text, "Flow", settings={"part": given})
+
+    def test_a_submodel_use_takes_one_submodel(self, tmp_path):
+        text = """\
+            model Part
+              D = 1 [m]
+            model Flow
+              uses part: Part
+              x
+              c: x >= 1
             model Plant
-              part = Part()
-              flow = Flow(pipe = {given})
+              parts(2) = Part()
+              flow = Flow(part = parts)
               minimize flow.x
             """
-        with pytest.raises(GPMError, match="uses pipe takes a submodel, not") as err:
+        with pytest.raises(GPMError, match="has type Part, and an array isn't one"):
             build(tmp_path, text, "Plant")
-        assert err.value.line == 10
-        if given != "part.D":
-            with pytest.raises(GPMError, match="uses pipe takes a submodel, not"):
-                build(tmp_path, text, "Flow", settings={"pipe": given})
 
     @pytest.mark.parametrize("word", ["", "computed "])
     def test_an_override_keeps_stated_dimensions(self, tmp_path, word):

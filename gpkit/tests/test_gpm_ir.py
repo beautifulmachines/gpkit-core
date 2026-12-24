@@ -169,11 +169,10 @@ class TestParams:
     TANKS = """\
         model Vessel
           uses V: volume
-        model Spherical extends Vessel
           m [kg]
+        model Spherical extends Vessel
           mass: m >= 1 [kg/m^3]*V
         model Cylindrical extends Vessel
-          m [kg]
           L [m]
           mass: m >= 2 [kg/m^3]*V
           long: L >= 1 [m]
@@ -194,7 +193,7 @@ class TestParams:
         store = ir["gpm"]["definitions"]["main::Store"]
         assert store["params"] == {
             "Tank": ["main::Spherical", "main::Vessel", "main::Cylindrical"]
-        }  # the base is listed though it has no m for Store to read
+        }  # the base is listed though nothing bounds its m
         # Payload has every name Store uses, but it is no Vessel: a choice is a variant
         assert ir["model_tree"]["params"] == {"Tank": "main::Spherical"}
         assert "main::Cylindrical" in ir["gpm"]["definitions"]
@@ -276,7 +275,7 @@ class TestParams:
               param Aero: Drag = Drag
               S = 2 [m^2]
             model Flight
-              uses wing
+              uses wing: Wing
               aero = wing.Aero(S = wing.S)
               D [N]
               drag: D >= aero.D

@@ -13,8 +13,9 @@ import math
 import operator
 import os
 from dataclasses import replace
-from functools import cached_property, reduce
+from functools import cache, cached_property, reduce
 from pathlib import Path
+from typing import NamedTuple
 
 import numpy as np
 
@@ -60,6 +61,7 @@ from .parse import (
     Use,
     Var,
     is_numeric,
+    not_a_type,
     parse,
 )
 
@@ -74,6 +76,7 @@ _OPS = {
     "sum": operator.methodcaller("sum"),
 }  # fmt: skip
 _BUILTINS = {"pi": pi}
+_PATHS = (ast.Name, ast.Attribute, ast.Subscript)
 # what an expression that can't be evaluated raises, to be told with its line
 _MATH_ERRORS = (ArithmeticError, AttributeError, TypeError, ValueError)
 # built-in; any other call places
@@ -116,15 +119,40 @@ def _load(path, text, root, model, settings):
     "The model to solve: in text, or else in the file at path."
     loaded = {}  # every file read, by its name, this one first
     module = _Module(path, loaded, root, text)
-    for m in loaded.values():  # every model read is well-formed, used or not
-        for definition in m.file.models:
-            m.names[definition.name].check_params()
+    definitions = [m.names[d.name] for m in loaded.values() for d in m.file.models]
+    for d in definitions:  # every model read is well-formed, used or not
+        d.check()
+    _check_placements(definitions)
     files = {m.key: m for m in loaded.values()}
     return _problem(module, _root(module, model, files), files, settings or {})
 
 
 class _Unbound(GPMError):
     "A use was read with nothing bound to it."
+
+
+class _Part(NamedTuple):
+    "What reads as a submodel of a model, where a _Def reads as the model itself."
+
+    definition: "_Def"
+
+
+class _Value(NamedTuple):
+    "What reads as a value: the one definition declares as name."
+
+    definition: "_Def"
+    name: str
+
+    def dimensions(self):
+        "Its dimensions, or None if only building tells."
+        d, s = self.definition, self.definition.names[self.name]
+        if s.name != self.name:  # growth's fraction
+            return _in_units("")
+        try:
+            given = _type(s, d.names, d.module.sources)
+        except _MATH_ERRORS:  # data whose numbers need its params' values
+            return None
+        return given if isinstance(given, Dimensions) else None
 
 
 class _Def:
@@ -138,6 +166,7 @@ class _Def:
     def __init__(self, model, module):
         self.model, self.module = model, module
         self.merged = None  # its lines, once merged with its parent's
+        self.reads_as = {}  # what each name read so far reads as
 
     def __str__(self):
         return f"model {self.model.name}"
@@ -170,8 +199,9 @@ class _Def:
 
     @cached_property
     def defaults(self):
-        """The default of each param this model writes, by name, read as if it ran
-        alone. One that reads a use has none until the model is placed."""
+        """The default of each param this model writes, by name, read with each
+        submodel it uses as that model alone. One that needs a value it uses has none
+        until the model is placed."""
         alone, out = _Scope(self, (), {}, ({}, {}, {})), {}
         for s in self.model.body:
             if isinstance(s, Param):
@@ -181,16 +211,144 @@ class _Def:
                     continue
         return out
 
-    def check_params(self):
-        """Each param this model writes is named for its role, not for a model in its
-        file, and has a default of its type."""
-        self.body()
+    def default(self, name):
+        "The default of the param called name, its own or inherited; None if unknown."
+        for d in (self, *self.ancestors()):
+            if name in d.defaults:
+                return d.defaults[name]
+        return None
+
+    def check(self):
+        """This model holds on its own, before anything is built: each param it writes
+        is named for its role and has a default of its type, and each line, its
+        parent's among them, reads names its parts' types declare.
+
+        It follows types, not what is placed, so it costs the same however many
+        submodels a line places."""
+        lines = self.body()
         for s in self.model.body:
             if isinstance(s, Param) and isinstance(self.module.names.get(s.name), _Def):
                 raise s.error(
                     f"{s.name} is a model in this file: name the param for its role"
                 )
+        for s in lines:
+            for line in (s, *getattr(s, "members", ())):
+                self.check_line(line)
         _ = self.defaults
+
+    def error(self, message, s):
+        "An error in line s, naming this model too if it inherits the line."
+        own = s.file == self.module.name and self.model.line <= s.line <= self.model.end
+        return s.error(message if own else f"{message} (in {self.model.name})")
+
+    def check_line(self, s):
+        "Every name and path line s reads is declared, and what it places fits."
+        if isinstance(s, Param | Use):
+            _stated_type(s, self.module.sources)
+        placing = isinstance(s, Assign) and _places(s)
+        for field, tree in vars(s).items():
+            if isinstance(tree, ast.AST) and not (placing and field == "expr"):
+                self.read(tree, s)
+        if placing:
+            self.check_placing(s)
+
+    def check_placing(self, s):
+        "The submodel s places is given each use it has, of its type, by name."
+        call, target = s.expr, self.read(s.expr.func, s)
+        given = {kw.arg: self.read(kw.value, s) for kw in call.keywords}
+        if not isinstance(target, _Def):
+            return  # not a model: the build says what it is
+        if call.args:
+            raise self.error("arguments to a submodel are named: Model(x = ...)", s)
+        for kw in call.keywords:
+            if why := target.unsettable(kw.arg):
+                raise self.error(why, s)
+            use = target.names[kw.arg]
+            if isinstance(use, Use):
+                wanted = _stated_type(use, target.module.sources)
+                why = _misfit(use, wanted, given[kw.arg], ast.unparse(kw.value))
+                if why:
+                    raise self.error(why, s)
+        for use in target.names.values():
+            if isinstance(use, Use) and use.name not in given:
+                model = target.model.name
+                raise self.error(f"uses {use.name} is never bound: {model} needs it", s)
+
+    def unsettable(self, name):
+        "Why an argument can't give name a value here, or None if one can."
+        declared, model = self.names.get(name), self.model.name
+        if not isinstance(declared, Var | Use | Param | Assign):
+            return f"{model} has no {name} to set"
+        if isinstance(declared, Assign) and _places(declared):
+            return f"{name} is placed in {model}: it takes no value"
+        return None
+
+    def declares(self, name):
+        """What name, declared here, reads as: a _Part, a _Def for a param that chooses
+        a model, a _Value, or None for a constraint."""
+        if name not in self.reads_as:
+            self.reads_as[name] = None  # what a name that depends on itself reads as
+            self.reads_as[name] = self.declared(name)
+        return self.reads_as[name]
+
+    def declared(self, name):
+        "What declares keeps, worked out."
+        s = self.names[name]
+        if isinstance(s, Constraint | Group):
+            return None
+        if isinstance(s, Param | Use):
+            stated = _stated_type(s, self.module.sources)
+            if isinstance(stated, _Def):
+                return stated if isinstance(s, Param) else _Part(stated)
+        if isinstance(s, Assign) and _places(s):
+            model = self.read(s.expr.func, s)
+            return _Part(model) if isinstance(model, _Def) else None
+        if isinstance(getattr(s, "expr", None), _PATHS):  # another name for a part
+            same = self.read(s.expr, s)
+            if isinstance(same, _Part | _Def):
+                return same
+        return _Value(self, name)
+
+    def read(self, node, s):
+        """What node, in line s, reads as: what declares gives for a path, a const's
+        variable, or None. Everything in it is read, so every name is checked."""
+        if isinstance(node, ast.Name):
+            if node.id in self.names:
+                return self.declares(node.id)
+            try:
+                return self.module.sources[s.file][node.id]
+            except ValueError as e:
+                raise self.error(str(e), s) from None
+        if isinstance(node, ast.Attribute):
+            owner = self.read(node.value, s)
+            if not isinstance(owner, _Part):
+                raise self.error(f"{ast.unparse(node.value)} has no parts", s)
+            if node.attr not in owner.definition.names:
+                message = f"{ast.unparse(node.value)} has no {node.attr}: its type is"
+                raise self.error(f"{message} {owner.definition.model.name}", s)
+            return owner.definition.declares(node.attr)
+        if isinstance(node, ast.Subscript):
+            self.read(node.slice, s)
+            return self.read(node.value, s)
+        called = node.func if isinstance(node, ast.Call) else None
+        for child in ast.iter_child_nodes(node):
+            if child is not called:  # built in, or the build's to refuse
+                self.read(child, s)
+        return None
+
+    def places(self):
+        """(line, model) for each model a line here places: its type, and its param's
+        default."""
+        for s in self.names.values():
+            if not (isinstance(s, Assign) and _places(s)):
+                continue
+            func, owner = s.expr.func, self
+            if isinstance(func, ast.Attribute):
+                owner, func = self.read(func.value, s).definition, func.attr
+            default = owner.default(getattr(func, "id", func))
+            for model in (self.read(s.expr.func, s), default):
+                if isinstance(model, _Def):
+                    yield s, model
 
     @cached_property
     def names(self):
@@ -218,6 +376,25 @@ class _Def:
         base = self.parent().node_class if self.model.extends else Model
         doc = {"__doc__": self.model.description}
         return type(self.model.name, (base,), doc) if self.model.name else Model
+
+
+def _check_placements(definitions):
+    "No model places itself, directly or through its submodels."
+    done = set()
+
+    def follow(d, above):
+        for s, placed in d.places():
+            if placed in above:
+                loop = (*above[above.index(placed) :], placed)
+                names = " -> ".join(m.model.name for m in loop)
+                raise d.error(f"{placed.model.name} places itself: {names}", s)
+            if placed not in done:
+                follow(placed, (*above, placed))
+        done.add(d)
+
+    for d in definitions:
+        if d not in done:
+            follow(d, (d,))
 
 
 def _merge(definition, lines):
@@ -255,6 +432,11 @@ def _merge(definition, lines):
             continue
         if old is None and s.override:
             raise s.error(f"override {s.name} matches {nothing}")
+        if old is None and isinstance(s, Use) and definition.model.extends:
+            raise s.error(
+                f"uses {s.name} isn't in {definition.model.extends}: a model takes the"
+                " uses of the one it extends, and adds none"
+            )
         if s.name in own:
             raise s.error(f"{s.name} is declared twice")
         own.add(s.name)
@@ -350,9 +532,8 @@ def _fraction_names(lines):
 
 def _places(s):
     "Whether an assignment places a submodel: calls something not built in."
-    return (
-        isinstance(s.expr, ast.Call) and getattr(s.expr.func, "id", None) not in _CALLS
-    )
+    call = isinstance(s.expr, ast.Call) and not s.computed
+    return call and getattr(s.expr.func, "id", None) not in _CALLS
 
 
 def _type_of(value):
@@ -373,6 +554,28 @@ def _fits(given, wanted):
     return given == wanted or (given, wanted) == ("integer", "number")
 
 
+def _misfit(use, wanted, given, shown):
+    """Why use, of type wanted, can't take what reads as given, or None. An expression
+    reads as None: its dimensions are checked as it is built."""
+    if isinstance(wanted, _Def):
+        if not isinstance(given, _Part):
+            return f"uses {use.name} has type {use.type}, and {shown} isn't one"
+        if _fits(given.definition, wanted):
+            return None
+        kind = given.definition.model.name
+        return f"uses {use.name} has type {use.type}, and {shown} has type {kind}"
+    if isinstance(given, _Part | _Def):
+        return f"uses {use.name} takes a value, not {shown}"
+    if isinstance(given, Variable):  # a const
+        given = _in_units(given.key.units)
+    elif isinstance(given, _Value):
+        given = given.dimensions()
+    if isinstance(given, Dimensions) and given != wanted:
+        message = f"uses {use.name} must have the dimensions of {wanted.text}"
+        return f"{message}, not {given.text}"
+    return None
+
+
 def _mismatch(old, new, named, sources):
     """Why new can't stand where old is, or None: it keeps old's kind, where data and
     a free variable are both variables, its type, or a narrower one, and its shape."""
@@ -383,9 +586,9 @@ def _mismatch(old, new, named, sources):
         return None
     was = _type(old, named, sources)
     if not _fits(_type(new, named, sources), was):
-        if kind == "param":
+        if kind == "param" or isinstance(was, _Def):
             return f"must keep its type, {old.type}, or narrow it"
-        return f"must have the dimensions of {was.text}" if was else "takes no type"
+        return f"must have the dimensions of {was.text}"
     declared = isinstance(old, Var | Use) and isinstance(new, Var | Use)
     if declared and _text(old.shape) != _text(new.shape):  # data's is its value's
         return "must keep its shape"
@@ -407,22 +610,22 @@ def _check_replacement(old, new, named, sources):
         )
 
 
-def _param_type(s, sources):
-    "The type param s declares: integer, number, or the model it names in its file."
-    if s.type in NUMBERS:
+def _stated_type(s, sources):
+    """The type param or use s states: integer, number, dimensions, or the model it
+    names in its file."""
+    if s.type in NUMBERS or isinstance(s.type, Dimensions):
         return s.type
     try:
         return sources[s.file].definition(s.type)
     except (ValueError, TypeError) as e:
-        raise s.error(str(e)) from None
+        message = not_a_type(s.type, str(e)) if isinstance(s, Use) else str(e)
+        raise s.error(message) from None
 
 
 def _type(s, named, sources):
-    "The type s declares, a value's its dimensions; None for a given submodel's use."
-    if isinstance(s, Param):
-        return _param_type(s, sources)
-    if isinstance(s, Use):
-        return s.type
+    "The type s declares, a value's its dimensions."
+    if isinstance(s, Param | Use):
+        return _stated_type(s, sources)
     units = s.units
     if _kind(s, named) == "data":  # its units follow its number
         ones = dict.fromkeys(named, 1)  # a param is a plain number, whatever its value
@@ -430,6 +633,7 @@ def _type(s, named, sources):
     return _in_units(units or "")
 
 
+@cache
 def _in_units(units):
     "The type of a value shown in units."
     return Dimensions(f"[{units or '-'}]", qty(units).dimensionality)
@@ -636,8 +840,11 @@ class _Scope:
         values set from above, by key; each Set line by the full path it targets;
         and where each value or param choice that won was set, by path.
 
-        at holds the line each argument was written in."""
+        at holds the line each argument was written in. With none, nothing places it:
+        it is read alone, for its params' defaults, and each submodel it uses is one
+        of the use's type."""
         self.definition, self.path, self.args = definition, path, args
+        self.alone = at is None
         self.module, self.shared = definition.module, shared
         self.values, self.chosen, self.settings = shared
         self.at = at or {}
@@ -658,17 +865,6 @@ class _Scope:
         for name, s in _fraction_names(definition.body()):
             if self.statements[name] is not s:
                 raise self.error(f"{name} is {s.name}'s growth fraction", s)
-
-    def check_args(self, placer):
-        "Each argument names something here a value can be given to, or errs where given."
-        model = self.definition.model.name
-        for name in self.args:
-            declared = self.statements.get(name)
-            if not isinstance(declared, Var | Use | Param | Assign):
-                raise placer.error(f"{model} has no {name} to set", self.at[name])
-            if self.definition.kind(name) == "submodel":
-                message = f"{name} is placed in {model}: it takes no value"
-                raise placer.error(message, self.at[name])
 
     def error(self, message, s):
         "An error at statement s, naming its file, its line and this scope's path."
@@ -722,7 +918,7 @@ class _Scope:
             value, at = self.eval(s.default, s), None
         if not getattr(value, "vks", None):  # gpkit holds 2*pi as a constant
             value = getattr(value, "value", value)
-        if not _fits(_type_of(value), _param_type(s, self.module.sources)):
+        if not _fits(_type_of(value), _stated_type(s, self.module.sources)):
             shown = value.model.name if isinstance(value, _Def) else value
             message = f"param {s.name} has type {s.type}, and {shown} isn't one"
             raise self.error(message, at or s)
@@ -740,14 +936,22 @@ class _Scope:
         if isinstance(s, Var):
             return self.variable(s, s.units, self.declared_shape(s) or None, None)
         if isinstance(s, Use):
+            wanted = _stated_type(s, self.module.sources)
             if s.name not in self.args:
+                if self.alone and isinstance(wanted, _Def):
+                    path = (*self.path, s.name)
+                    return _Scope(wanted, path, {}, self.shared)
                 e = self.error(f"uses {s.name} is never bound", s)
                 raise _Unbound(e.message, e.file, e.line)
             value, at = self.args[s.name], self.at[s.name]
-            if s.type is None:
-                if not isinstance(value, _Scope | _Array):
-                    message = f"uses {s.name} takes a submodel, not {value}"
-                    raise self.error(message, at)
+            if isinstance(wanted, _Def):  # a choice may need more than its type does
+                given, shown = None, value
+                if isinstance(value, _Scope):
+                    given, shown = _Part(value.definition), ".".join(value.path)
+                elif isinstance(value, _Array):
+                    shown = "an array"
+                if why := _misfit(s, wanted, given, shown):
+                    raise self.error(why, at)
                 return value
             if not self.path:  # load's caller gives a root's use a number
                 value = self.data(s, at)
@@ -975,8 +1179,6 @@ class _Scope:
         An argument to an array broadcasts over it as numpy does, the array's axis
         first: one with an axis more than its declaration has a value per element.
         """
-        if s.expr.args:
-            raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
         if s.count is None:
             return self.child(s.name, definition, args, s, ())
@@ -1007,8 +1209,10 @@ class _Scope:
         arguments given element by element, so their written paths aren't theirs."""
         at = dict.fromkeys(args, s)
         child = _Scope(definition, (*self.path, name), args, self.shared, at)
-        child.check_args(self)
         for kw in s.expr.keywords:
+            # an override may have placed a model unlike the one s was checked against
+            if why := definition.unsettable(kw.arg):
+                raise self.error(why, s)
             if isinstance(child.statements[kw.arg], Use):
                 written = None if kw.arg in each else kw.value
                 child.bindings[kw.arg] = self.bound(args[kw.arg], written)
@@ -1257,9 +1461,11 @@ def _problem(module, root_def, files, settings):
     written = _Source(list(files.values()))
     given = _given(module, settings, files)
     at = {s.name: s for s in given if isinstance(s, Assign)}
+    for name, s in at.items():
+        if why := root_def.unsettable(name):
+            raise s.error(why)
     args = {name: _argument(module, s) for name, s in at.items()}
     root = _Scope(root_def, (), args, ({}, {}, {}), at)
-    root.check_args(root)
     sets = [s for s in given if isinstance(s, Set)]
     for s in sets:  # the caller's are outermost, and the last setter wins
         root.chosen[_names(s.target)] = (root, s)
@@ -1417,7 +1623,7 @@ class _Source:
         """A model param's choices, its default first: every model of its type. Empty
         for a number. A choice may still not build or solve; the build says why when
         it is chosen."""
-        wanted = _param_type(param, owner.module.sources)
+        wanted = _stated_type(param, owner.module.sources)
         default = owner.defaults.get(param.name)
         fits = [d for d in self.defs if _fits(d, wanted)]
         return sorted(fits, key=lambda d: d is not default)

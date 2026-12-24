@@ -47,7 +47,7 @@ model Wing "The wing, and a spar sized for bending and shear."
 
 
 model WingAero "The wing's lift and drag in flight."
-  uses wing "the wing"
+  uses wing: Wing "the wing"
   uses V: speed "flight speed"
   uses rho: density "air density"
   uses mu: viscosity "dynamic viscosity"
@@ -81,7 +81,7 @@ model Engine "A turboprop and its propeller."
 
 
 model PropulsionPerf "Propulsive efficiency in flight."
-  uses engine "the engine"
+  uses engine: Engine "the engine"
   uses T: force "thrust"
   uses V: speed "flight speed"
   uses rho: density "air density"
@@ -112,7 +112,7 @@ model Aircraft "The whole vehicle and its weights."
 
 
 model FlightPoint "Steady level flight at 3000 m."
-  uses ac "the aircraft"
+  uses ac: Aircraft "the aircraft"
   uses W: force "aircraft weight"
 
   V [m/s] "flight speed"
@@ -132,8 +132,7 @@ model FlightPoint "Steady level flight at 3000 m."
 
 
 model Leg extends FlightPoint "A cruise leg; W is the weight at its end."
-  uses R: length "distance flown"
-
+  R [m] "distance flown"
   W_fuel [N] "fuel burned"
   z_bre [-] "Breguet parameter"
 
@@ -150,17 +149,18 @@ model Sprint extends FlightPoint "A dash at the required speed."
 
 
 model Mission "Out and back, and a sprint at the turnaround."
-  uses ac "the aircraft"
+  uses ac: Aircraft "the aircraft"
 
-  R [m] "range, each way"
-  R_min = 5000 [km] "range requirement"
+  R_min = 5000 [km] "range requirement, each way"
   W_turn [N] "weight at the turnaround"
   W_land [N] "weight at landing"
-  outbound = Leg(ac = ac, W = W_turn, R = R)
-  inbound = Leg(ac = ac, W = W_land, R = R)
+  outbound = Leg(ac = ac, W = W_turn)
+  inbound = Leg(ac = ac, W = W_land)
   sprint = Sprint(ac = ac, W = W_turn)
 
-  range: R >= R_min
+  range:
+    outbound.R >= R_min
+    inbound.R >= R_min
   weights:
     W_land >= ac.W_zfw
     W_turn >= W_land + inbound.W_fuel
@@ -168,7 +168,7 @@ model Mission "Out and back, and a sprint at the turnaround."
 
 
 model Landing "Landing at full weight after an aborted takeoff."
-  uses ac "the aircraft"
+  uses ac: Aircraft "the aircraft"
 
   V_stall [m/s] "stall speed, flaps extended"
   V_stall_max = 38 [m/s] "stall speed requirement"

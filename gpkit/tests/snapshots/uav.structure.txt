@@ -61,27 +61,29 @@
   fixed g
   cons  W ≥ 0.0038⋅[kg]⋅g⋅(P_max/[W])^0.803
 [mission]
-  free  R
   free  W_land
   free  W_turn
+  free  inbound.R
+  free  outbound.R
   free  inbound.W_fuel
   free  outbound.W_fuel
   free  W_mto  [aircraft]
   free  W_zfw  [aircraft]
   fixed R_min
-  cons  R ≥ R_min
+  cons (range)  outbound.R ≥ R_min
+  cons (range)  inbound.R ≥ R_min
   cons (weights)  W_land ≥ W_zfw
   cons (weights)  W_turn ≥ W_land + inbound.W_fuel
   cons (weights)  W_mto ≥ W_turn + outbound.W_fuel
 [mission.outbound]
   free  C_D
   free  C_Dfuse
+  free  R
   free  T
   free  V
   free  W_fuel
   free  z_bre
   free  q
-  free  R  [mission.R]
   free  W  [mission.W_turn]
   free  C_Di
   free  C_Dp
@@ -130,12 +132,12 @@
 [mission.inbound]
   free  C_D
   free  C_Dfuse
+  free  R
   free  T
   free  V
   free  W_fuel
   free  z_bre
   free  q
-  free  R  [mission.R]
   free  W  [mission.W_land]
   free  C_Di
   free  C_Dp

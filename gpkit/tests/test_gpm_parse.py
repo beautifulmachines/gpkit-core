@@ -196,9 +196,19 @@ class TestDeclarations:
         )
 
     def test_uses(self):
-        p, q, pipe = body('uses p: pressure\nuses q(N): 1/time\nuses pipe "the pipe"')
-        assert (p.type.text, q.type.text, pipe.type) == ("pressure", "1/time", None)
-        assert (show(q.shape), pipe.description) == ("N", "the pipe")
+        text = 'uses p: pressure\nuses q(N): 1/time\nuses pipe: lib::Pipe "the pipe"'
+        p, q, pipe = body(text)
+        assert (p.type.text, q.type.text) == ("pressure", "1/time")
+        assert (pipe.type, pipe.description) == ("lib::Pipe", "the pipe")
+        assert show(q.shape) == "N"
+        raises("model M\n  uses pipe", "a use states its type: uses pipe: Model", 2)
+        raises("model M\n  uses pipe(2): Pipe", "pipe is one submodel", 2)
+
+    def test_a_model_isnt_named_for_a_dimension(self):
+        "Only a type follows a use's colon, so anything else can be."
+        raises("model volume\n  x [m]", "volume is a dimension", 1)
+        (power,) = body("uses power: power")
+        assert power.type.text == "power"
 
     @pytest.mark.parametrize(
         ("written", "same"),
@@ -222,10 +232,9 @@ class TestDeclarations:
         [
             ("uses V [m^3]", "a use states a type, not units: V: volume"),
             ("uses eta [-]", "a use states a type, not units: eta: dimensionless"),
-            ("uses W: lbf", "lbf is a unit: write its dimension, force"),
-            ("uses E: J", "write its dimension, torque or energy"),
-            ("uses V: cd", "cd is a unit: write its dimension, luminosity"),
-            ("uses V: flurbs", "flurbs isn't a dimension"),
+            ("uses W: 1*lbf", "lbf is a unit: write its dimension, force"),
+            ("uses E: J*1", "write its dimension, torque or energy"),
+            ("uses V: 1/flurbs", "flurbs isn't a dimension"),
             ("uses V: 2*length", "a type is dimension names"),
             ("uses V: length^n", "n isn't a dimension"),
             ("uses V: length(time)", "a type is dimension names"),

@@ -44,9 +44,9 @@ model Pump "The pump, rated for the hardest condition."
 
 
 model FlowPoint "Steady turbulent flow at one condition."
-  uses pipe "the pipe"
-  uses pump "the pump"
-  uses fluid "the fluid pumped"
+  uses pipe: Pipe "the pipe"
+  uses pump: Pump "the pump"
+  uses fluid: Water "the fluid pumped"
 
   Q [m^3/s] "flow demand"
   hours [hr] "lifetime operating hours"
@@ -69,8 +69,8 @@ model FlowPoint "Steady turbulent flow at one condition."
 
 
 model Span "Bending of a full pipe, simply supported between supports."
-  uses pipe "the pipe"
-  uses fluid "the fluid it carries"
+  uses pipe: Pipe "the pipe"
+  uses fluid: Water "the fluid it carries"
 
   M [N*m] "midspan bending moment"
   L_span = 12 [m] "support spacing"

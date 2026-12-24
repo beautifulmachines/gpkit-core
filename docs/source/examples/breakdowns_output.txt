@@ -54,17 +54,17 @@ Model sensitivity breakdowns
        ┃┣╸W_land ≥ W_zfw
        ┃┣╸W_tilde ≥ W_fixed + W_pay + engine.W
        ┃┣╸W_zfw ≥ W_tilde + wing.W
-       ┃┣╸R ≥ R_min
        ┃┣╸p ≥ 1.9
        ┃┣╸2⋅q ≥ 1 + p
        ┃┓
        ┃┃
        ┃┃
+       ┃┃
  Model╺┫┃
        ┃┃
        ┃┃
+       ┃┣╸[53 terms]
        ┃┃
-       ┃┣╸[51 terms]
        ┃┃
        ┃┃
        ┃┃
