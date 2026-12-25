@@ -13,17 +13,17 @@
        ┃┣╸W_land ≥ W_zfw
        ┃┣╸W_tilde ≥ W_fixed + W_pay + engine.W
        ┃┣╸W_zfw ≥ W_tilde + wing.W
-       ┃┣╸R ≥ R_min
        ┃┣╸p ≥ 1.9
        ┃┣╸2⋅q ≥ 1 + p
        ┃┓
        ┃┃
        ┃┃
+       ┃┃
  Model╺┫┃
        ┃┃
        ┃┃
+       ┃┣╸[53 terms]
        ┃┃
-       ┃┣╸[51 terms]
        ┃┃
        ┃┃
        ┃┃
@@ -92,15 +92,15 @@ V_stall_max : 38   [m/s]   (-0.3605) stall speed requirement
      rho_sl : 1.23 [kg/m³] (-0.1803) air density, sea level
 
 mission
-     R : 5e+06     [m]           range, each way
 W_land : 3.151e+04 [N]           weight at landing
 W_turn : 3.489e+04 [N]           weight at the turnaround
 ...constants
- R_min : 5000      [km] (+1.141) range requirement
+ R_min : 5000      [km] (+1.141) range requirement, each way
 
 mission.inbound
     C_D : 0.01293                      total drag coefficient
 C_Dfuse : 0.001725                     fuselage drag coefficient
+      R : 5e+06    [m]                 distance flown
       T : 737.9    [N]                 thrust
       V : 65.78    [m/s]               flight speed
  W_fuel : 3374     [N]                 fuel burned
@@ -123,6 +123,7 @@ eta_prop : 0.7673   propeller efficiency
 mission.outbound
     C_D : 0.01292                       total drag coefficient
 C_Dfuse : 0.001725                      fuselage drag coefficient
+      R : 5e+06    [m]                  distance flown
       T : 816.1    [N]                  thrust
       V : 69.2     [m/s]                flight speed
  W_fuel : 3731     [N]                  fuel burned
@@ -150,7 +151,7 @@ C_Dfuse : 0.001725                       fuselage drag coefficient
 ...constants
   V_min : 150      [m/s]    (+0.3708)    sprint speed requirement
     rho : 0.91     [kg/m³]  (+0.1229)    air density, 3000 m
-     mu : 1.69e-05 [kg/m/s] (-0.0002405) dynamic viscosity, 3000 m
+     mu : 1.69e-05 [kg/m/s] (-0.0002407) dynamic viscosity, 3000 m
 
 mission.sprint.aero
 C_Di : 0.0002558   induced drag coefficient
@@ -168,7 +169,6 @@ Most Sensitive Constraints
 +1.194   : W_tilde ≥ W_fixed + W_pay + W
 +1.171   : W_land ≥ W_zfw
 +1.171   : W_zfw ≥ W_tilde + W
-+1.141   : R ≥ R_min
 +0.7398  : p ≥ 1.9
 +0.7118  : 2⋅q ≥ 1 + p
 +0.7024  : W_turn ≥ W_land + W_fuel
@@ -176,9 +176,11 @@ Most Sensitive Constraints
 +0.6215  : T ≥ 0.5⋅rho⋅V²⋅C_D⋅S
 +0.6211  : C_D ≥ C_Dfuse + C_Dp + C_Di
 +0.6211  : T ≥ 0.5⋅rho⋅V²⋅C_D⋅S
++0.5709  : R ≥ R_min
 +0.5709  : eta_0 ≤ eta_eng⋅eta_prop
 +0.5709  : eta_prop ≤ eta_i⋅eta_v
 +0.5709  : z_bre ≥ g⋅R⋅T/(h_fuel⋅eta_0⋅W_land)
++0.5706  : R ≥ R_min
 +0.5706  : eta_0 ≤ eta_eng⋅eta_prop
 +0.5706  : eta_prop ≤ eta_i⋅eta_v
 +0.5706  : z_bre ≥ g⋅R⋅T/(h_fuel⋅eta_0⋅W_turn)

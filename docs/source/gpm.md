@@ -95,6 +95,9 @@ parentheses and `^` a number, as in `mass/energy` or `1/time`:
 
 Only what a type works out to is compared: `charge/time` is `current`, and `torque` is `energy`.
 
+A submodel's type is a model: `uses pipe: Pipe`, or `uses pipe: pipes::Pipe`. A model can't have the
+name of a dimension. Anything else can, since only a type follows the colon: `uses power: power`.
+
 In an expression, units attach to the number, list of numbers or parenthesized numeric expression
 just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is `0.5 [m]` or
 `(1/2) [m]`. A bracket written straight after a name, `T[1]`, is always an index, so declaring
@@ -112,7 +115,7 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 | `computed dT [K] = T_hot - T_cold` | a variable computed from fixed inputs before each solve |
 | `uses p: pressure` | a variable this model uses and another model owns |
 | `uses q(N): pressure` | a vector use, given whole |
-| `uses pipe "the pipe this flow runs through"` | a given submodel |
+| `uses pipe: Pipe "the pipe this flow runs through"` | a given submodel: a `Pipe`, or a model that extends it |
 | `param N: integer = 5` | a number param, without units, fixed before building |
 | `param Tank: SphericalTank = WeldedTank` | a model param: a choice of model, with a default |
 | `tank = Tank(V = V, p = p)` | a submodel: a scope built from a model |
@@ -190,15 +193,22 @@ A model gets a submodel in one of two ways:
 
 - **It owns the submodel.** It places it, `pump = Pump()`, and may name anything inside,
   `pump.motor.m`.
-- **It is given the submodel.** It declares `uses pipe`, and the model that places it binds a
-  submodel to it, `Flow(pipe = plant.pipe)`. A model param is the same case: the owner places a
-  submodel whose model is chosen elsewhere.
+- **It is given the submodel.** It declares `uses pipe: Pipe`, and the model that places it binds
+  a submodel to it, `Flow(pipe = plant.pipe)`, which is a `Pipe` or a model that extends it. A
+  model param is the same case: the owner places a submodel whose model is chosen elsewhere.
 
-A given submodel has no declared type. The paths a model reads through it (every path that starts
-`pipe.` in its constraints, expressions, arguments and values) are its **inferred interface**, and
-the build checks that the bound submodel has each of them. gpkit checks units on the built
-constraints. A model that needs a variable's dimensions pinned takes it as a variable use,
-`uses D: length`, which also lets it read from more kinds of submodel.
+Either way, a model reads and sets only what the submodel's stated type declares. If only
+`LinedPipe extends Pipe` has a thickness `t`, a model that reads `pipe.t` says
+`uses pipe: LinedPipe`.
+
+So every model is checked on its own, before anything is built and whether or not anything places
+it. Each name and path it reads is declared, and each submodel it places is given every use it has,
+of its type. A model never places itself, directly or through its submodels. The build then checks
+the models chosen: each fits what it's given, since a choice may need a narrower type than its
+param's type does, and none makes a model place itself.
+
+A model that needs one value and not the whole part takes it as a value, `uses D: length`, which
+lets it read from any kind of submodel.
 
 A model given a submodel should read few paths, and shallow ones. Reading a dozen paths into
 another submodel is a sign that the knowledge belongs there: let it name its own performance
@@ -309,12 +319,8 @@ argument or by path from anywhere above: `store.Tank = WeldedTank`. The default,
 set in its place, must be of the type. Types and defaults are checked in every file loaded, whether
 or not a model is used.
 
-A choice of the right type may still not build. The build fails, naming the cause, if:
-
-- the owner passes an argument the chosen model doesn't declare,
-- the chosen model declares a use the owner doesn't bind, or
-- a path doesn't exist where it's read: one the owner reads through the chosen model, or one the
-  chosen model reads through a submodel it's given.
+A choice of the right type may still not build: it may narrow a use, and be given a submodel that
+doesn't fit. The build names the use and what it was given.
 
 A choice that builds can still leave a variable unbounded, as a family's interface does; the solve
 says which.
@@ -337,7 +343,10 @@ names are resolved, so the parent's constraints see the child's declarations.
 - `override` with no matching parent name is an error, and so is reusing a parent's name without
   `override`.
 - A replacement keeps the kind, dimensions and shape. A param's states its type again, and may
-  narrow it: `override param Tank: WeldedTank = WeldedTank`, or `integer` for `number`.
+  narrow it: `override param Tank: WeldedTank = WeldedTank`, or `integer` for `number`. So may a
+  submodel's use: `override uses wing: RectangularWing`.
+- A child takes its parent's uses and adds none, so whatever places the parent can place the child.
+  A family's top declares every use any member needs.
 - An override replaces one line and nothing else. A value only the replaced line read stays in the
   child, fixed and unused, as any model's unread value does.
 - One member of a group is overridden by its label: `override geometry.volume: ...`.
@@ -419,8 +428,8 @@ solution by constraint ref.
 ## Errors
 
 Every file read is checked whole, whether or not the root uses all of it: its units must
-read as units, and each model's `extends` and `override`s must hold. An error anywhere stops the
-load, naming the file and line.
+read as units, each model's `extends` and `override`s must hold, and each model must read only what
+its submodels' types declare. An error anywhere stops the load, naming the file and line.
 
 Building a model is an error, with a message that names the file, line and path, when:
 
@@ -432,13 +441,16 @@ Building a model is an error, with a message that names the file, line and path,
 - a signomial constraint has no guess, or is an equality;
 - a constraint outside a group has no label;
 - a child reuses a parent's name without `override`, or `override` matches nothing;
-- a use is left unbound, or is given a number, a guess, or a value of other dimensions or shape;
+- a use states no type, or a child adds one;
+- a use is left unbound, or is given a number, a guess, a value of other dimensions or shape, or a
+  submodel that isn't of its type;
 - a value is set on a path that doesn't exist, or on a computed value or named expression;
 - a computed value has an input that isn't fixed;
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;
 - a param has no type, or its default or a value set for it isn't of its type;
 - a param has the name of a model in its file;
-- a given submodel or a chosen model lacks a path its reader names;
+- a line reads or sets a path that a submodel's stated type doesn't declare;
+- a model places itself, directly or through its submodels, or has the name of a dimension;
 - a constraint marked `tight` or `loose` is an equality, or is marked both;
 - a free variable reaches no constraint and not the objective, so it would have no value. A
   variable reaches a constraint by appearing in it, or in a named expression or argument that

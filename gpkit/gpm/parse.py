@@ -104,10 +104,11 @@ class Var(Statement):
 
 @dataclass(frozen=True)
 class Use(Statement):
-    "uses name: type, a value given from outside; with no type, a given submodel."
+    """uses name: type, given from outside: a value, whose type is its dimensions, or
+    a submodel, whose type is a model's name as written, Tank or lib::Tank."""
 
     name: str
-    type: Dimensions | None
+    type: Dimensions | str
     shape: ast.expr | None
 
 
@@ -289,12 +290,12 @@ def _spelled(dims):
     return " or ".join(names) or "*".join(powers)
 
 
-def _not_a_dimension(name):
-    "Why name can't be in a type; a unit's error says the dimension to write."
+def not_a_type(name, otherwise):
+    "Why name can't be in a type: if it is a unit, the dimension to write instead."
     try:
         return f"{name} is a unit: write its dimension, {_spelled(qty(name).dimensionality)}"
     except AttributeError:  # pint knows no such unit
-        return f"{name} isn't a dimension, such as length or force"
+        return otherwise
 
 
 def _reserved(name):
@@ -407,6 +408,10 @@ class _Parser:
             extends, toks = toks[2].string, toks[:1]
         if len(toks) != 1:
             raise self.error("write model Name, or model Name extends Parent", ln.line)
+        if toks[0].string in DIMENSIONS:
+            raise self.error(
+                f"{toks[0].string} is a dimension: a model needs another name", ln.line
+            )
         body = tuple(self.statement(line) for line in ln.block)
         return ModelDef(
             self.name(toks[0]),
@@ -502,21 +507,39 @@ class _Parser:
         return Var(name, units or "", shape, growth, **common)
 
     def uses_statement(self, toks, common):
-        "uses name: type, or uses name for a submodel."
+        "uses name: type, whose type is a model if it is one name and no dimension."
         line, colon = common["line"], _find(toks, ":")
         name, units, shape = self.declared(toks[1:colon], line)
         if units is not None:
             wanted = _spelled(qty(units).dimensionality)
             raise self.error(f"a use states a type, not units: {name}: {wanted}", line)
-        given = None if colon is None else self.type(toks[colon + 1 :], line)
-        return Use(name, given, shape, **common)
+        if colon is None:
+            raise self.error(
+                f"a use states its type: uses {name}: Model, or a dimension such as"
+                " length",
+                line,
+            )
+        given = toks[colon + 1 :]
+        one = len(given) == 1 and given[0].type == tokenize.NAME
+        if not one or given[0].string in DIMENSIONS:
+            return Use(name, self.type(given, line), shape, **common)
+        if shape is not None:
+            raise self.error(f"uses {name} is one submodel: it has no shape", line)
+        if given[0].string in NUMBERS:
+            raise self.error(
+                f"{given[0].string} is a param's type: write param {name}:"
+                f" {given[0].string} = default, or uses {name}: dimensionless",
+                line,
+            )
+        return Use(name, given[0].string, None, **common)
 
     def type(self, toks, line):
         "A value's type: dimension names and 1, combined with *, /, ^ and parentheses."
         tree = self.expr(toks, line)
         names = [n.id for n in ast.walk(tree) if isinstance(n, ast.Name)]
         if unknown := [name for name in names if name not in DIMENSIONS]:
-            raise self.error(_not_a_dimension(unknown[0]), line)
+            message = f"{unknown[0]} isn't a dimension, such as length or force"
+            raise self.error(not_a_type(unknown[0], message), line)
         text = _units(toks)
         try:
             if not all(isinstance(n, _ALLOWED_IN_TYPE) for n in ast.walk(tree)):
