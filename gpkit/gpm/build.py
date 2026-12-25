@@ -390,6 +390,10 @@ class _Def:
             if node.attr not in owner.definition.names:
                 message = f"{ast.unparse(node.value)} has no {node.attr}: its type is"
                 raise self.error(f"{message} {owner.definition.model.name}", s)
+            listed = owner.definition.names[node.attr]
+            if owner.definition.model.interface and isinstance(listed, Use):
+                message = f"{ast.unparse(node)} is a use {owner.definition.model.name}"
+                raise self.error(f"{message} lists: read what is bound to it", s)
             return owner.definition.declares(node.attr)
         if isinstance(node, ast.Subscript):
             self.read(node.slice, s)

@@ -418,6 +418,13 @@ model Vehicle "Carries a payload on a power system of its choice."
 - **A model fits only by writing `implements`,** or extending a model that does. Having the right
   names isn't enough, since filling a role is a claim about what the names mean.
 
+An interface lists what its role needs, not what one member needs. If a member must declare a use it
+never reads, ask whether the use belongs in the interface, or whether a coupling belongs in the model
+that places both. Sometimes it's right: a simple member may ignore what a detailed one needs.
+
+A line can't read or set a use through a part typed by an interface, `case.N`. It reads what it
+bound to it.
+
 A model may have uses that its interface doesn't list, but where it is chosen through the interface,
 nothing binds them, and the build says so.
 
