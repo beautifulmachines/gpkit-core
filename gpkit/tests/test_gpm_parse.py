@@ -347,8 +347,12 @@ class TestUnits:
         ],
     )
     def test_units_right_after_a_division_or_power_are_refused(self, text, units):
-        message = f"need parentheses: (3/2) [{units}] or 3/(2 [{units}])"
+        message = f"need parentheses, for example (3/2) [{units}] or 3/(2 [{units}])"
         raises(f"model M\n  y = {text}", re.escape(message), 2)
+
+    @pytest.mark.parametrize("text", ["2) [m]", "x/2) [m]", "2] [m]"])
+    def test_units_after_an_extra_closing_bracket(self, text):
+        raises(f"model M\n  y = {text}", "can't read this expression", 2)
 
     @pytest.mark.parametrize("text", ["x [m]", "h/x [m]", "h/(x + 1) [m]"])
     def test_units_after_a_name_are_refused(self, text):

@@ -281,7 +281,7 @@ def _unclear(tokens):
     start = len(tokens) - 1
     if tokens[start].string in _CLOSES:
         opens = (i for i in range(start) if tokens[i].string in _OPENS)
-        start = next(i for i in opens if _closing(tokens, i) == start)
+        start = next((i for i in opens if _closing(tokens, i) == start), 0)
     while start and tokens[start - 1].string in ("-", "+"):
         start -= 1
     return start > 0 and tokens[start - 1].string in ("/", "^", "**")
@@ -717,7 +717,7 @@ class _Parser:
         node = _Units(units, self, line).visit(node)
         if unclear:
             raise self.error(
-                "units after / or ^ need parentheses:"
+                "units after / or ^ need parentheses, for example"
                 f" (3/2) [{unclear}] or 3/(2 [{unclear}])",
                 line,
             )
