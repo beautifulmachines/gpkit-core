@@ -159,6 +159,45 @@ class TestImplements:
         text = SLOTS.replace("  V: volume\n  S: area", "  V: volume\n  S: length")
         errs(tmp_path, text, "Lifts and Holds list S differently", "Good")
 
+    def test_interfaces_in_two_files_agree_on_a_joined_type(self, tmp_path):
+        roles = "interface A\ninterface B\ninterface I\n  uses w: A + B\n"
+        text = """\
+        import "roles.gpm"
+        interface J
+          uses w: roles::B + roles::A
+        model M implements roles::I + J
+          uses w: roles::A + roles::B
+        model Good
+          minimize x
+          x
+          c: x >= 1
+        """
+        build(tmp_path, text, "Good", roles=roles)
+
+    def test_a_growth_fraction_may_be_listed(self, tmp_path):
+        text = """\
+        interface Grows
+          W: mass
+          f_growth_W: dimensionless
+        model Part implements Grows
+          W [kg] growth 0.1
+          c: W >= 1 [kg]
+        model Root
+          param P: Grows = Part
+          p = P()
+          p.f_growth_W = 0.5
+          m [kg]
+          minimize m
+          c: m >= p.W
+        """
+        assert cost(build(tmp_path, text)) == pytest.approx(1.5)
+
+    @pytest.mark.parametrize("line", ["t(n): time", "uses t(n): time"])
+    def test_a_size_reads_only_what_the_interface_lists(self, tmp_path, line):
+        text = f"const n = 2\ninterface I\n  {line}\n"
+        why = "an interface's sizes are made of numbers and names it lists, not n"
+        errs(tmp_path, text, why, line=3)
+
 
 class TestSlots:
     @pytest.mark.parametrize(

@@ -403,8 +403,9 @@ model Vehicle "Carries a payload on a power system of its choice."
 ```
 
 - **An interface only lists names, by type:** variables, `W: mass` or `t(N): time`; uses,
-  `uses state: FlightState`; and params, `param N: integer`, with no default. It has no values,
-  constraints or submodels, and it is never placed, chosen, extended or solved.
+  `uses state: FlightState`; and params, `param N: integer`, with no default. A size, as in `t(N)`,
+  is made of numbers and names the interface lists. It has no values, constraints or submodels,
+  and it is never placed, chosen, extended or solved.
 - **A model that implements it has every name it lists,** declared or inherited. A use or param has
   the type listed, or a narrower one. A variable has the dimensions and shape listed, and may be
   free, data, zero included, a computed value, or a named expression that is a monomial.

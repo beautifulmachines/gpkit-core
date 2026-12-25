@@ -326,9 +326,11 @@ def _spelled(dims):
 
 def not_a_type(name, otherwise):
     "Why name can't be in a type: if it is a unit, the dimension to write instead."
+    if not name.isidentifier():  # lib::A, or A + B
+        return otherwise
     try:
         return f"{name} is a unit: write its dimension, {_spelled(qty(name).dimensionality)}"
-    except (AttributeError, TypeError):  # pint knows no such unit, or A + B
+    except AttributeError:  # pint knows no such unit
         return otherwise
 
 

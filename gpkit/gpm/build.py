@@ -259,9 +259,19 @@ class _Def:
         for s in lines:
             for line in (s, *getattr(s, "members", ())):
                 self.check_line(line)
-        if not self.model.interface:
+        if self.model.interface:
+            self.check_sizes()
+        else:
             self.check_implements()
         _ = self.defaults
+
+    def check_sizes(self):
+        """Each size this interface lists reads only names it lists, which a model that
+        implements it has: a const could be another thing in the model."""
+        for s in self.names.values():
+            if others := _reads(s) - self.names.keys():
+                message = "an interface's sizes are made of numbers and names it lists,"
+                raise s.error(f"{message} not {min(others)}")
 
     def check_implements(self):
         """This model has each name its interfaces list, of the kind, type and shape
@@ -276,6 +286,8 @@ class _Def:
             for name, listed in interface.names.items():
                 if (have := self.names.get(name)) is None:
                     raise self.model.error(f"{claim}, and has no {name}")
+                if have.name != name:  # growth's fraction, a number of its own
+                    have = replace(have, name=name, units="", shape=None)
                 try:
                     why = _mismatch(listed, have, self.names, self.module.sources)
                 except _MATH_ERRORS as e:
@@ -511,15 +523,10 @@ def _agreed(interfaces):
     for d in interfaces:
         for name, s in d.names.items():
             old = lines.setdefault(name, s)
-            stated = [
-                (
-                    type(x),
-                    _stated_type(x, d.module.sources),
-                    _text(getattr(x, "shape", None)),
-                )
-                for x in (old, s)
-            ]
-            if stated[0] != stated[1]:
+            a, b = (_stated_type(x, d.module.sources) for x in (old, s))
+            shapes = {_text(getattr(x, "shape", None)) for x in (old, s)}
+            same = type(old) is type(s) and len(shapes) == 1
+            if not (same and _fits(a, b) and _fits(b, a)):
                 names = " and ".join(
                     i.model.name for i in interfaces if name in i.names
                 )
