@@ -275,8 +275,8 @@ def _closing(tokens, start):
     return None
 
 
-def _unclear(tokens, units):
-    """Why units after tokens could be read two ways, or None: the number, list or
+def _unclear(tokens):
+    """Whether units after tokens could be read two ways: the number, list or
     parentheses they belong to comes right after / or ^, with or without a sign."""
     start = len(tokens) - 1
     if tokens[start].string in _CLOSES:
@@ -284,19 +284,7 @@ def _unclear(tokens, units):
         start = next(i for i in opens if _closing(tokens, i) == start)
     while start and tokens[start - 1].string in ("-", "+"):
         start -= 1
-    before = tokens[start - 1].string if start else None
-    if before == "/":
-        number = "".join(tok.string for tok in tokens[start:])
-        return (
-            f"units right after / could be read two ways: write /({number} [{units}]),"
-            f" or (3/2) [{units}] if they belong to a whole fraction"
-        )
-    if before in ("^", "**"):
-        return (
-            "units right after ^ could be read two ways:"
-            f" write (2^3) [{units}] if they belong to a whole power"
-        )
-    return None
+    return start > 0 and tokens[start - 1].string in ("/", "^", "**")
 
 
 def _units(tokens):
@@ -715,7 +703,8 @@ class _Parser:
                 end = _closing(toks, i)
                 key = f"{_UNITS}{len(units)}"
                 units[key] = self.units(toks[i + 1 : end], line)
-                unclear = unclear or _unclear(toks[:i], units[key] or "-")
+                if unclear is None and _unclear(toks[:i]):
+                    unclear = units[key] or "-"
                 pieces.append(f"[{key}]")
                 i = end + 1
                 continue
@@ -727,7 +716,11 @@ class _Parser:
             raise self.error("can't read this expression", line) from None
         node = _Units(units, self, line).visit(node)
         if unclear:
-            raise self.error(unclear, line)
+            raise self.error(
+                "units after / or ^ need parentheses:"
+                f" (3/2) [{unclear}] or 3/(2 [{unclear}])",
+                line,
+            )
         self.check(node, line, relation)
         return node
 

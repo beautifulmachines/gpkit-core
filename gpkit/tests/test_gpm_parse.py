@@ -333,21 +333,22 @@ class TestUnits:
         assert show(value.expr) == shown
 
     @pytest.mark.parametrize(
-        ("text", "fix"),
+        ("text", "units"),
         [
-            ("3/2 [m]", "write /(2 [m]), or (3/2) [m]"),
-            ("h/1000 [ft]", "write /(1000 [ft])"),
-            ("h/-2 [m]", "write /(-2 [m])"),
-            ("h/(3/2) [m]", "write /((3/2) [m])"),
-            ("h/[1, 2] [m]", "write /([1,2] [m])"),
-            ("10 [m]/2 [s]", "write /(2 [s])"),
-            ("1/2 [-]", "write /(2 [-])"),
-            ("2^3 [m]", "write (2^3) [m]"),
-            ("10^-3 [m]", "write (2^3) [m]"),
+            ("3/2 [m]", "m"),
+            ("h/1000 [ft]", "ft"),
+            ("h/-2 [m]", "m"),
+            ("h/(3/2) [m]", "m"),
+            ("h/[1, 2] [m]", "m"),
+            ("10 [m]/2 [s]", "s"),
+            ("1/2 [-]", "-"),
+            ("2^3 [m]", "m"),
+            ("10^-3 [m]", "m"),
         ],
     )
-    def test_units_right_after_a_division_or_power_are_refused(self, text, fix):
-        raises(f"model M\n  y = {text}", re.escape(fix), 2)
+    def test_units_right_after_a_division_or_power_are_refused(self, text, units):
+        message = f"need parentheses: (3/2) [{units}] or 3/(2 [{units}])"
+        raises(f"model M\n  y = {text}", re.escape(message), 2)
 
     @pytest.mark.parametrize("text", ["x [m]", "h/x [m]", "h/(x + 1) [m]"])
     def test_units_after_a_name_are_refused(self, text):
