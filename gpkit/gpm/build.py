@@ -37,6 +37,7 @@ from ..margin_objective import MarginObjective
 from ..model import Model
 from ..nomials import (
     ArrayVariable,
+    Monomial,
     NomialArray,
     Signomial,
     Variable,
@@ -55,6 +56,8 @@ from .parse import (
     Dimensions,
     GPMError,
     Group,
+    Member,
+    ModelDef,
     Objective,
     Param,
     Quantity,
@@ -175,9 +178,28 @@ class _Def:
     def parent(self):
         "The definition this one extends."
         try:
-            return self.module.definition(self.model.extends)
+            parent = self.module.definition(self.model.extends)
         except (ValueError, TypeError) as e:
             raise self.model.error(str(e)) from None
+        if parent.model.interface:
+            name = self.model.extends
+            raise self.model.error(f"{name} is an interface: write implements {name}")
+        return parent
+
+    @cached_property
+    def interfaces(self):
+        "The interfaces its first line names; for a type A + B, the ones it joins."
+        try:
+            return [self.module.interface(name) for name in self.model.implements]
+        except (ValueError, TypeError) as e:
+            raise self.model.error(str(e)) from None
+
+    @cached_property
+    def types(self):
+        """Every type a part of this one has: itself, each model it extends, and each
+        interface any of those implements."""
+        chain = [self, *self.ancestors()]
+        return list(dict.fromkeys([*chain, *(i for d in chain for i in d.interfaces)]))
 
     def ancestors(self):
         "Each model this one extends, nearest first."
@@ -194,7 +216,10 @@ class _Def:
         "This model's lines, its parent's merged in."
         if self.merged is None:
             ancestors = self.ancestors()
-            self.merged = _merge(self, ancestors[0].body() if ancestors else ())
+            if self.model.interface and self.interfaces:  # A + B
+                self.merged = _agreed(self.interfaces)
+            else:
+                self.merged = _merge(self, ancestors[0].body() if ancestors else ())
             _check_consts(self, self.merged)
         return self.merged
 
@@ -210,7 +235,7 @@ class _Def:
         it uses has none until the model is placed."""
         out = {}
         for s in self.model.body:
-            if isinstance(s, Param):
+            if isinstance(s, Param) and s.default is not None:
                 try:
                     out[s.name] = self.alone[s.name]
                 except _Unbound:
@@ -219,8 +244,9 @@ class _Def:
 
     def check(self):
         """This model holds on its own, before anything is built: each param it writes
-        is named for its role and has a default of its type, and each line, its
-        parent's among them, reads names its parts' types declare.
+        is named for its role and has a default of its type, each line, its parent's
+        among them, reads names its parts' types declare, and it has what each
+        interface it implements lists.
 
         It follows types, not what is placed, so it costs the same however many
         submodels a line places."""
@@ -228,12 +254,34 @@ class _Def:
         for s in self.model.body:
             if isinstance(s, Param) and isinstance(self.module.names.get(s.name), _Def):
                 raise s.error(
-                    f"{s.name} is a model in this file: name the param for its role"
+                    f"{s.name} is defined in this file: name the param for its role"
                 )
         for s in lines:
             for line in (s, *getattr(s, "members", ())):
                 self.check_line(line)
+        if not self.model.interface:
+            self.check_implements()
         _ = self.defaults
+
+    def check_implements(self):
+        """This model has each name its interfaces list, of the kind, type and shape
+        listed. The build checks that each variable is a monomial."""
+        interfaces = [d for d in self.types if d.model.interface]
+        try:
+            _agreed(interfaces)
+        except ValueError as e:
+            raise self.model.error(str(e)) from None
+        for interface in interfaces:
+            claim = f"{self.model.name} implements {interface.model.name}"
+            for name, listed in interface.names.items():
+                if (have := self.names.get(name)) is None:
+                    raise self.model.error(f"{claim}, and has no {name}")
+                try:
+                    why = _mismatch(listed, have, self.names, self.module.sources)
+                except _MATH_ERRORS as e:
+                    why = str(e)
+                if why:
+                    raise self.error(f"{claim}, so {name} {why}", have)
 
     def error(self, message, s):
         "An error in line s, naming this model too if it inherits the line."
@@ -257,6 +305,11 @@ class _Def:
         given = {kw.arg: self.read(kw.value, s) for kw in call.keywords}
         if not isinstance(target, _Def):
             return  # not a model: the build says what it is
+        named = isinstance(call.func, ast.Name) and call.func.id not in self.names
+        if named and target.model.interface:  # a param's choice is a model
+            name = target.model.name
+            message = f"{name} is an interface: place a model that implements it"
+            raise self.error(message, s)
         if call.args:
             raise self.error("arguments to a submodel are named: Model(x = ...)", s)
         for kw in call.keywords:
@@ -276,7 +329,7 @@ class _Def:
     def unsettable(self, name):
         "Why an argument can't give name a value here, or None if one can."
         declared, model = self.names.get(name), self.model.name
-        if not isinstance(declared, Var | Use | Param | Assign):
+        if not isinstance(declared, Var | Use | Member | Param | Assign):
             return f"{model} has no {name} to set"
         if isinstance(declared, Assign) and _places(declared):
             return f"{name} is placed in {model}: it takes no value"
@@ -452,6 +505,28 @@ def _merge(definition, lines):
     return (*objective, *own_sets, *sets, *named.values())
 
 
+def _agreed(interfaces):
+    "One line for each name interfaces list, which each that lists it must agree on."
+    lines = {}
+    for d in interfaces:
+        for name, s in d.names.items():
+            old = lines.setdefault(name, s)
+            stated = [
+                (
+                    type(x),
+                    _stated_type(x, d.module.sources),
+                    _text(getattr(x, "shape", None)),
+                )
+                for x in (old, s)
+            ]
+            if stated[0] != stated[1]:
+                names = " and ".join(
+                    i.model.name for i in interfaces if name in i.names
+                )
+                raise ValueError(f"{names} list {name} differently")
+    return tuple(lines.values())
+
+
 def _check_consts(definition, lines):
     """No line reads a name that is both the model's and a const in the line's file.
 
@@ -476,7 +551,8 @@ def _reads(s):
 
 
 _KINDS = {
-    Var: "free", Use: "use", Param: "param", Constraint: "constraint", Group: "group"
+    Var: "free", Use: "use", Param: "param", Constraint: "constraint", Group: "group",
+    Member: "variable",
 }  # fmt: skip
 _WORDS = {  # a kind as an error says it, where that differs
     "free": "variable", "data": "variable",
@@ -549,9 +625,12 @@ def _type_of(value):
 
 def _fits(given, wanted):
     """Whether what has type given can stand where type wanted is asked for: a type
-    fits itself, an integer fits number, and a model fits any it extends."""
+    fits itself, an integer fits number, and a model fits any it extends or
+    implements. What fits A + B fits both."""
     if isinstance(given, _Def):
-        return wanted in (given, *given.ancestors())
+        if isinstance(wanted, _Def) and wanted.model.interface and wanted.interfaces:
+            return all(d in given.types for d in wanted.interfaces)
+        return wanted in given.types
     return given == wanted or (given, wanted) == ("integer", "number")
 
 
@@ -578,21 +657,23 @@ def _misfit(use, wanted, given, shown):
 
 
 def _mismatch(old, new, named, sources):
-    """Why new can't stand where old is, or None: it keeps old's kind, where data and
-    a free variable are both variables, its type, or a narrower one, and its shape."""
+    """Why new can't stand where old is, or None: it has old's kind, where data and
+    a free variable are both variables, its type, or a narrower one, and its shape.
+    A variable an interface lists may be any kind that has a value."""
     kind, given = (_WORDS.get(k, k) for k in (_kind(old, named), _kind(new, named)))
-    if kind != given:
-        return f"must stay a {kind}"
-    if kind not in ("variable", "use", "param", "computed value", "named expression"):
+    valued = ("variable", "computed value", "named expression")
+    if kind != given and not (isinstance(old, Member) and given in valued):
+        return f"must be a {kind}"
+    if kind not in (*valued, "use", "param"):
         return None
     was = _type(old, named, sources)
     if not _fits(_type(new, named, sources), was):
         if kind == "param" or isinstance(was, _Def):
-            return f"must keep its type, {old.type}, or narrow it"
+            return f"must have type {old.type}, or a narrower one"
         return f"must have the dimensions of {was.text}"
-    declared = isinstance(old, Var | Use) and isinstance(new, Var | Use)
+    declared = isinstance(old, Var | Use | Member) and isinstance(new, Var | Use)
     if declared and _text(old.shape) != _text(new.shape):  # data's is its value's
-        return "must keep its shape"
+        return "must have the same shape"
     return None
 
 
@@ -625,7 +706,7 @@ def _stated_type(s, sources):
 
 def _type(s, named, sources):
     "The type s declares, a value's its dimensions."
-    if isinstance(s, Param | Use):
+    if isinstance(s, Param | Use | Member):
         return _stated_type(s, sources)
     units = s.units
     if _kind(s, named) == "data":  # its units follow its number
@@ -698,7 +779,7 @@ class _Module:
         sources[self.name] = self
         text = path.read_text() if text is None else text
         self.file = parse(text, self.name)
-        self.names, self.imports = {}, {}
+        self.names, self.imports, self.joins = {}, {}, {}
         for d in (*self.file.models, *self.file.consts):
             if d.name in self.names:
                 raise d.error(f"{d.name} is defined twice")
@@ -716,11 +797,31 @@ class _Module:
             self.imports[imp.name] = sources.get(name) or _Module(target, sources, root)
 
     def definition(self, name, files=None):
-        "The model Tank or lib::Tank names, where files are this one's imports if None."
+        """The model or interface that Tank or lib::Tank names, or the type A + B, where
+        files are this one's imports if None."""
+        if " + " in name:
+            return self.joined(name)
         value = self.find(name, self.imports if files is None else files)
         if not isinstance(value, _Def):
             raise TypeError(f"{name} isn't a model")
         return value
+
+    def interface(self, name):
+        "The interface name means here."
+        if not (d := self.definition(name)).model.interface:
+            raise TypeError(f"{name} is a model, not an interface")
+        return d
+
+    def joined(self, name):
+        "The type A + B: an interface that lists what each of those named does."
+        if name not in self.joins:
+            names = tuple(name.split(" + "))
+            model = ModelDef(name, None, (), 0, names, True, line=0, file=self.name)
+            self.joins[name] = _Def(model, self)
+            for each in names:
+                self.interface(each)
+            self.joins[name].body()
+        return self.joins[name]
 
     def __getitem__(self, name):
         "What a name written in this file means: its own, file::Name, or a built-in."
@@ -918,9 +1019,12 @@ class _Scope:
             value, at = self.eval(s.default, s), None
         if not getattr(value, "vks", None):  # gpkit holds 2*pi as a constant
             value = getattr(value, "value", value)
+        shown = value.model.name if isinstance(value, _Def) else value
         if not _fits(_type_of(value), _stated_type(s, self.module.sources)):
-            shown = value.model.name if isinstance(value, _Def) else value
             message = f"param {s.name} has type {s.type}, and {shown} isn't one"
+            raise self.error(message, at or s)
+        if isinstance(value, _Def) and value.model.interface:
+            message = f"param {s.name} takes a model, and {shown} is an interface"
             raise self.error(message, at or s)
         if at is not None:
             self.settings[".".join((*self.path, s.name))] = at
@@ -930,6 +1034,8 @@ class _Scope:
         "The value a declaration gives its name."
         if isinstance(s, Constraint | Group):
             raise self.error(f"{s.name} is a constraint, not a value", s)
+        if self.definition.model.interface:  # read alone, for a param's default
+            raise _Unbound(f"{s.name} has no value in an interface", s.file, s.line)
         if isinstance(s, Param):
             self.params[s.name] = self.param(s)
             return self.params[s.name]
@@ -1259,10 +1365,29 @@ class _Scope:
         for name, s in self.statements.items():
             if not isinstance(s, Constraint | Group):
                 _ = self[name]
+        self.check_listed()
         for child in self.children.values():
             child.finish()
         for s in reversed(self.sets):  # the outermost value wins: it is written last
             self.apply(s)
+
+    def check_listed(self):
+        "Each variable an interface lists is a monomial, of the shape listed."
+        for d in self.definition.types:
+            for name, listed in d.names.items():
+                if not isinstance(listed, Member):
+                    continue
+                why, value = None, self[name]
+                if np.shape(value) != (shape := self.declared_shape(listed)):
+                    why = f"has shape {np.shape(value)}, not {shape}"
+                elif not all(isinstance(v, Monomial) for v in np.ravel(value)):
+                    why = (
+                        "isn't a monomial: make it a variable, and write a tight"
+                        " constraint on it"
+                    )
+                if why:
+                    message = f"{d.model.name} lists {name}, which {why}"
+                    raise self.error(message, self.statements[name])
 
     def constrain(self):
         "Read the constraints here and below, once every value is set."
@@ -1447,9 +1572,13 @@ def _root(module, name, files):
     objective, its own or inherited."""
     if name is not None:
         try:
-            return module.definition(name, files)
+            found = module.definition(name, files)
         except (ValueError, TypeError) as e:
             raise GPMError(str(e), module.name) from None
+        if found.model.interface:
+            message = f"{name} is an interface: solve a model that implements it"
+            raise GPMError(message, module.name)
+        return found
     found = [
         module.names[m.name]
         for m in module.file.models
@@ -1513,7 +1642,8 @@ class _Source:
 
     - files: every file read, the loaded file first
     - definitions, by "file::Model", as a setting names it, the file without
-      .gpm: its file, lines, extends, description; names,
+      .gpm: its file, lines, extends, implements, interface (true for one, whose
+      variables have kind variable), description; names,
       each name it writes itself as [kind, line], a group's constraints as
       their refs name them; inputs of each computed value, paths from the
       model that writes it or a const's ref; and params, each model param's
@@ -1547,7 +1677,7 @@ class _Source:
         nodes, reached = {}, []
         self.nodes(root, nodes, reached)
         for d in reached:  # grows as it goes
-            more = [d.parent()] if d.model.extends else []
+            more = [t for t in d.types if t is not d]
             for s in d.model.body:
                 more += self.choices(d, s) if isinstance(s, Param) else []
             reached.extend(m for m in more if m not in reached)
@@ -1593,6 +1723,10 @@ class _Source:
         entry = {"file": d.module.name, "lines": [d.model.line, d.model.end]}
         if d.model.extends:
             entry["extends"] = self.key(d.parent())
+        if d.interfaces:
+            entry["implements"] = [self.key(i) for i in d.interfaces]
+        if d.model.interface:
+            entry["interface"] = True
         if d.model.description:
             entry["description"] = d.model.description
         entry.update(self.written(d))
@@ -1636,7 +1770,8 @@ class _Source:
         it is chosen."""
         wanted = _stated_type(param, owner.module.sources)
         default = owner.defaults.get(param.name)
-        fits = [d for d in self.defs if _fits(d, wanted)]
+        models = [d for d in self.defs if not d.model.interface]
+        fits = [d for d in models if _fits(d, wanted)]
         return sorted(fits, key=lambda d: d is not default)
 
 

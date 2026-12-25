@@ -711,8 +711,8 @@ model Flow
         ("line", "match"),
         [
             ("override uses pipe: Lined", None),
-            ("override uses pipe: Pump", "pipe must keep its type, Pipe, or narrow it"),
-            ("override uses pipe: length", "pipe must keep its type, Pipe"),
+            ("override uses pipe: Pump", "pipe must have type Pipe, or a narrower one"),
+            ("override uses pipe: length", "pipe must have type Pipe"),
             ("override uses d: Pipe", "d must have the dimensions of length"),
             ("uses pump: Pump", "uses pump isn't in Flow: .* adds none"),
         ],
@@ -1109,7 +1109,7 @@ class TestExtends:
         store += "  tank = Tank()\n"
         main = 'import "tanks.gpm" as tanks\n' + store.format("tanks::")
         assert cost(build(tmp_path, main, tanks=TANKS)) == pytest.approx(self.plain)
-        with pytest.raises(GPMError, match="Tank is a model in this file: name the"):
+        with pytest.raises(GPMError, match="Tank is defined in this file: name the"):
             build(tmp_path, TANKS + store.format(""), "Store")
 
     def test_a_model_passes_its_param_down_under_the_same_name(self, tmp_path):
@@ -1158,8 +1158,8 @@ class TestExtends:
             ("rho = 1 [kg/m^3]", "rho is declared in tanks::Tank: write override"),
             ("override e = 1", "override e matches nothing in tanks::Tank"),
             ("override geometry.area: r >= 1 [m]", "geometry.area matches nothing"),
-            ("override rho = 8000 [kg/m^3]*r/r", "override rho must stay a variable"),
-            ("override wall = 3 [MPa]", "override wall must stay a submodel"),
+            ("override rho = 8000 [kg/m^3]*r/r", "override rho must be a variable"),
+            ("override wall = 3 [MPa]", "override wall must be a submodel"),
             ("override r [s]", r"override r must have the dimensions of \[m\]"),
             (
                 "override rho = 8 [kg/m^2]",
@@ -1169,7 +1169,7 @@ class TestExtends:
                 "override rho = 2*4 [kg/m^2]",
                 "override rho must have the dimensions",
             ),
-            ("override t(2) [m]", "override t must keep its shape"),
+            ("override t(2) [m]", "override t must have the same shape"),
             ("override r [m] growth 0.1", r"override r must keep its growth \(none\)"),
         ],
     )
@@ -1214,7 +1214,7 @@ model Pump
             ("param T: Tank = Pump", "T has type Tank, and Pump isn't one"),
             ("param T: Welded = Tank", "T has type Welded, and Tank isn't one"),
             ("param T: Tnak = Tank", "Tnak isn't defined"),
-            ("param Tank: Tank = Tank", "Tank is a model in this file"),
+            ("param Tank: Tank = Tank", "Tank is defined in this file"),
         ],
     )
     def test_a_default_is_checked_in_a_model_nothing_places(
@@ -1245,9 +1245,9 @@ model Pump
             ("override param T: Welded = Strapped", None),
             ("override param T: Tank = Welded", None),
             ("override param k: integer = 2", None),
-            ("override param T: Pump = Pump", "keep its type, Tank, or narrow it"),
-            ("override param k: Tank = Tank", "keep its type, number, or narrow it"),
-            ("override param N: number = 2", "keep its type, integer, or narrow it"),
+            ("override param T: Pump = Pump", "have type Tank, or a narrower one"),
+            ("override param k: Tank = Tank", "have type number, or a narrower one"),
+            ("override param N: number = 2", "have type integer, or a narrower one"),
         ],
     )
     def test_an_override_keeps_or_narrows_the_type(self, tmp_path, line, match):
