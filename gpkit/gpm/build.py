@@ -461,7 +461,7 @@ def _check_consts(definition, lines):
         for line in (s, *getattr(s, "members", ())):
             file = definition.module.sources[line.file]
             for name in _reads(line) & declared:
-                if isinstance(file.names.get(name), Assign):
+                if isinstance(file.names.get(name), Variable):
                     raise line.error(
                         f"{name} is a const in this file and a name in"
                         f" {definition.model.name}: rename one"
@@ -697,11 +697,12 @@ class _Module:
         sources[self.name] = self
         text = path.read_text() if text is None else text
         self.file = parse(text, self.name)
-        self.names, self.imports, self.consts = {}, {}, {}
+        self.names, self.imports = {}, {}
         for d in (*self.file.models, *self.file.consts):
             if d.name in self.names:
                 raise d.error(f"{d.name} is defined twice")
-            self.names[d.name] = d if isinstance(d, Assign) else _Def(d, self)
+            const = isinstance(d, Assign)
+            self.names[d.name] = self.const(d) if const else _Def(d, self)
         for imp in self.file.imports:
             if root is _NOWHERE:
                 raise imp.error("text imports nothing without a root")
@@ -732,27 +733,26 @@ class _Module:
         module = files.get(file) if file else self
         if module is None or own not in module.names:
             raise ValueError(_undefined(name, files))
-        value = module.names[own]
-        return module.const(value) if isinstance(value, Assign) else value
+        return module.names[own]
 
     def const_ref(self, name):
         "The ref of the const that name, written in this file, means; None if none."
         file, _, own = name.rpartition("::")
         module = self.imports.get(file) if file else self
-        if module and isinstance(module.names.get(own), Assign):
-            return f"{module.key}::{own}"
-        return None
+        const = module.names.get(own) if module else None
+        return const.key.ref if isinstance(const, Variable) else None
 
     def const(self, s):
         "The variable a const of this file is: no model owns it, so its ref is file::name."
-        if s.name not in self.consts:
-            if not isinstance(s.expr, ast.Constant | Quantity):
-                raise ValueError(f"const {s.name} is a number, with its units")
+        if not isinstance(s.expr, ast.Constant | Quantity):
+            raise s.error(f"const {s.name} is a number, with its units")
+        try:
             magnitude, units = _literal(s.expr, _BUILTINS)
-            self.consts[s.name] = Variable(
+            return Variable(
                 s.name, units, s.description, value=magnitude, namespace=self.key
             )
-        return self.consts[s.name]
+        except _MATH_ERRORS as e:
+            raise s.error(str(e)) from None
 
 
 def _names(node):
@@ -1368,9 +1368,11 @@ class _Scope:
         children = {name: child.node() for name, child in self.children.items()}
         groups = {label: g for label, g in self.groups.items() if g or label}
         node_class = self.definition.node_class
-        return self.write(
-            node_class._node(self.path, groups, children, self.own, cost=cost)
-        )
+        node = node_class._node(self.path, groups, children, self.own, cost=cost)
+        for _, inputs in self.computed_inputs:  # a const may be read nowhere else
+            node.vks.update(inputs)
+            node.substitutions.register_keys(inputs)
+        return self.write(node)
 
 
 class _Given:

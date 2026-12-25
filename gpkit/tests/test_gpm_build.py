@@ -409,6 +409,21 @@ class TestComputedValues:
         dT = model.to_ir()["variables"]["dT"]
         assert (dT["kind"], dT["formula"]["op"]) == ("computed", "sub")
 
+    def test_a_const_only_it_reads(self, tmp_path):
+        part = "  k = 2\n  computed y = k*g\n  x\n  c: x >= y\n"
+        text = f"const g = 10\nmodel A\n  minimize x\n{part}"
+        model = build(tmp_path, text)
+        sol = model.solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(20)
+        assert sol.sens.variables["g"] == pytest.approx(1)
+        model.substitutions["g"] = 5
+        assert cost(model) == pytest.approx(10)
+
+        text = f"const g = 10\nmodel A\n  minimize b.x\n  b = B()\nmodel B\n{part}"
+        model = build(tmp_path, text)
+        assert cost(model) == pytest.approx(20)
+        assert model.to_ir()["model_tree"]["variables"] == ["main::g"]
+
     def test_its_report_entry_shows_its_formula(self, tmp_path):
         "naming its inputs as their own entries do; no other entry has one"
         entries = build(tmp_path, HEATER).report(fmt="dict")["fixed_variables"]
@@ -753,9 +768,16 @@ model Flow
         text += "model Q\n  uses p: P\n  param N: integer = p.N\n"
         self.raises(tmp_path, text, "N depends on itself", 3)
 
-    def test_a_const_that_cant_be_worked_out(self, tmp_path):
-        text = "const k = (1/0) [m]\nmodel Unused\n  y [m]\n  c: y >= k\n"
-        self.raises(tmp_path, text, "division by zero", 4)
+    @pytest.mark.parametrize(
+        ("value", "match"),
+        [
+            ("2*5", "const k is a number, with its units"),
+            ("(1/0) [m]", "division by zero"),
+            ("[1, 2] [m]", "value is one number"),
+        ],
+    )
+    def test_a_const_nothing_reads_is_checked(self, tmp_path, value, match):
+        self.raises(tmp_path, f"const k = {value}\n", match, 1)
 
     def test_an_override_that_places_an_unlike_model(self, tmp_path):
         "A Plant's line fits Holder, but not the Odd one it is given."
