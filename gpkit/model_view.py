@@ -214,18 +214,28 @@ def _entry_datum(values):
     return np.array([np.nan if v is None else v for v in values])
 
 
-def _formula(info, fixed, scope):
-    """A computed variable's formula as str and latex, or None for any other.
+def _formula_read(info, fixed, written):
+    """(tree, {ref: key it reads}) for a computed variable's formula, or (None, {}).
 
-    It is shown only while the problem computes the variable, not once a value
-    is given or it is freed. Its inputs are named from scope, as a constraint's
-    are, and found in fixed, which holds every value a formula reads.
+    It is shown only while the problem computes the variable, not once a value is
+    given or it is freed: as written, if the section's source wrote it, or else as
+    evaluated, from fixed, which holds every value a formula reads.
     """
-    key = info.key
-    if set(info.kinds) != {VarKind.COMPUTED} or not isinstance(key.value, Formula):
+    formula = info.key.value
+    if set(info.kinds) != {VarKind.COMPUTED} or not isinstance(formula, Formula):
+        return None, {}
+    if info.key in written:
+        return written[info.key]
+    refs = {node.ref for node in varnodes(formula.ast)}
+    return formula.ast, {ref: fixed.varset.resolve(ref) for ref in refs}
+
+
+def _formula(info, fixed, scope, written):
+    """A computed variable's formula as str and latex, or None for any other. Its
+    inputs are named from scope, as a constraint's are."""
+    tree, variables = _formula_read(info, fixed, written)
+    if tree is None:
         return None
-    tree = key.value.ast
-    variables = {node.ref: fixed.varset.resolve(node.ref) for node in varnodes(tree)}
     scope = scope.also_excluding("units")
     return {
         "str": render_ast(tree, TEXT, names_of(variables, TEXT, scope)),
@@ -233,7 +243,7 @@ def _formula(info, fixed, scope):
     }
 
 
-def _make_var_entry(info, scope, fixed, names) -> VarEntry:
+def _make_var_entry(info, scope, fixed, names, written) -> VarEntry:
     """Render a VarInfo against scope, keeping the key it was built from.
 
     names maps a variable to the key of the section's own name for it, if it has
@@ -256,7 +266,7 @@ def _make_var_entry(info, scope, fixed, names) -> VarEntry:
         units=unitstr(key) or "-",
         label=named.label or key.label or "",
         source=source,
-        formula=_formula(info, fixed, scope),
+        formula=_formula(info, fixed, scope, written),
     )
 
 
@@ -317,7 +327,7 @@ def _build_split_var_entries(
         for info in classify(vks):
             if names and info.key not in names:  # one element, given a name itself
                 info = replace(info, key=info.vks[0])
-            entry = _make_var_entry(info, scope, fixed, names)
+            entry = _make_var_entry(info, scope, fixed, names, model._formulas)
             if VarKind.FREE not in info.kinds:
                 fixed_entries.append(entry)
                 continue
@@ -326,7 +336,7 @@ def _build_split_var_entries(
                 vk, kind, value, sens = element
                 if kind is not VarKind.FREE:  # a fixed element of a free vector
                     elem = VarInfo(vk, (vk,), (kind,), (value,), (sens,))
-                    fixed_entries.append(_make_var_entry(elem, scope, fixed, names))
+                    fixed_entries.append(_make_var_entry(elem, scope, fixed, names, {}))
 
     collect(model.own_varkeys, {})
     for local in sorted(model._local, key=lambda loc: loc[0].key.name.casefold()):
@@ -433,8 +443,8 @@ def model_view(
     own_name = "" if is_anon else type(model).__name__
     lineage_path = model.lineagestr() if own_name else _parent_path
     cgroups = _build_constraint_groups(model)
-    # The section shows its constraints and its objective, so variables from
-    # either that this model doesn't own are listed here too.
+    # The section shows its constraints, its objective and its computed values'
+    # formulas, so variables from any that this model doesn't own are listed too.
     # What a name stands for elsewhere is in its row; only a formula that this
     # model writes adds rows for the variables it reads.
     formulas = [
@@ -443,9 +453,16 @@ def model_view(
         if f is not value and not hasattr(value, "key")
     ]
     local = {el.key for name, *_ in model._local for el in np.ravel(name)}
+    inputs = {
+        vk
+        for info in _classify(model.own_varkeys)
+        for key in _formula_read(info, _fixed, model._formulas)[1].values()
+        for vk in _fixed.varset.keys(key)  # a vector's elements; not a stand-in
+    }
     extra_vks = (
         constraint_varkeys(c for cg in cgroups for c in cg.constraints)
-        .union(model.cost.vks, *(el.vks for f in formulas for el in np.ravel(f)))
+        .union(model.cost.vks, inputs)
+        .union(*(el.vks for f in formulas for el in np.ravel(f)))
         .difference(model.own_varkeys, local)
     )
     # One set feeds both what the section shows and how much lineage each name

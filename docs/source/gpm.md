@@ -70,8 +70,12 @@ bracket is open. Declarations inside a block are order-independent.
   `tank = tank::Tank()` is unambiguous, and a library that adds a definition can't break a file
   that imports it.
 - Two imports with one name are an error, and so is a file whose name isn't a valid GPM name.
-- `const g = 9.81 [m/s^2]` is a universal constant, owned by no model. Another file reads it as
-  `physics::g`. `pi` is built in, as gpkit's `pi`.
+- `const g = 9.81 [m/s^2]` is a fixed variable that belongs to its file, not to a model. Every
+  model that reads it reads the same one, and it is reported with its sensitivity. Another file
+  reads it as `physics::g`. No line in a model and no setting changes it, though a solved model
+  can substitute or sweep it. `pi` is built in, as gpkit's `pi`, and is only a number.
+- Use a const for a standard value that is the same in every use of the file. Put an environment
+  you might vary in a model.
 
 ## Declarations
 
@@ -141,6 +145,7 @@ written straight after a name being declared, `x(N)` or `points(3)`, is a size.
   and element 2 of 4 are different points.
 - **A const's ref is its file and name,** `physics::g`, where the file is its path from the loaded
   file's folder without `.gpm`, as in `parts/materials::rho`. Renaming an import never changes it.
+  Moving a const to another file, or loading from another folder, does change it.
   Tables and reports show just `g`, unless something else shown has that name.
 - **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
   array's elements.

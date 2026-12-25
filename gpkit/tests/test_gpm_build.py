@@ -409,6 +409,44 @@ class TestComputedValues:
         dT = model.to_ir()["variables"]["dT"]
         assert (dT["kind"], dT["formula"]["op"]) == ("computed", "sub")
 
+    def test_a_const_only_it_reads(self, tmp_path):
+        part = "  k = 2\n  computed y = k*g\n  x\n  c: x >= y\n"
+        text = f"const g = 10\nmodel A\n  minimize x\n{part}"
+        model = build(tmp_path, text)
+        sol = model.solve(verbosity=0)
+        assert sol.cost.magnitude == pytest.approx(20)
+        assert sol.sens.variables["g"] == pytest.approx(1)
+        model.substitutions["g"] = 5
+        assert cost(model) == pytest.approx(10)
+
+        text = f"const g = 10\nmodel A\n  minimize b.x\n  b = B()\nmodel B\n{part}"
+        model = build(tmp_path, text)
+        assert cost(model) == pytest.approx(20)
+        assert model.to_ir()["model_tree"]["variables"] == ["main::g"]
+
+    def test_a_vector_only_it_reads_adds_no_free_variable(self, tmp_path):
+        text = "model A\n  minimize x\n  v = [1, 2, 3]\n  computed y = sum(v)\n"
+        model = build(tmp_path, text + "  x\n  c: x >= y\n")
+        assert model.n_free == 1
+
+    def test_the_report_lists_what_its_formula_reads(self, tmp_path):
+        text = 'import "p.gpm"\nconst g = 10\nmodel A\n  minimize x\n'
+        text += "  computed y = g*p::g\n  x\n  c: x >= y\n"
+        model = build(tmp_path, text, p="const g = 3\n")
+        y, *consts = model.report(model.solve(verbosity=0), "dict")["fixed_variables"]
+        assert y["formula"]["str"] == "main::g⋅p::g"
+        assert [c["name"] for c in consts] == ["main::g", "p::g"]
+        assert [c["sensitivity"] for c in consts] == pytest.approx([1, 1])
+
+    def test_the_report_prints_its_formula_in_its_models_names(self, tmp_path):
+        text = "model A\n  minimize b.x\n  h = 3\n  b = B(q = h, u = 2*h)\n"
+        text += "model B\n  uses q: dimensionless\n  uses u: dimensionless\n"
+        text += "  computed y = q - u/4\n  x\n  c: x >= y\n"
+        (b,) = build(tmp_path, text).report(fmt="dict")["children"]
+        entries = {e["name"]: e for e in b["fixed_variables"]}
+        assert entries["y"]["formula"]["str"] == "q - u/4"
+        assert set(entries) == {"y", "q", "u"}
+
     def test_its_report_entry_shows_its_formula(self, tmp_path):
         "naming its inputs as their own entries do; no other entry has one"
         entries = build(tmp_path, HEATER).report(fmt="dict")["fixed_variables"]
@@ -753,9 +791,16 @@ model Flow
         text += "model Q\n  uses p: P\n  param N: integer = p.N\n"
         self.raises(tmp_path, text, "N depends on itself", 3)
 
-    def test_a_const_that_cant_be_worked_out(self, tmp_path):
-        text = "const k = (1/0) [m]\nmodel Unused\n  y [m]\n  c: y >= k\n"
-        self.raises(tmp_path, text, "division by zero", 4)
+    @pytest.mark.parametrize(
+        ("value", "match"),
+        [
+            ("2*5", "const k is a number, with its units"),
+            ("(1/0) [m]", "division by zero"),
+            ("[1, 2] [m]", "value is one number"),
+        ],
+    )
+    def test_a_const_nothing_reads_is_checked(self, tmp_path, value, match):
+        self.raises(tmp_path, f"const k = {value}\n", match, 1)
 
     def test_an_override_that_places_an_unlike_model(self, tmp_path):
         "A Plant's line fits Holder, but not the Odd one it is given."
