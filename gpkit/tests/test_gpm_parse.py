@@ -3,6 +3,7 @@
 import ast
 import copy
 import re
+import sys
 import textwrap
 
 import pytest
@@ -352,7 +353,10 @@ class TestUnits:
 
     @pytest.mark.parametrize("text", ["2) [m]", "x/2) [m]", "2] [m]"])
     def test_units_after_an_extra_closing_bracket(self, text):
-        raises(f"model M\n  y = {text}", "can't read this expression", 2)
+        message = "can't read this expression"
+        if sys.version_info < (3, 12):  # Python 3.11 only: its tokenizer fails first
+            message = "a bracket is never closed"
+        raises(f"model M\n  y = {text}", message, 2)
 
     @pytest.mark.parametrize("text", ["x [m]", "h/x [m]", "h/(x + 1) [m]"])
     def test_units_after_a_name_are_refused(self, text):
