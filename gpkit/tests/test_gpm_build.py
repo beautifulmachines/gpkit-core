@@ -438,6 +438,15 @@ class TestComputedValues:
         assert [c["name"] for c in consts] == ["main::g", "p::g"]
         assert [c["sensitivity"] for c in consts] == pytest.approx([1, 1])
 
+    def test_the_report_prints_its_formula_in_its_models_names(self, tmp_path):
+        text = "model A\n  minimize b.x\n  h = 3\n  b = B(q = h, u = 2*h)\n"
+        text += "model B\n  uses q: dimensionless\n  uses u: dimensionless\n"
+        text += "  computed y = q - u/4\n  x\n  c: x >= y\n"
+        (b,) = build(tmp_path, text).report(fmt="dict")["children"]
+        entries = {e["name"]: e for e in b["fixed_variables"]}
+        assert entries["y"]["formula"]["str"] == "q - u/4"
+        assert set(entries) == {"y", "q", "u"}
+
     def test_its_report_entry_shows_its_formula(self, tmp_path):
         "naming its inputs as their own entries do; no other entry has one"
         entries = build(tmp_path, HEATER).report(fmt="dict")["fixed_variables"]

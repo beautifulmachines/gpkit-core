@@ -1038,17 +1038,20 @@ class _Scope:
 
     def computed(self, s):
         "computed name = expr: a variable whose Formula is evaluated before each solve."
-        tree = _Tree(self.reading(s))
-        try:
-            formula = Formula(tree.visit(s.expr))
-            probe = tree.probe(formula.ast)
-        except _MATH_ERRORS as e:
-            raise self.error(str(e), s) from None
+        tree = self.formula(s)
         inputs = [key for key in tree.inputs.values() if not is_veckey(key)]
         self.computed_inputs.append((s, inputs))
         units = s.units or ""
-        self.check_dimensions(s.name, probe, _in_units(units), s)
-        return self.variable(s, units, np.shape(probe) or None, formula)
+        self.check_dimensions(s.name, tree.value, _in_units(units), s)
+        shape = np.shape(tree.value) or None
+        return self.variable(s, units, shape, Formula(tree.ast))
+
+    def formula(self, s, reading=_Reading):
+        "The formula computed value s writes, its names read by reading."
+        try:
+            return _Tree(reading(self, self.module.sources[s.file]), s.expr)
+        except _MATH_ERRORS as e:
+            raise self.error(str(e), s) from None
 
     def value(self, key):
         "key's value: one set on it or its whole vector, else its own; None if free."
@@ -1325,8 +1328,9 @@ class _Scope:
         """Give node what its report section shows of its source.
 
         A stand-in is a variable that isn't the problem's, for each value use and
-        named expression. _local holds (stand-in, value, formula) for each, and
-        _written each constraint, by group and name, read again with stand-ins."""
+        named expression. _local holds (stand-in, value, formula) for each. Read
+        again with stand-ins, _written holds each constraint, by group and name, and
+        _formulas each computed value's (tree, {ref: key it reads}), by its key."""
         for name, s in self.statements.items():
             if self.definition.kind(name) not in ("use", "expression"):
                 continue
@@ -1346,6 +1350,8 @@ class _Scope:
             elif isinstance(s, Group):
                 for m in s.members:
                     node._written[name, m.name] = self.relation(m, _LocalReading)
+        again = {s: self.formula(s, _LocalReading) for s, _ in self.computed_inputs}
+        node._formulas = {self[s.name].key: (f.ast, f.inputs) for s, f in again.items()}
         shown = constraint_varkeys(node._written.values())
         for stand_in, value, _ in tuple(node._local):  # an allowance applied here
             if stand_in.key.growth is not None:
@@ -1764,11 +1770,14 @@ def _ones(key):
 
 
 class _Tree(_Eval):
-    "A computed value's expression as a formula tree, recording the variables it reads."
+    """A computed value's expression as a formula tree, ast. inputs holds the variables
+    it reads, by ref; value is what it works out to with each 1: its units and shape."""
 
-    def __init__(self, names):
+    def __init__(self, names, expr):
         super().__init__(names)
-        self.inputs = {}  # by ref
+        self.inputs = {}
+        self.ast = self.visit(expr)
+        self.value = self.probe(self.ast)
 
     def leaf(self, node):
         "A name, path or quantity: what it reads as, by its tree."
