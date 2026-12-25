@@ -275,6 +275,30 @@ def _closing(tokens, start):
     return None
 
 
+def _unclear(tokens, units):
+    """Why units after tokens could be read two ways, or None: the number, list or
+    parentheses they belong to comes right after / or ^, with or without a sign."""
+    start = len(tokens) - 1
+    if tokens[start].string in _CLOSES:
+        opens = (i for i in range(start) if tokens[i].string in _OPENS)
+        start = next(i for i in opens if _closing(tokens, i) == start)
+    while start and tokens[start - 1].string in ("-", "+"):
+        start -= 1
+    before = tokens[start - 1].string if start else None
+    if before == "/":
+        number = "".join(tok.string for tok in tokens[start:])
+        return (
+            f"units right after / could be read two ways: write /({number} [{units}]),"
+            f" or (3/2) [{units}] if they belong to a whole fraction"
+        )
+    if before in ("^", "**"):
+        return (
+            "units right after ^ could be read two ways:"
+            f" write (2^3) [{units}] if they belong to a whole power"
+        )
+    return None
+
+
 def _units(tokens):
     "A units bracket's text as written: a gap between tokens multiplies, as in N m."
     return "".join(
@@ -681,7 +705,7 @@ class _Parser:
         "An expression's ast, its units brackets read as Quantity nodes."
         if not toks:
             raise self.error("expected an expression", line)
-        pieces, units, i = [], {}, 0
+        pieces, units, unclear, i = [], {}, None, 0
         while i < len(toks):
             tok, prev = toks[i], toks[i - 1] if i else None
             if tok.type == tokenize.NAME and keyword.iskeyword(tok.string):
@@ -691,6 +715,7 @@ class _Parser:
                 end = _closing(toks, i)
                 key = f"{_UNITS}{len(units)}"
                 units[key] = self.units(toks[i + 1 : end], line)
+                unclear = unclear or _unclear(toks[:i], units[key] or "-")
                 pieces.append(f"[{key}]")
                 i = end + 1
                 continue
@@ -701,6 +726,8 @@ class _Parser:
         except SyntaxError:
             raise self.error("can't read this expression", line) from None
         node = _Units(units, self, line).visit(node)
+        if unclear:
+            raise self.error(unclear, line)
         self.check(node, line, relation)
         return node
 
