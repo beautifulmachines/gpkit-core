@@ -103,11 +103,23 @@ A submodel's type is a model: `uses pipe: Pipe`, or `uses pipe: pipes::Pipe`. A 
 name of a dimension. Anything else can, since only a type follows the colon: `uses power: power`.
 
 In an expression, units attach to the number, list of numbers or parenthesized numeric expression
-just before them: `h/1000 [ft]` is `h` over a thousand feet, and half a metre is `0.5 [m]` or
-`(1/2) [m]`. A bracket written straight after a name, `T[1]`, is always an index, so declaring
-`x[m]`, with no space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
-is a name in file `i`. A parenthesis
-written straight after a name being declared, `x(N)` or `points(3)`, is a size.
+just before them. If that comes right after `/` or `^`, with or without a minus sign, the line could
+be read two ways, so it's an error. Parentheses say which is meant: `h/(1000 [ft])` is `h` over a
+thousand feet, `(1/2) [m]` is half a metre, and `(10^-3) [m]` is a millimetre.
+
+An expression is worked out in this order:
+
+1. parentheses, lists, function calls and indexes
+2. units
+3. `^`
+4. a minus sign in front, as in `-x`
+5. `*` and `/`, left to right
+6. `+` and `-`, left to right
+7. the comparison, `<=`, `>=` or `==`
+
+A bracket written straight after a name, `T[1]`, is always an index, so declaring `x[m]`, with no
+space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n` is a name in file
+`i`. A parenthesis written straight after a name being declared, `x(N)` or `points(3)`, is a size.
 
 | form | what it is |
 |---|---|

@@ -275,6 +275,18 @@ def _closing(tokens, start):
     return None
 
 
+def _unclear(tokens):
+    """Whether units after tokens could be read two ways: the number, list or
+    parentheses they belong to comes right after / or ^, with or without a sign."""
+    start = len(tokens) - 1
+    if tokens[start].string in _CLOSES:
+        opens = (i for i in range(start) if tokens[i].string in _OPENS)
+        start = next((i for i in opens if _closing(tokens, i) == start), 0)
+    while start and tokens[start - 1].string in ("-", "+"):
+        start -= 1
+    return start > 0 and tokens[start - 1].string in ("/", "^", "**")
+
+
 def _units(tokens):
     "A units bracket's text as written: a gap between tokens multiplies, as in N m."
     return "".join(
@@ -681,7 +693,7 @@ class _Parser:
         "An expression's ast, its units brackets read as Quantity nodes."
         if not toks:
             raise self.error("expected an expression", line)
-        pieces, units, i = [], {}, 0
+        pieces, units, unclear, i = [], {}, None, 0
         while i < len(toks):
             tok, prev = toks[i], toks[i - 1] if i else None
             if tok.type == tokenize.NAME and keyword.iskeyword(tok.string):
@@ -691,6 +703,8 @@ class _Parser:
                 end = _closing(toks, i)
                 key = f"{_UNITS}{len(units)}"
                 units[key] = self.units(toks[i + 1 : end], line)
+                if unclear is None and _unclear(toks[:i]):
+                    unclear = units[key] or "-"
                 pieces.append(f"[{key}]")
                 i = end + 1
                 continue
@@ -701,6 +715,12 @@ class _Parser:
         except SyntaxError:
             raise self.error("can't read this expression", line) from None
         node = _Units(units, self, line).visit(node)
+        if unclear:
+            raise self.error(
+                "units after / or ^ need parentheses, for example"
+                f" (3/2) [{unclear}] or 3/(2 [{unclear}])",
+                line,
+            )
         self.check(node, line, relation)
         return node
 

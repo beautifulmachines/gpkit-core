@@ -2,6 +2,8 @@
 
 import ast
 import copy
+import re
+import sys
 import textwrap
 
 import pytest
@@ -315,9 +317,13 @@ class TestUnits:
     @pytest.mark.parametrize(
         ("text", "shown"),
         [
-            ("h/1000 [ft]", "h / (1000 [ft])"),
-            ("1/2 [m]", "1 / (2 [m])"),
+            ("h/(1000 [ft])", "h / (1000 [ft])"),
+            ("h/(-2 [m])", "h / -(2 [m])"),
             ("(1/2) [m]", "(1 / 2 [m])"),
+            ("(10^-3) [m]", "(10 ** (-3) [m])"),
+            ("2*400 [m]", "2 * (400 [m])"),
+            ("1/x - 2 [m]", "1 / x - (2 [m])"),
+            ("2 [m]^2", "(2 [m]) ** 2"),
             ("0.5 [kg] + rho*R^2", "(0.5 [kg]) + rho * R ** 2"),
             ("-3 [m]", "-(3 [m])"),
             ("T[1:] + T[:-1]", "T[1:] + T[:-1]"),
@@ -327,8 +333,34 @@ class TestUnits:
         (value,) = body(f"v = {text}")
         assert show(value.expr) == shown
 
-    def test_units_after_a_name_are_refused(self):
-        raises("model M\n  y = x [m]", r"units \[m\] follow a number", 2)
+    @pytest.mark.parametrize(
+        ("text", "units"),
+        [
+            ("3/2 [m]", "m"),
+            ("h/1000 [ft]", "ft"),
+            ("h/-2 [m]", "m"),
+            ("h/(3/2) [m]", "m"),
+            ("h/[1, 2] [m]", "m"),
+            ("10 [m]/2 [s]", "s"),
+            ("1/2 [-]", "-"),
+            ("2^3 [m]", "m"),
+            ("10^-3 [m]", "m"),
+        ],
+    )
+    def test_units_right_after_a_division_or_power_are_refused(self, text, units):
+        message = f"need parentheses, for example (3/2) [{units}] or 3/(2 [{units}])"
+        raises(f"model M\n  y = {text}", re.escape(message), 2)
+
+    @pytest.mark.parametrize("text", ["2) [m]", "x/2) [m]", "2] [m]"])
+    def test_units_after_an_extra_closing_bracket(self, text):
+        message = "can't read this expression"
+        if sys.version_info < (3, 12):  # Python 3.11 only: its tokenizer fails first
+            message = "a bracket is never closed"
+        raises(f"model M\n  y = {text}", message, 2)
+
+    @pytest.mark.parametrize("text", ["x [m]", "h/x [m]", "h/(x + 1) [m]"])
+    def test_units_after_a_name_are_refused(self, text):
+        raises(f"model M\n  y = {text}", r"units \[m\] follow a number", 2)
 
 
 class TestErrors:
