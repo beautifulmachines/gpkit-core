@@ -105,7 +105,8 @@ class Var(Statement):
 @dataclass(frozen=True)
 class Use(Statement):
     """uses name: type, given from outside: a value, whose type is its dimensions, or
-    a submodel, whose type is a model's name as written, Tank or lib::Tank."""
+    a submodel, whose type names a model or interfaces as written: Tank, lib::Tank or
+    Holder + lib::Cooled."""
 
     name: str
     type: Dimensions | str
@@ -113,13 +114,22 @@ class Use(Statement):
 
 
 @dataclass(frozen=True)
+class Member(Statement):
+    "name: type, or name(shape): type: a variable an interface lists."
+
+    name: str
+    type: Dimensions
+    shape: ast.expr | None
+
+
+@dataclass(frozen=True)
 class Param(Statement):
     """param name: type = default: fixed before building.  type is integer, number,
-    or a model's name as written, Tank or lib::Tank."""
+    or names a model or interfaces, as a use's does.  An interface's has no default."""
 
     name: str
     type: str
-    default: ast.expr
+    default: ast.expr | None
 
 
 @dataclass(frozen=True)
@@ -184,17 +194,21 @@ class Import(Statement):
 
 @dataclass(frozen=True)
 class ModelDef(Statement):
-    "model Name, optionally extending another, and its body, which ends at line end."
+    """model Name, optionally extending a model and implementing interfaces, and its
+    body, which ends at line end; or interface Name, whose body only declares."""
 
     name: str
     extends: str | None
     body: tuple
     end: int
+    implements: tuple = ()
+    interface: bool = False
 
 
 @dataclass(frozen=True)
 class File:
-    "Everything one file defines; consts are Assigns owned by no model."
+    """Everything one file defines; consts are Assigns owned by no model, and models
+    holds the interfaces too."""
 
     imports: tuple
     consts: tuple
@@ -275,6 +289,14 @@ def _closing(tokens, start):
     return None
 
 
+def _type_names(tokens):
+    "The names in A or A + lib::B, or () if tokens aren't names joined by +."
+    names, joins = tokens[::2], tokens[1::2]
+    joined = len(names) == len(joins) + 1 and all(t.string == "+" for t in joins)
+    named = joined and all(t.type == tokenize.NAME for t in names)
+    return tuple(t.string for t in names) if named else ()
+
+
 def _unclear(tokens):
     """Whether units after tokens could be read two ways: the number, list or
     parentheses they belong to comes right after / or ^, with or without a sign."""
@@ -304,6 +326,8 @@ def _spelled(dims):
 
 def not_a_type(name, otherwise):
     "Why name can't be in a type: if it is a unit, the dimension to write instead."
+    if not name.isidentifier():  # lib::A, or A + B
+        return otherwise
     try:
         return f"{name} is a unit: write its dimension, {_spelled(qty(name).dimensionality)}"
     except AttributeError:  # pint knows no such unit
@@ -369,13 +393,15 @@ class _Parser:
         out = {"import": [], "const": [], "model": []}
         for ln in self.lines(text):
             head = ln.tokens[0].string
-            if head not in out:
+            if head not in (*out, "interface"):
                 raise self.error(
-                    f"a file holds import, const and model, not {head!r}", ln.line
+                    f"a file holds import, const, model and interface, not {head!r}",
+                    ln.line,
                 )
             if ln.block and head in ("import", "const"):
                 raise self.error("an indented block can't follow this line", ln.line)
-            out[head].append(getattr(self, f"{head}_block")(ln))
+            kind = "model" if head == "interface" else head
+            out[kind].append(getattr(self, f"{head}_block")(ln))
         return File(*(tuple(v) for v in out.values()))
 
     def import_block(self, ln):
@@ -413,27 +439,64 @@ class _Parser:
 
     def model_block(self, ln):
         toks, description = self.description(ln.tokens[1:])
-        extends = None
+        extends, implements = None, ()
+        if (at := _find(toks, "implements")) is not None:
+            implements, toks = _type_names(toks[at + 1 :]), toks[:at]
+            if not implements:
+                raise self.error(
+                    "implements takes interfaces: Name or file::Name, joined by +",
+                    ln.line,
+                )
         if len(toks) > 1 and toks[1].string == "extends":
             if len(toks) != 3 or toks[2].type != tokenize.NAME:
                 raise self.error("extends takes a model: Name or file::Name", ln.line)
             extends, toks = toks[2].string, toks[:1]
         if len(toks) != 1:
-            raise self.error("write model Name, or model Name extends Parent", ln.line)
-        if toks[0].string in DIMENSIONS:
             raise self.error(
-                f"{toks[0].string} is a dimension: a model needs another name", ln.line
+                "write model Name, then extends Parent and implements Interface,"
+                " if it does",
+                ln.line,
             )
         body = tuple(self.statement(line) for line in ln.block)
-        return ModelDef(
-            self.name(toks[0]),
-            extends,
-            body,
-            ln.end,
-            line=ln.line,
-            file=self.filename,
-            description=description,
-        )
+        common = {"extends": extends, "implements": implements}
+        return self.defined(toks[0], ln, body, description=description, **common)
+
+    def interface_block(self, ln):
+        toks, description = self.description(ln.tokens[1:])
+        if len(toks) != 1:
+            raise self.error("write interface Name", ln.line)
+        body = tuple(self.listed(line) for line in ln.block)
+        common = {"extends": None, "interface": True}
+        return self.defined(toks[0], ln, body, description=description, **common)
+
+    def defined(self, tok, ln, body, **common):
+        "The model or interface that line ln, its block read as body, names with tok."
+        if tok.string in DIMENSIONS:
+            raise self.error(
+                f"{tok.string} is a dimension: a model needs another name", ln.line
+            )
+        where = {"line": ln.line, "file": self.filename, "end": ln.end}
+        return ModelDef(self.name(tok), body=body, **where, **common)
+
+    def listed(self, ln):
+        "One line of an interface's body: a variable by its type, a use or a param."
+        toks, description = self.description(ln.tokens)
+        common = {"line": ln.line, "file": self.filename, "description": description}
+        head, colon = toks[0].string, _find(toks, ":")
+        if ln.block or colon is None or _find(toks, "=") is not None:
+            raise self.error(
+                "an interface only lists what a model has, by type: name: mass,"
+                " uses name: Type or param name: Type, with no value",
+                ln.line,
+            )
+        if head == "uses":
+            return self.uses_statement(toks, common)
+        if head == "param":
+            return self.param_statement(toks, common, valued=False)
+        name, units, shape = self.declared(toks[:colon], ln.line)
+        if units is not None:
+            raise self.error(f"an interface states {name}'s type, not units", ln.line)
+        return Member(name, self.type(toks[colon + 1 :], ln.line), shape, **common)
 
     # ── Statements ───────────────────────────────────────────────────────
 
@@ -519,7 +582,7 @@ class _Parser:
         return Var(name, units or "", shape, growth, **common)
 
     def uses_statement(self, toks, common):
-        "uses name: type, whose type is a model if it is one name and no dimension."
+        "uses name: type, whose type is a model if it is names and no dimension."
         line, colon = common["line"], _find(toks, ":")
         name, units, shape = self.declared(toks[1:colon], line)
         if units is not None:
@@ -532,8 +595,8 @@ class _Parser:
                 line,
             )
         given = toks[colon + 1 :]
-        one = len(given) == 1 and given[0].type == tokenize.NAME
-        if not one or given[0].string in DIMENSIONS:
+        names = _type_names(given)
+        if not names or not DIMENSIONS.keys().isdisjoint(names):
             return Use(name, self.type(given, line), shape, **common)
         if shape is not None:
             raise self.error(f"uses {name} is one submodel: it has no shape", line)
@@ -543,7 +606,7 @@ class _Parser:
                 f" {given[0].string} = default, or uses {name}: dimensionless",
                 line,
             )
-        return Use(name, given[0].string, None, **common)
+        return Use(name, " + ".join(names), None, **common)
 
     def type(self, toks, line):
         "A value's type: dimension names and 1, combined with *, /, ^ and parentheses."
@@ -566,18 +629,20 @@ class _Parser:
             ) from None
         return Dimensions(text, dims)
 
-    def param_statement(self, toks, common):
-        "param name: type = default, whose type is one name, and never a dimension."
-        line = common["line"]
-        typed = _find(toks, "=") == 4 and toks[2].string == ":"
-        if not typed or toks[3].type != tokenize.NAME or toks[3].string in DIMENSIONS:
+    def param_statement(self, toks, common, valued=True):
+        """param name: type = default, whose type is never a dimension; not valued, in
+        an interface, it has no default."""
+        line, eq = common["line"], _find(toks, "=")
+        names = _type_names(toks[3:eq]) if _find(toks, ":") == 2 else ()
+        written = names and (eq is not None or not valued)
+        if not written or not DIMENSIONS.keys().isdisjoint(names):
             raise self.error(
                 "write param name: type = default, where type is integer, number"
                 " or a model",
                 line,
             )
-        default = self.expr(toks[5:], line)
-        return Param(self.name(toks[1]), toks[3].string, default, **common)
+        default = None if eq is None else self.expr(toks[eq + 1 :], line)
+        return Param(self.name(toks[1]), " + ".join(names), default, **common)
 
     def minimize_statement(self, toks, common):
         "A name after margin makes a margin: two names in a row aren't an expression."

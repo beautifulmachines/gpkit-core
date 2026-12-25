@@ -389,8 +389,12 @@ class TestErrors:
         raises(f"model M\n  r [m]\n  {line}", match, 3)
 
     def test_a_file_holds_only_blocks(self):
-        raises("x [m]", "a file holds import, const and model", 1)
-        raises("problem M\n  minimize x", "a file holds import, const and model", 1)
+        raises("x [m]", "a file holds import, const, model and interface", 1)
+        raises(
+            "problem M\n  minimize x",
+            "a file holds import, const, model and interface",
+            1,
+        )
 
     def test_an_unclosed_bracket(self):
         raises("model M\n  c: x <= (y", "never closed", 2)

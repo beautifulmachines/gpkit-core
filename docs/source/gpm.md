@@ -59,11 +59,11 @@ model AirStore "Compressed air and the tank that holds it."
 
 ## Files
 
-A file holds `import`, `const` and `model` blocks. Comments start with `#`.
+A file holds `import`, `const`, `model` and `interface` blocks. Comments start with `#`.
 Indentation marks a block's body and a constraint group's members. A line continues while a
 bracket is open. Declarations inside a block are order-independent.
 
-- `import "path/tank.gpm"` makes that file's own models and consts available as `tank::Name`, and
+- `import "path/tank.gpm"` makes that file's own models, interfaces and consts available as `tank::Name`, and
   never what it imports. `as name` renames it. Paths are relative to the importing file, a file
   reached twice is loaded once, and files may import each other.
 - `::` looks up a definition in a file, and `.` follows a path through submodels. So
@@ -149,7 +149,7 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
   constraint labels share it, and no name appears twice.
 - **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
   `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`,
-  `maximize`, `margin`, `growth`, `interface` and `implements`. The last two have no use yet.
+  `maximize`, `margin`, `growth`, `interface` and `implements`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
 - **A ref is a path from the root.** Units are an attribute, not part of the ref, so a
@@ -330,6 +330,8 @@ Every param states its type after a colon, and its default. The type says what t
 - `integer` takes a whole number: `5` or `2*3`, but not `4/2`, since division gives a `number`.
 - `number` takes any number, an integer included.
 - A model, `Tank` or `tanks::Tank`, takes that model and every model that extends it, at any depth.
+- An interface takes every model that implements it, or extends one that does. See
+  "Interfaces" below.
 
 `param Tank: SphericalTank = SphericalTank` declares a model param. Like any param, it is set as an
 argument or by path from anywhere above: `store.Tank = WeldedTank`. The default, and whatever is
@@ -339,7 +341,7 @@ or not a model is used.
 A choice of the right type may still not build: it may narrow a use, and be given a submodel that
 doesn't fit. The build names the use and what it was given.
 
-A choice that builds can still leave a variable unbounded, as a family's interface does; the solve
+A choice that builds can still leave a variable unbounded, as a family's top that only declares does; the solve
 says which.
 
 Name a model param by its role: two pumps chosen separately are two params, `FeedPump` and
@@ -368,14 +370,56 @@ names are resolved, so the parent's constraints see the child's declarations.
   child, fixed and unused, as any model's unread value does.
 - One member of a group is overridden by its label: `override geometry.volume: ...`.
 
-An `extends` family is how a model declares its variants, and two shapes of family swap well:
+Two ways of declaring variants swap well:
 
 - If one variant is a simpler version of the others, make it the top of the family and let detail
   extend it, so every choice builds and solves. `WeldedTank` refines `SphericalTank` this way.
-- If the variants are peers, such as a gas and a solar aircraft, the top is an interface that
-  declares only what they share: the uses its variants need, and the names the owner reads.
+- If the variants are peers, such as a gas and a solar aircraft, let each implement an
+  interface that lists only what they share: the uses they need, and the names the owner reads.
 
 Either way, read few, shallow paths through a given submodel, as "Owned and given submodels" says.
+
+## Interfaces
+
+Models that fill one role often share no lines. An `interface` says what the role needs, and each
+model that `implements` it can fill the role:
+
+```text
+interface PowerSystem "What powers the vehicle."
+  W: mass "installed mass"
+  P_max: power "greatest shaft power"
+
+model Battery implements PowerSystem "Cells and a motor."
+  W [kg] "cells, motor and wiring"
+  P_max = 400 [W] "greatest shaft power, the motor's rating"
+  cells = Cells()
+
+  mass: W >= 1.2*cells.W
+
+model Vehicle "Carries a payload on a power system of its choice."
+  param Power: PowerSystem = Battery
+  power = Power()
+  minimize power.W
+```
+
+- **An interface only lists names, by type:** variables, `W: mass` or `t(N): time`; uses,
+  `uses state: FlightState`; and params, `param N: integer`, with no default. A size, as in `t(N)`,
+  is made of numbers and names the interface lists. It has no values, constraints or submodels,
+  and it is never placed, chosen, extended or solved.
+- **A model that implements it has every name it lists,** declared or inherited. A use or param has
+  the type listed, or a narrower one. A variable has the dimensions and shape listed, and may be
+  free, data, zero included, a computed value, or a named expression that is a monomial.
+- **A model gets nothing from an interface.** `extends` gives lines, and `implements` only checks.
+- **To give a sum where an interface lists a variable,** declare the variable and write a `tight`
+  constraint on it. Whether an expression is a monomial is checked when its model is built.
+- **`+` joins interfaces.** `model Wing implements LiftingSurface + FuelVolume` implements both,
+  after any `extends`. `uses wing: LiftingSurface + FuelVolume` takes a model that implements both,
+  and may read what either lists. A name that several list must have one type and shape.
+- **A model fits only by writing `implements`,** or extending a model that does. Having the right
+  names isn't enough, since filling a role is a claim about what the names mean.
+
+A model may have uses that its interface doesn't list, but where it is chosen through the interface,
+nothing binds them, and the build says so.
 
 ## Objectives, roots and values
 
@@ -465,7 +509,9 @@ Building a model is an error, with a message that names the file, line and path,
 - a computed value has an input that isn't fixed;
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;
 - a param has no type, or its default or a value set for it isn't of its type;
-- a param has the name of a model in its file;
+- a param has the name of a model or interface in its file;
+- a model lacks a name its interface lists, or has it with another kind, type or shape, or as a sum;
+- an interface is placed, chosen, extended or solved;
 - a line reads or sets a path that a submodel's stated type doesn't declare;
 - a model places itself, directly or through its submodels, or has the name of a dimension;
 - a constraint marked `tight` or `loose` is an equality, or is marked both;
