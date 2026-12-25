@@ -203,6 +203,7 @@ class TestDeclarations:
         assert show(q.shape) == "N"
         raises("model M\n  uses pipe", "a use states its type: uses pipe: Model", 2)
         raises("model M\n  uses pipe(2): Pipe", "pipe is one submodel", 2)
+        raises("model M\n  uses n: integer", "integer is a param's type", 2)
 
     def test_a_model_isnt_named_for_a_dimension(self):
         "Only a type follows a use's colon, so anything else can be."

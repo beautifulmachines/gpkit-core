@@ -708,16 +708,54 @@ model Flow
         [
             ("model A\n  a = A()\n", "A -> A"),
             ("model A\n  b(2) = B()\n", "A -> B -> A"),
-            ("model A\n  param K: Base = B\n  b = K()\n", "A -> B -> A"),
-            ("model A\n  c = Chooser()\n  b = c.K()\n", "A -> B -> A"),
+            ("model A\n  param K: B = B\n  b = K()\n", "A -> B -> A"),
         ],
     )
     def test_a_model_never_places_itself(self, tmp_path, text, names):
-        "directly, through its submodels, or by a param's default"
-        text += "model Base\nmodel B extends Base\n  a = A()\n"
-        text += "model Chooser\n  param K: Base = B\n"
+        "directly or through its submodels, whatever its params choose"
+        text += "model B\n  a = A()\n"
         with pytest.raises(GPMError, match=f"A places itself: {names}"):
             build(tmp_path, self.MODELS + text, "Good")
+
+    @pytest.mark.parametrize(
+        ("default", "given", "settings", "loops"),
+        [
+            ("Leaf", "", {}, False),
+            ("A", "K = Leaf", {}, False),
+            ("A", "", {}, True),
+            ("Leaf", "K = A", {}, True),
+            ("Leaf", "", {"b.K": "A"}, True),
+        ],
+    )
+    def test_a_choice_may_make_a_loop(self, tmp_path, default, given, settings, loops):
+        "by default, by argument or by setting: what is chosen decides, not a default"
+        text = f"""\
+            model Base
+            model Leaf extends Base
+            model B
+              param K: Base = {default}
+              k = K()
+            model A extends Base
+              minimize x
+              x
+              c: x >= 1
+              b = B({given})
+            """
+        if not loops:
+            assert cost(build(tmp_path, text, "A", settings)) == pytest.approx(1)
+            return
+        with pytest.raises(GPMError, match=r"5: A places itself: A -> B -> A \(in b\)"):
+            build(tmp_path, text, "A", settings)
+
+    @pytest.mark.parametrize("kind", ["P", "Q"])
+    def test_a_default_that_reads_itself_through_a_use(self, tmp_path, kind):
+        text = f"model P\n  uses q: {kind}\n  param N: integer = q.N\n"
+        text += "model Q\n  uses p: P\n  param N: integer = p.N\n"
+        self.raises(tmp_path, text, "N depends on itself", 3)
+
+    def test_a_const_that_cant_be_worked_out(self, tmp_path):
+        text = "const k = (1/0) [m]\nmodel Unused\n  y [m]\n  c: y >= k\n"
+        self.raises(tmp_path, text, "division by zero", 4)
 
     def test_an_override_that_places_an_unlike_model(self, tmp_path):
         "A Plant's line fits Holder, but not the Odd one it is given."

@@ -204,8 +204,8 @@ Either way, a model reads and sets only what the submodel's stated type declares
 So every model is checked on its own, before anything is built and whether or not anything places
 it. Each name and path it reads is declared, and each submodel it places is given every use it has,
 of its type. A model never places itself, directly or through its submodels. The build then checks
-that each model chosen fits what it's given, since a choice may need a narrower type than its
-param's type does.
+the models chosen: each fits what it's given, since a choice may need a narrower type than its
+param's type does, and none makes a model place itself.
 
 A model that needs one value and not the whole part takes it as a value, `uses D: length`, which
 lets it read from any kind of submodel.

@@ -198,25 +198,23 @@ class _Def:
         return self.merged
 
     @cached_property
+    def alone(self):
+        """This model with nothing placing it, for reading params' defaults: each
+        submodel it uses is the use's type, alone too."""
+        return _Scope(self, (), {}, ({}, {}, {}))
+
+    @cached_property
     def defaults(self):
-        """The default of each param this model writes, by name, read with each
-        submodel it uses as that model alone. One that needs a value it uses has none
-        until the model is placed."""
-        alone, out = _Scope(self, (), {}, ({}, {}, {})), {}
+        """The default of each param this model writes, by name. One that needs a value
+        it uses has none until the model is placed."""
+        out = {}
         for s in self.model.body:
             if isinstance(s, Param):
                 try:
-                    out[s.name] = alone[s.name]
+                    out[s.name] = self.alone[s.name]
                 except _Unbound:
                     continue
         return out
-
-    def default(self, name):
-        "The default of the param called name, its own or inherited; None if unknown."
-        for d in (self, *self.ancestors()):
-            if name in d.defaults:
-                return d.defaults[name]
-        return None
 
     def check(self):
         """This model holds on its own, before anything is built: each param it writes
@@ -317,7 +315,7 @@ class _Def:
                 return self.declares(node.id)
             try:
                 return self.module.sources[s.file][node.id]
-            except ValueError as e:
+            except _MATH_ERRORS as e:
                 raise self.error(str(e), s) from None
         if isinstance(node, ast.Attribute):
             owner = self.read(node.value, s)
@@ -337,16 +335,11 @@ class _Def:
         return None
 
     def places(self):
-        """(line, model) for each model a line here places: its type, and its param's
-        default."""
+        """(line, model) for each line here that places a model, as its type states: a
+        param's choice places all that its type does."""
         for s in self.names.values():
-            if not (isinstance(s, Assign) and _places(s)):
-                continue
-            func, owner = s.expr.func, self
-            if isinstance(func, ast.Attribute):
-                owner, func = self.read(func.value, s).definition, func.attr
-            default = owner.default(getattr(func, "id", func))
-            for model in (self.read(s.expr.func, s), default):
+            if isinstance(s, Assign) and _places(s):
+                model = self.read(s.expr.func, s)
                 if isinstance(model, _Def):
                     yield s, model
 
@@ -378,16 +371,23 @@ class _Def:
         return type(self.model.name, (base,), doc) if self.model.name else Model
 
 
+def _loop(placed, above):
+    "Why placed can't be placed below the definitions above, or None if it can."
+    if placed not in above:
+        return None
+    names = " -> ".join(d.model.name for d in above[above.index(placed) :])
+    return f"{placed.model.name} places itself: {names} -> {placed.model.name}"
+
+
 def _check_placements(definitions):
-    "No model places itself, directly or through its submodels."
+    """No model places itself, directly or through its submodels, whatever its params
+    choose. A loop that only a choice makes is found as it is built."""
     done = set()
 
     def follow(d, above):
         for s, placed in d.places():
-            if placed in above:
-                loop = (*above[above.index(placed) :], placed)
-                names = " -> ".join(m.model.name for m in loop)
-                raise d.error(f"{placed.model.name} places itself: {names}", s)
+            if why := _loop(placed, above):
+                raise d.error(why, s)
             if placed not in done:
                 follow(placed, (*above, placed))
         done.add(d)
@@ -840,11 +840,10 @@ class _Scope:
         values set from above, by key; each Set line by the full path it targets;
         and where each value or param choice that won was set, by path.
 
-        at holds the line each argument was written in. With none, nothing places it:
-        it is read alone, for its params' defaults, and each submodel it uses is one
-        of the use's type."""
+        at holds the line each argument was written in, None for a model alone."""
         self.definition, self.path, self.args = definition, path, args
         self.alone = at is None
+        self.above = (definition,)  # it, below each model it is placed in
         self.module, self.shared = definition.module, shared
         self.values, self.chosen, self.settings = shared
         self.at = at or {}
@@ -939,8 +938,7 @@ class _Scope:
             wanted = _stated_type(s, self.module.sources)
             if s.name not in self.args:
                 if self.alone and isinstance(wanted, _Def):
-                    path = (*self.path, s.name)
-                    return _Scope(wanted, path, {}, self.shared)
+                    return wanted.alone
                 e = self.error(f"uses {s.name} is never bound", s)
                 raise _Unbound(e.message, e.file, e.line)
             value, at = self.args[s.name], self.at[s.name]
@@ -1207,8 +1205,11 @@ class _Scope:
     def child(self, name, definition, args, s, each):
         """One submodel placed here, under name, by statement s; each names the
         arguments given element by element, so their written paths aren't theirs."""
+        if why := _loop(definition, self.above):
+            raise self.error(why, s)
         at = dict.fromkeys(args, s)
         child = _Scope(definition, (*self.path, name), args, self.shared, at)
+        child.above = (*self.above, definition)
         for kw in s.expr.keywords:
             # an override may have placed a model unlike the one s was checked against
             if why := definition.unsettable(kw.arg):

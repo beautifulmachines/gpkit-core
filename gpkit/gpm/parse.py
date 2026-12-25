@@ -525,6 +525,12 @@ class _Parser:
             return Use(name, self.type(given, line), shape, **common)
         if shape is not None:
             raise self.error(f"uses {name} is one submodel: it has no shape", line)
+        if given[0].string in NUMBERS:
+            raise self.error(
+                f"{given[0].string} is a param's type: write param {name}:"
+                f" {given[0].string} = default, or uses {name}: dimensionless",
+                line,
+            )
         return Use(name, given[0].string, None, **common)
 
     def type(self, toks, line):
