@@ -47,6 +47,7 @@ from ..nomials.map import DIMLESS_QUANTITY
 from ..units import qty, units, ureg
 from ..util.small_classes import Numbers
 from ..varkey import growth_fraction_name
+from ..varmap import is_veckey
 from .parse import (
     NUMBERS,
     Assign,
@@ -1043,7 +1044,8 @@ class _Scope:
             probe = tree.probe(formula.ast)
         except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
-        self.computed_inputs.append((s, tree.inputs.values()))
+        inputs = [key for key in tree.inputs.values() if not is_veckey(key)]
+        self.computed_inputs.append((s, inputs))
         units = s.units or ""
         self.check_dimensions(s.name, probe, _in_units(units), s)
         return self.variable(s, units, np.shape(probe) or None, formula)

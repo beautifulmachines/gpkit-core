@@ -424,6 +424,20 @@ class TestComputedValues:
         assert cost(model) == pytest.approx(20)
         assert model.to_ir()["model_tree"]["variables"] == ["main::g"]
 
+    def test_a_vector_only_it_reads_adds_no_free_variable(self, tmp_path):
+        text = "model A\n  minimize x\n  v = [1, 2, 3]\n  computed y = sum(v)\n"
+        model = build(tmp_path, text + "  x\n  c: x >= y\n")
+        assert model.n_free == 1
+
+    def test_the_report_lists_what_its_formula_reads(self, tmp_path):
+        text = 'import "p.gpm"\nconst g = 10\nmodel A\n  minimize x\n'
+        text += "  computed y = g*p::g\n  x\n  c: x >= y\n"
+        model = build(tmp_path, text, p="const g = 3\n")
+        y, *consts = model.report(model.solve(verbosity=0), "dict")["fixed_variables"]
+        assert y["formula"]["str"] == "main::g⋅p::g"
+        assert [c["name"] for c in consts] == ["main::g", "p::g"]
+        assert [c["sensitivity"] for c in consts] == pytest.approx([1, 1])
+
     def test_its_report_entry_shows_its_formula(self, tmp_path):
         "naming its inputs as their own entries do; no other entry has one"
         entries = build(tmp_path, HEATER).report(fmt="dict")["fixed_variables"]

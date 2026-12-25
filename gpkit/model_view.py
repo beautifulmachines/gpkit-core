@@ -214,17 +214,25 @@ def _entry_datum(values):
     return np.array([np.nan if v is None else v for v in values])
 
 
+def _formula_tree(info):
+    """A computed variable's formula, or None for any other.
+
+    It is shown only while the problem computes the variable, not once a value
+    is given or it is freed.
+    """
+    formula = info.key.value
+    computed = set(info.kinds) == {VarKind.COMPUTED}
+    return formula.ast if computed and isinstance(formula, Formula) else None
+
+
 def _formula(info, fixed, scope):
     """A computed variable's formula as str and latex, or None for any other.
 
-    It is shown only while the problem computes the variable, not once a value
-    is given or it is freed. Its inputs are named from scope, as a constraint's
-    are, and found in fixed, which holds every value a formula reads.
+    Its inputs are named from scope, as a constraint's are, and found in fixed,
+    which holds every value a formula reads.
     """
-    key = info.key
-    if set(info.kinds) != {VarKind.COMPUTED} or not isinstance(key.value, Formula):
+    if (tree := _formula_tree(info)) is None:
         return None
-    tree = key.value.ast
     variables = {node.ref: fixed.varset.resolve(node.ref) for node in varnodes(tree)}
     scope = scope.also_excluding("units")
     return {
@@ -433,8 +441,8 @@ def model_view(
     own_name = "" if is_anon else type(model).__name__
     lineage_path = model.lineagestr() if own_name else _parent_path
     cgroups = _build_constraint_groups(model)
-    # The section shows its constraints and its objective, so variables from
-    # either that this model doesn't own are listed here too.
+    # The section shows its constraints, its objective and its computed values'
+    # formulas, so variables from any that this model doesn't own are listed too.
     # What a name stands for elsewhere is in its row; only a formula that this
     # model writes adds rows for the variables it reads.
     formulas = [
@@ -443,9 +451,16 @@ def model_view(
         if f is not value and not hasattr(value, "key")
     ]
     local = {el.key for name, *_ in model._local for el in np.ravel(name)}
+    inputs = {
+        vk
+        for info in _classify(model.own_varkeys)
+        for node in varnodes(_formula_tree(info))
+        for vk in _fixed.varset.keys(_fixed.varset.resolve(node.ref))
+    }
     extra_vks = (
         constraint_varkeys(c for cg in cgroups for c in cg.constraints)
-        .union(model.cost.vks, *(el.vks for f in formulas for el in np.ravel(f)))
+        .union(model.cost.vks, inputs)
+        .union(*(el.vks for f in formulas for el in np.ravel(f)))
         .difference(model.own_varkeys, local)
     )
     # One set feeds both what the section shows and how much lineage each name
