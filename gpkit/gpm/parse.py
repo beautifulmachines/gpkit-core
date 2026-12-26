@@ -24,14 +24,37 @@ from ..units import qty, ureg
 DIMENSIONS = {"dimensionless": ureg.UnitsContainer()} | {
     name: ureg.get_dimensionality(f"[{name}]")
     for name in (
-        "length", "mass", "time", "temperature", "current", "substance", "money",
+        "length",
+        "mass",
+        "time",
+        "temperature",
+        "current",
+        "substance",
+        "money",
         "luminosity",
-        "area", "volume", "speed", "acceleration", "frequency",
-        "force", "torque", "energy", "power", "pressure", "density", "viscosity",
-        "kinematic_viscosity", "entropy", "charge", "voltage", "resistance",
-        "capacitance", "inductance", "magnetic_flux", "magnetic_field",
+        "area",
+        "volume",
+        "speed",
+        "acceleration",
+        "frequency",
+        "force",
+        "torque",
+        "energy",
+        "power",
+        "pressure",
+        "density",
+        "viscosity",
+        "kinematic_viscosity",
+        "entropy",
+        "charge",
+        "voltage",
+        "resistance",
+        "capacitance",
+        "inductance",
+        "magnetic_flux",
+        "magnetic_field",
     )
-}  # fmt: skip
+}
 NUMBERS = ("integer", "number")  # a number param's types
 KEYWORDS = frozenset(
     ["import", "const", "model", "extends", "uses", "param", "override"]
@@ -42,14 +65,40 @@ KEYWORDS = frozenset(
 _UNITS, _IN = "_gpm_units_", "_gpm_in_"
 _OPENS, _CLOSES = {"(", "[", "{"}, {")", "]", "}"}
 _ALLOWED = (
-    ast.Constant, ast.Name, ast.Attribute, ast.Subscript, ast.Slice, ast.Tuple,
-    ast.BinOp, ast.UnaryOp, ast.Call, ast.keyword, ast.List, ast.Dict, ast.Compare,
-    ast.Load, ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow, ast.USub, ast.UAdd,
-    ast.LtE, ast.GtE, ast.Eq,
-)  # fmt: skip
+    ast.Constant,
+    ast.Name,
+    ast.Attribute,
+    ast.Subscript,
+    ast.Slice,
+    ast.Tuple,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.Call,
+    ast.keyword,
+    ast.List,
+    ast.Dict,
+    ast.Compare,
+    ast.Load,
+    ast.Add,
+    ast.Sub,
+    ast.Mult,
+    ast.Div,
+    ast.Pow,
+    ast.USub,
+    ast.UAdd,
+    ast.LtE,
+    ast.GtE,
+    ast.Eq,
+)
 _ALLOWED_IN_TYPE = (
-    ast.Name, ast.Constant, ast.BinOp, ast.UnaryOp, ast.operator, ast.unaryop, ast.Load
-)  # fmt: skip
+    ast.Name,
+    ast.Constant,
+    ast.BinOp,
+    ast.UnaryOp,
+    ast.operator,
+    ast.unaryop,
+    ast.Load,
+)
 
 
 class GPMError(Exception):

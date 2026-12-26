@@ -97,12 +97,22 @@ class TestFile:
             "A spherical pressure vessel.",
         )
         assert [(type(s).__name__, s.name) for s in tank.body] == [
-            ("Use", "V"), ("Use", "p"), ("Var", "r"), ("Var", "t"), ("Var", "r_m"),
-            ("Var", "m"), ("Assign", "SF"), ("Assign", "t_min"), ("Assign", "wall"),
-            ("Constraint", "volume"), ("Constraint", "stress"), ("Group", "asme_range"),
-            ("Constraint", "gauge"), ("Constraint", "mean_radius"),
+            ("Use", "V"),
+            ("Use", "p"),
+            ("Var", "r"),
+            ("Var", "t"),
+            ("Var", "r_m"),
+            ("Var", "m"),
+            ("Assign", "SF"),
+            ("Assign", "t_min"),
+            ("Assign", "wall"),
+            ("Constraint", "volume"),
+            ("Constraint", "stress"),
+            ("Group", "asme_range"),
+            ("Constraint", "gauge"),
+            ("Constraint", "mean_radius"),
             ("Constraint", "mass"),
-        ]  # fmt: skip
+        ]
         volume = Dimensions("volume", DIMENSIONS["volume"])
         assert tank.body[0] == Use(
             "V", volume, None, line=4, description="volume to hold"

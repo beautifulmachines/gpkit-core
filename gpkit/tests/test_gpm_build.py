@@ -306,19 +306,19 @@ class TestDeclarations:
         [
             ("  g [m]\n  c: x >= g\n", "", "main.gpm:7"),
             ("  c: x >= g\n", "  g = 1 [m]\n", "main.gpm:6"),
-            ("  g = 1 [m]\n", "  c: x >= g\n", "part.gpm:4"),
+            ("  g = 1 [m]\n", "  c: x >= g\n", "main.gpm:6"),
             ("  b:\n    x >= g\n", "  g = 1 [m]\n", "main.gpm:7"),
             ("  c: x >= g*f_growth_x\n", "", "main.gpm:6"),
         ],
     )
     def test_a_name_that_is_also_a_const_is_refused(self, tmp_path, main, part, where):
-        "Whichever file declares it: the line that reads it could mean either."
+        "Whichever file declares it, and in the child's file, where it can be fixed."
         consts = "const g = 10 [m]\nconst f_growth_x = 2\n"
         main = (
             f'import "part.gpm"\n{consts}model A extends part::P\n  minimize x\n{main}'
         )
         part = f"const g = 10 [m]\nmodel P\n  x [m] growth 0.1\n{part}"
-        with pytest.raises(GPMError, match=f"{where}: .* is a const in this file and"):
+        with pytest.raises(GPMError, match=f"{where}: .* is a const in .* and a name"):
             build(tmp_path, main, part=part)
 
     def test_an_unread_const_claims_no_name(self, tmp_path):
@@ -736,7 +736,7 @@ model Flow
             model = build(tmp_path, self.MODELS + text, "Plant")
             assert cost(model) == pytest.approx(100)
             return
-        match = "uses pipe has type Lined, and pipe has type Pipe"
+        match = "LinedFlow needs pipe: Lined; Plant gives Pipe"
         with pytest.raises(GPMError, match=match) as err:
             build(tmp_path, self.MODELS + text, "Plant")
         assert err.value.line == 23
@@ -802,19 +802,49 @@ model Flow
     def test_a_const_nothing_reads_is_checked(self, tmp_path, value, match):
         self.raises(tmp_path, f"const k = {value}\n", match, 1)
 
-    def test_an_override_that_places_an_unlike_model(self, tmp_path):
-        "A Plant's line fits Holder, but not the Odd one it is given."
-        text = (
-            "model Drag\n  k = 1\nmodel Bare\nmodel Wing\n  param Aero: Drag = Drag\n"
-        )
-        text += "model Slab\n  param Aero: Bare = Bare\nmodel Holder\n  wing = Wing()\n"
-        text += "model Odd extends Holder\n  override wing = Slab()\n"
-        text += (
-            "model Plant\n  minimize x\n  x\n  c: x >= 1\n  param Of: Holder = Odd\n"
-        )
-        text += "  holder = Of()\n  aero = holder.wing.Aero(k = 2)\n"
-        with pytest.raises(GPMError, match="Bare has no k to set"):
+    @pytest.mark.parametrize(
+        ("line", "fits"),
+        [
+            ("override pipe = Lined()", True),
+            ("override pipe = Pump()", False),
+            ("override same = lined", True),
+            ("override same = pump", False),
+            ("override same = d", False),
+        ],
+    )
+    def test_an_override_keeps_a_parts_type_or_narrows_it(self, tmp_path, line, fits):
+        text = "model Holder\n  pipe = Pipe()\n  lined = Lined()\n  pump = Pump()\n"
+        text += "  d = 2\n  same = pipe\n"
+        text += f"model Child extends Holder\n  {line}\n"
+        if fits:
+            assert cost(build(tmp_path, self.MODELS + text, "Good")) == pytest.approx(1)
+        else:
+            match = "must have type Pipe, or a narrower one"
+            self.raises(tmp_path, text, match, 8)
+
+    @pytest.mark.parametrize("line", ["pipes = Pipe()", "pipes(3) = Pipe()"])
+    def test_an_override_keeps_how_many_parts(self, tmp_path, line):
+        text = "model Holder\n  pipes(2) = Pipe()\n  y [m] = pipes[1].D\n"
+        text += f"model Child extends Holder\n  override {line}\n"
+        self.raises(tmp_path, text, "override pipes must have the same shape", 5)
+
+    @pytest.mark.parametrize("old", ["s", "s = 3", "s [-] = x + 1", "computed s = n"])
+    def test_a_value_never_becomes_a_part(self, tmp_path, old):
+        text = f"model Holder\n  pipe = Pipe()\n  n = 2\n  x\n  {old}\n"
+        text += "model Child extends Holder\n  override s = pipe\n"
+        self.raises(tmp_path, text, "override s must be a variable", 7)
+
+    def test_a_choice_whose_use_its_type_lacks(self, tmp_path):
+        "The placement is named, not a line inside the choice."
+        text = "interface Runs\n  uses pipe: Pipe\n  v: speed\n"
+        text += "model Hot implements Runs\n  uses pipe: Pipe\n  uses T: temperature\n"
+        text += "  v [m/s]\n  c: v >= 1 [m/s/K]*T\n"
+        text += "model Plant\n  minimize flow.v\n  param Kind: Runs = Hot\n"
+        text += "  pipe = Pipe()\n  flow = Kind(pipe = pipe)\n"
+        match = "Hot needs T: temperature; Plant doesn't give it"
+        with pytest.raises(GPMError, match=match) as err:
             build(tmp_path, self.MODELS + text, "Plant")
+        assert err.value.line == 15 + 13
 
     def test_a_model_may_be_placed_in_many_places(self, tmp_path):
         text = "model Two\n  a = Pipe()\n  b = Pipe()\nmodel Three\n  c = Two()\n"
@@ -1135,13 +1165,23 @@ class TestExtends:
         assert err.value.line == 7
 
     def test_an_error_on_a_parents_line_names_its_file_and_the_child(self, tmp_path):
+        part = (
+            "model Wall\n  s = 1 [MPa]\nmodel Tank\n  wall = Wall()\n  t = wall.sigma\n"
+        )
+        main = 'import "part.gpm"\nmodel Welded extends part::Tank\n'
+        match = r"part\.gpm:5: wall has no sigma.*\(in Welded\)"
+        with pytest.raises(GPMError, match=match):
+            build(tmp_path, main, part=part)
+
+    def test_an_override_with_an_unlike_part_errs_there(self, tmp_path):
+        "not at the parent's line that reads it"
         child = (
             "model Weak\n  s = 1 [MPa]\n"
             "model Welded extends tanks::Tank\n  override wall = Weak()\n"
         )
-        match = r"tanks\.gpm:13: wall has no sigma.*\(in Welded\)"
+        match = r"main\.gpm:5: override wall must have type"
         with pytest.raises(GPMError, match=match):
-            tank_cost(tmp_path, child)  # 13 is the stress line
+            tank_cost(tmp_path, child)
 
     def test_its_class_extends_the_parents(self, tmp_path):
         main = 'import "tanks.gpm" as tanks\nmodel Welded extends tanks::Tank\n'
@@ -1158,7 +1198,7 @@ class TestExtends:
             ("rho = 1 [kg/m^3]", "rho is declared in tanks::Tank: write override"),
             ("override e = 1", "override e matches nothing in tanks::Tank"),
             ("override geometry.area: r >= 1 [m]", "geometry.area matches nothing"),
-            ("override rho = 8000 [kg/m^3]*r/r", "override rho must be a variable"),
+            ("override rho: r >= 1 [m]", "override rho must be a variable"),
             ("override wall = 3 [MPa]", "override wall must be a submodel"),
             ("override r [s]", r"override r must have the dimensions of \[m\]"),
             (
@@ -1176,6 +1216,79 @@ class TestExtends:
     def test_override_errors(self, tmp_path, line, match):
         with pytest.raises(GPMError, match=match):
             tank_cost(tmp_path, f"model Welded extends tanks::Tank\n  {line}\n")
+
+    @pytest.mark.parametrize(
+        "old", ["A [m]", "A = 2 [m]", "A [m] = D", "computed A [m] = L"]
+    )
+    @pytest.mark.parametrize(
+        "new", ["A [m]", "A = 2 [m]", "A [m] = D", "computed A [m] = L"]
+    )
+    def test_any_value_may_replace_another(self, tmp_path, old, new):
+        text = f"model P\n  L = 2 [m]\n  D [m]\n  floor: D >= L\n  {old}\n"
+        text += "  x [m]\n  a: A >= L\n  c: x >= A*D/L\n  minimize x\n"
+        text += f"model C extends P\n  override {new}\n"
+        assert cost(build(tmp_path, text, "C")) == pytest.approx(2, rel=1e-4)
+
+    @pytest.mark.parametrize(
+        ("old", "new", "match"),
+        [
+            ("A [m] = D", "A [m] = D + L", "override A isn't a monomial: make it"),
+            ("A [m]", "A [m] = D + L", "override A isn't a monomial: make it"),
+            ("A [m] = D + L", "A [m] = D + 2*L", None),
+            ("A [m] = D + L", "A [m]", None),
+            ("A [m]", "A = [1, 2] [m]", r"override A has shape \(2,\), not \(\)"),
+        ],
+    )
+    def test_a_monomial_stays_one(self, tmp_path, old, new, match):
+        "or a line that reads it could stop being a GP"
+        text = f"model P\n  L = 2 [m]\n  D [m]\n  floor: D >= L\n  {old}\n"
+        text += f"  x [m]\n  c: x >= A\n  minimize x*D\nmodel C extends P\n  override {new}\n"
+        if new == "A [m]":
+            text += "  a: A >= L\n"
+        if match is None:
+            assert cost(build(tmp_path, text, "C")) > 0
+            return
+        with pytest.raises(GPMError, match=match) as err:
+            build(tmp_path, text, "C")
+        assert err.value.line == 10
+
+    @pytest.mark.parametrize("old", ["1/n", "v[n]"])
+    def test_a_replaced_line_need_not_hold_in_the_child(self, tmp_path, old):
+        text = f"model P\n  param n: integer = 1\n  v = [1, 2]\n  a [-] = {old}\n  x\n"
+        text = text.replace("a [-] = 1/n", "a = 1/n")
+        text += "  c: x >= a\n  minimize x\nmodel C extends P\n  override a = 4\n"
+        n = {"1/n": 0, "v[n]": 5}[old]
+        text += f"  override param n: integer = {n}\n"
+        assert cost(build(tmp_path, text, "C")) == pytest.approx(4)
+
+    def test_an_index_out_of_bounds_names_its_line(self, tmp_path):
+        text = "model A\n  v = [1, 2]\n  x\n  c: x >= v[5]\n  minimize x\n"
+        with pytest.raises(GPMError, match="main.gpm:4: index 5 is out of bounds"):
+            build(tmp_path, text)
+
+    @pytest.mark.parametrize("path", ["sub.A", "subs[0].A", "sub.B[0]"])
+    def test_a_set_never_reaches_a_variable_by_its_other_name(self, tmp_path, path):
+        text = "model S\n  D(2) [m]\n  A [m]\n  a: A >= 1 [m]\n  d: D >= A\n"
+        text += "  B [m] = D\n  E [m]\n  e: E >= A\n"
+        text += "model T extends S\n  override A [m] = E\n  override e: E >= 1 [m]\n"
+        text += "model C\n  sub = T()\n  subs(2) = T()\n  minimize sub.E\n"
+        text += f"  {path} = 5 [m]\n"
+        with pytest.raises(GPMError, match="is an expression: set its inputs") as err:
+            build(tmp_path, text, "C")
+        assert err.value.line == 16
+
+    def test_a_name_that_is_also_an_interface_is_refused(self, tmp_path):
+        text = "interface Skin\n  W: force\nmodel A\n  Skin [N]\n"
+        text += "  c: Skin >= 1 [N]\n  minimize Skin\n"
+        with pytest.raises(GPMError, match="Skin is an interface in main.gpm and a"):
+            build(tmp_path, text, "A")
+
+    def test_a_child_takes_no_name_its_parents_lines_read_as_a_model(self, tmp_path):
+        part = "model Skin\n  W [N]\n  c: W >= 1 [N]\n"
+        part += "model Wing\n  skin = Skin()\n  minimize skin.W\n"
+        main = 'import "part.gpm"\nmodel Child extends part::Wing\n  Skin [N]\n'
+        with pytest.raises(GPMError, match="3: Skin is a model in part.gpm and a name"):
+            build(tmp_path, main, part=part)
 
     def test_an_override_converts_units_of_the_same_dimensions(self, tmp_path):
         assert tank_cost(
@@ -1711,7 +1824,9 @@ class TestErrors:
               flow = Flow(part = parts)
               minimize flow.x
             """
-        with pytest.raises(GPMError, match="has type Part, and an array isn't one"):
+        with pytest.raises(
+            GPMError, match="Flow needs part: Part; Plant gives an array"
+        ):
             build(tmp_path, text, "Plant")
 
     @pytest.mark.parametrize("word", ["", "computed "])
@@ -1757,13 +1872,20 @@ class TestErrors:
 
     def test_an_argument_names_something_declared(self, tmp_path):
         with pytest.raises(GPMError, match="SphericalTank has no q to set"):
-            build(tmp_path, FIRST_LOOK.replace("p = p)", "p = p, q = 1)"),
-                  materials=MATERIALS)  # fmt: skip
+            build(
+                tmp_path,
+                FIRST_LOOK.replace("p = p)", "p = p, q = 1)"),
+                materials=MATERIALS,
+            )
 
     def test_an_expression_cant_be_set(self, tmp_path):
         with pytest.raises(GPMError, match="rho is an expression: set its inputs"):
-            build(tmp_path, FIRST_LOOK, settings={"rho": "2 [kg/m^3]"},
-                  materials=MATERIALS)  # fmt: skip
+            build(
+                tmp_path,
+                FIRST_LOOK,
+                settings={"rho": "2 [kg/m^3]"},
+                materials=MATERIALS,
+            )
 
 
 class TestZeros:
