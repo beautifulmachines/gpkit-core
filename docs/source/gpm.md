@@ -162,6 +162,12 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
 - **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
   array's elements.
 - **Setting a value on a path that doesn't exist is an error.** Setting never creates anything.
+- **A model sets values and choices only inside what it places,** at any depth, and never through a
+  use. Given `drag = Drag(wing = wing)`, write `wing.S = 5 [m^2]`, not `drag.wing.S = 5 [m^2]`.
+- **A model sets each thing at most once,** an argument included: `Tank(SF = 1.2)` and
+  `tank.SF = 1.4` in one model is an error, and so is setting a vector whole and one of its elements.
+- **A child's setting replaces its parent's, and a placing model's replaces any below it,** element
+  by element. With `x = [5, 5, 5]` set below, `x[0] = 1` above gives `[1, 5, 5]`.
 
 ### Arguments to a submodel
 
@@ -468,15 +474,14 @@ to solve, not how: sweeping a value is done on the compiled model, as for any gp
   file's folder: `{"Tank": "parts/tanks::Sphere"}`. It can be any file the load reads, whether or
   not the root's own file imports it.
 - **Name a model for what it is, never for its objective,** which is the easiest thing to change.
-- **Values work like gpkit substitutions.** Any variable, owned or used, can be given a value by
-  an enclosing model or a setting. That fixes a free variable, or replaces a default. Computed
+- **Values work like gpkit substitutions.** Any variable can be given a value by a model that places
+  its owner, or by a setting. That fixes a free variable, or replaces a default. Computed
   values and named expressions can't be set. A value of zero drops the terms it multiplies, as
   at a boundary.
 - **Neither side of a constraint may be zero.** A zero in the files or the settings, data or param,
   may drop some of a side's terms, never all of them: with `k = 0`, `D >= D_0 + k*V` is fine and
   `D >= k*V` is an error. A sweep or substitution made after the load may still pass through zero.
   A computed value is never zero: it must be positive.
-- **A vector takes values whole or by element,** not both.
 
 ## Checks
 

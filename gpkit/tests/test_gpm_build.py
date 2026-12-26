@@ -215,17 +215,26 @@ class TestDeclarations:
         text += "  floor: x >= 1 [m]\n"
         assert cost(build(tmp_path, text)) == pytest.approx(4, rel=1e-4)
 
-    def test_a_vector_takes_values_whole_or_by_element_not_both(self, tmp_path):
-        text = """\
-            model Chain
-              minimize sum(y)
-              x(3) [m]
-              y(3) [m]
-              x[0] = 1 [m]
-              step: y >= x + 1 [m]
-            """
-        with pytest.raises(GPMError, match="x takes values whole or by element"):
-            build(tmp_path, text, settings={"x": "[5, 5, 5] [m]"})
+    @pytest.mark.parametrize(
+        ("inner", "path", "value", "total"),
+        [
+            ("x = [5, 5, 5] [m]", "x[0]", "1 [m]", 14),
+            ("x = [5, 5, 5] [m]", "x[-1]", "1 [m]", 14),
+            ("x = [5, 5, 5] [m]", "x", "2 [m]", 9),
+            ("x[0] = 1 [m]", "x", "[5, 5, 5] [m]", 18),
+        ],
+    )
+    def test_each_element_takes_its_outermost_value(
+        self, tmp_path, inner, path, value, total
+    ):
+        text = "model Chain\n  x(3) [m]\n  y(3) [m]\n  step: y >= x + 1 [m]\n"
+        text += f"model Holder\n  chain = Chain()\n  chain.{inner}\n"
+        text += "model Top\n  holder = Holder()\n  minimize sum(holder.chain.y)\n"
+        path = f"holder.chain.{path}"
+        given = build(tmp_path, text, settings={path: value})
+        assert cost(given) == pytest.approx(total, rel=1e-4)
+        written = build(tmp_path, text + f"  {path} = {value}\n")
+        assert cost(written) == pytest.approx(total, rel=1e-4)
 
     @pytest.mark.parametrize(
         ("k", "value", "match"),
@@ -565,6 +574,117 @@ model Top
   total [m]
   sum: total >= store.part.x + sum(store.rod.x)
 """
+
+
+RODS = """\
+model Rod
+  param N: integer = 1
+  k = [1, 1]
+  x
+  c: x >= N*sum(k)
+model Rack
+  rods(2) = Rod()
+  minimize sum(rods.x)
+"""
+
+
+class TestWhichSettingWins:
+    "One model sets a thing once; a child's stands over its parent's, then outermost"
+
+    @pytest.mark.parametrize(
+        ("lines", "what"),
+        [
+            (["rods[0].N = 2", "rods[0].N = 3"], r"rods\[0\].N"),
+            (["rods[0].k = 2", "rods[0].k = 3"], r"rods\[0\].k"),
+            (["rods[0].k = [2, 2]", "rods[0].k[1] = 3"], r"rods\[0\].k\[1\]"),
+            (["rods[0].k[1] = 2", "rods[0].k[-1] = 3"], r"rods\[0\].k\[1\]"),
+            (["rods[1].k = 2", "rods[-1].k = 3"], r"rods\[1\].k"),
+        ],
+    )
+    def test_a_model_sets_a_thing_once(self, tmp_path, lines, what):
+        text = RODS + "".join(f"  {line}\n" for line in lines)
+        with pytest.raises(GPMError, match=f"{what}.* is set twice: line 9") as err:
+            build(tmp_path, text)
+        assert err.value.line == 10
+
+    @pytest.mark.parametrize("name", ["N", "k"])
+    def test_an_argument_is_a_setting(self, tmp_path, name):
+        text = RODS.replace("= Rod()", f"= Rod({name} = 2)")
+        text += f"  rods[0].{name} = 3\n"
+        with pytest.raises(GPMError, match=rf"rods\[0\].{name}.* is set twice"):
+            build(tmp_path, text)
+
+    def test_the_caller_sets_a_thing_once(self, tmp_path):
+        given = {"rods[0].k": "2", "rods[0].k[0]": "3"}
+        with pytest.raises(GPMError, match="is set twice: settings") as err:
+            build(tmp_path, RODS, settings=given)
+        assert "settings['rods[0].k[0]']" in str(err.value)
+
+    def test_a_model_nothing_places_is_checked(self, tmp_path):
+        text = RODS + "model Other\n  rod = Rod()\n  rod.N = 2\n  rod.N = 3\n"
+        with pytest.raises(GPMError, match="rod.N is set twice"):
+            build(tmp_path, text, "Rack")
+
+    @pytest.mark.parametrize("name", ["N", "k"])
+    @pytest.mark.parametrize("parent", ["Rod({} = 2)", "Rod()\n  rod.{} = 2"])
+    @pytest.mark.parametrize("child", ["rod.{} = 3", "override rod = Rod({} = 3)"])
+    def test_a_childs_setting_replaces_its_parents(self, tmp_path, name, parent, child):
+        text = RODS + f"model P\n  rod = {parent.format(name)}\n"
+        text += f"model C extends P\n  {child.format(name)}\n  minimize rod.x\n"
+        assert cost(build(tmp_path, text, "C")) == pytest.approx(6)
+
+    def test_a_placing_model_stands_over_a_child(self, tmp_path):
+        text = RODS + "model P\n  rod = Rod()\n  rod.k = 2\n"
+        text += "model C extends P\n  rod.k = 3\n"
+        text += "model Top\n  c = C()\n  c.rod.k[0] = 5\n  minimize c.rod.x\n"
+        assert cost(build(tmp_path, text, "Top")) == pytest.approx(8)
+
+
+class TestSettingThroughAUse:
+    "A model sets values only inside what it places."
+
+    TEXT = """\
+        model Wing
+          param N: integer = 1
+          S = 2
+        model Drag
+          uses wing: Wing
+          uses d: dimensionless
+          F
+          c: F >= wing.S*wing.N*d
+        model Top
+          wing = Wing()
+          d = 3
+          drag = Drag(wing = wing, d = d)
+          minimize drag.F
+        """
+
+    @pytest.mark.parametrize(
+        ("path", "use"),
+        [
+            ("drag.d", "drag.d"),
+            ("drag.wing.S", "drag.wing"),
+            ("drag.wing.N", "drag.wing"),
+        ],
+    )
+    def test_from_above(self, tmp_path, path, use):
+        text = textwrap.dedent(self.TEXT)
+        assert cost(build(tmp_path, text)) == pytest.approx(6)
+        with pytest.raises(GPMError, match=f"{use} is a use: set what is bound"):
+            build(tmp_path, text + f"  {path} = 5\n")
+        with pytest.raises(GPMError, match=f"{use} is a use: set what is bound"):
+            build(tmp_path, text, settings={path: "5"})
+
+    def test_a_model_nothing_places_is_checked(self, tmp_path):
+        text = textwrap.dedent(self.TEXT)
+        text += "model Other\n  uses wing: Wing\n  wing.S = 5\n"
+        with pytest.raises(GPMError, match="wing is a use: set what is bound"):
+            build(tmp_path, text, "Top")
+
+    def test_a_part_by_another_name(self, tmp_path):
+        text = textwrap.dedent(self.TEXT) + "  same = wing\n  same.S = 5\n"
+        with pytest.raises(GPMError, match="same is another name for a part"):
+            build(tmp_path, text)
 
 
 class TestPaths:
