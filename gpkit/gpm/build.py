@@ -62,6 +62,7 @@ from .parse import (
     Param,
     Quantity,
     Set,
+    Statement,
     Use,
     Var,
     is_numeric,
@@ -272,7 +273,7 @@ class _Def:
             self.check_sizes()
         else:
             self.check_implements()
-        _ = self.defaults
+        _ = self.alone, self.defaults  # alone, no path is set twice
 
     def check_sizes(self):
         """Each size this interface lists reads only names it lists, which a model that
@@ -338,6 +339,10 @@ class _Def:
                 self.read(tree, s)
         if placing:
             self.check_placing(s)
+        if isinstance(s, Set):
+            why = _not_placed(s.target, self, lambda part: self.read(part, s))
+            if why:
+                raise self.error(why, s)
 
     def check_placing(self, s):
         "The submodel s places is given each use it has, of its type, by name."
@@ -499,19 +504,19 @@ def _merge(definition, lines):
     """definition's own lines merged by name over inherited lines.
 
     A line reusing an inherited name must override it, keeping what it replaces;
-    override group.label replaces one member of a group. The definition's Set lines
-    come first, so where both it and its parent set one path, it wins. Its
-    objective, if it states one, stands in place of an inherited one.
+    override group.label replaces one member of a group. Its Set lines join the
+    parent's, and which wins is settled as they are applied. Its objective, if it
+    states one, stands in place of an inherited one.
     """
     named = _named(lines)
     declared = named | _named(definition.model.body)
-    sets, own_sets = [s for s in lines if isinstance(s, Set)], []
+    sets = [s for s in lines if isinstance(s, Set)]
     objective = [s for s in lines if isinstance(s, Objective)]
     own, own_objective = set(), []
     nothing = f"nothing in {definition.model.extends}" if lines else "nothing"
     for s in definition.model.body:
         if isinstance(s, Set):
-            own_sets.append(s)
+            sets.append(s)
             continue
         if isinstance(s, Objective):
             if own_objective:
@@ -546,7 +551,7 @@ def _merge(definition, lines):
         if old is not None:
             _check_replacement(old, s, declared, definition.module.sources)
         named[s.name] = s
-    return (*objective, *own_sets, *sets, *named.values())
+    return (*objective, *sets, *named.values())
 
 
 def _agreed(interfaces):
@@ -916,6 +921,42 @@ def _names(node):
     return (*head, f"{last}[{ast.unparse(node.slice)}]")
 
 
+def _not_placed(target, definition, read):
+    """Why a model of this definition can't set target, or None if it can: each part
+    on the way is one a model places, and what is set is its own, not a use or an
+    expression. read gives the part a path names, which has a definition."""
+    last = target.value if isinstance(target, ast.Subscript) else target
+    node = last
+    while node is not None:
+        if isinstance(node, ast.Subscript):
+            node = node.value
+            continue
+        if isinstance(node, ast.Name):
+            name, owner, above = node.id, definition, None
+        else:
+            name, above = node.attr, node.value
+            owner = getattr(read(above), "definition", None)
+        kind = owner.kind(name) if owner else None
+        shown = ast.unparse(node)
+        if kind == "use":
+            return f"{shown} is a use: set what is bound to it"
+        if kind == "expression" and node is last:
+            return f"{name} is an expression: set its inputs"
+        if kind == "expression":
+            return f"{shown} is another name for a part: use the path it is placed at"
+        node = above
+    return None
+
+
+class _Setter(NamedTuple):
+    "A line that sets a value or a choice, and the scope it is a line of."
+
+    # lowest wins: how deep its scope is, then how far up `extends` its model is
+    rank: tuple
+    scope: "_Scope"
+    line: Statement
+
+
 class _Reading:
     "A scope as one of its lines reads it: the scope's names, then the line's file's."
 
@@ -942,6 +983,11 @@ class _Array:
 
     def __init__(self, elements):
         self.elements = elements
+
+    @property
+    def definition(self):
+        "The definition its elements share, or None if it has none."
+        return self.elements[0].definition if self.elements else None
 
     def __len__(self):
         return len(self.elements)
@@ -988,10 +1034,10 @@ class _Scope:
 
     def __init__(self, definition, path, args, shared, at=None):
         """shared is (values, chosen, settings), one of each for the whole problem:
-        values set from above, by key; each Set line by the full path it targets;
-        and where each value or param choice that won was set, by path.
+        the value set on each key; each _Setter, by rank, of each param's or Set
+        line's full path and of each key; and the (path, line) that won for each.
 
-        at holds the line each argument was written in, None for a model alone."""
+        at holds each argument's _Setter, None for a model alone."""
         self.definition, self.path, self.args = definition, path, args
         self.alone = at is None
         self.above = (definition,)  # it, below each model it is placed in
@@ -1009,8 +1055,8 @@ class _Scope:
         for s in definition.body():
             if isinstance(s, Objective):
                 self.objective_line = s
-            elif isinstance(s, Set):  # the outermost setter wins: it is created first
-                self.chosen.setdefault((*path, *_names(s.target)), (self, s))
+            elif isinstance(s, Set):
+                self.choose((*path, *_names(s.target)), self.setter(s))
                 self.sets.append(s)
         for name, s in _fraction_names(definition.body()):
             if self.statements[name] is not s:
@@ -1020,6 +1066,26 @@ class _Scope:
         "An error at statement s, naming its file, its line and this scope's path."
         where = f" (in {'.'.join(self.path)})" if self.path else ""
         return s.error(message + where)
+
+    def setter(self, line):
+        """line, one of this scope's, as what sets a value or a choice. load's caller's
+        is written in no model, and stands over the model's own."""
+        models = [d.model for d in (self.definition, *self.definition.ancestors())]
+        wrote = [i for i, m in enumerate(models) if any(s is line for s in m.body)]
+        return _Setter((len(self.path), *(wrote or [-1])), self, line)
+
+    def choose(self, what, setter):
+        """Whether setter's is the one that stands, of those met so far, on what: a full
+        path or a variable's key. One model sets a thing at most once."""
+        given = self.chosen.setdefault(what, {})
+        if setter.rank in given:
+            other = given[setter.rank].line
+            name = ".".join(what) if isinstance(what, tuple) else what.ref
+            where = f"line {other.line}" if other.line else other.file
+            message = f"{name.partition('#')[0]} is set twice: {where} sets it too"
+            raise setter.scope.error(message, setter.line)
+        given[setter.rank] = setter
+        return setter.rank == min(given)
 
     def reading(self, s):
         "This scope as statement s reads it: its names, then those of s's file."
@@ -1059,11 +1125,16 @@ class _Scope:
     def param(self, s):
         """A param's value, of its type: set by path from above, an argument, or its
         default."""
-        if (setter := self.chosen.get((*self.path, s.name))) is not None:
-            scope, at = setter
-            value = scope.eval(at.expr, at)
-        elif s.name in self.args:
-            value, at = self.args[s.name], self.at[s.name]
+        path, argument = (*self.path, s.name), self.at.get(s.name)
+        if argument is not None:
+            self.choose(path, argument)
+        if setters := self.chosen.get(path):
+            setter = setters[min(setters)]
+            at = setter.line
+            if setter is argument:
+                value = self.args[s.name]
+            else:
+                value = setter.scope.eval(at.expr, at)
         else:
             value, at = self.eval(s.default, s), None
         if not getattr(value, "vks", None):  # gpkit holds 2*pi as a constant
@@ -1076,7 +1147,7 @@ class _Scope:
             message = f"param {s.name} takes a model, and {shown} is an interface"
             raise self.error(message, at or s)
         if at is not None:
-            self.settings[".".join((*self.path, s.name))] = at
+            self.settings[path] = (".".join(path), at)
         return value
 
     def resolve(self, s):
@@ -1097,7 +1168,7 @@ class _Scope:
                     return wanted.alone
                 e = self.error(f"uses {s.name} is never bound", s)
                 raise _Unbound(e.message, e.file, e.line)
-            value, at = self.args[s.name], self.at[s.name]
+            value, at = self.args[s.name], self.at[s.name].line
             if isinstance(wanted, _Def):  # what placed this checked it: see child
                 if not self.path:  # load's caller has no submodel to give a root
                     raise self.error(_misfit(s, wanted, None, value), at)
@@ -1111,7 +1182,7 @@ class _Scope:
     def check_type(self, use, value):
         """A value use is bound to variables, or expressions of them, of its shape and
         dimensions, or errs where given."""
-        at, shape = self.at[use.name], self.declared_shape(use)
+        at, shape = self.at[use.name].line, self.declared_shape(use)
         if not all(isinstance(v, Signomial) and v.vks for v in np.ravel(value)):
             message = f"uses {use.name} takes a variable or an expression of them,"
             message += " not a number or a guess: declare a variable and pass it"
@@ -1163,7 +1234,7 @@ class _Scope:
             return self.data(s, s)
         if s.name in self.args:  # at the line that gave it, not this one
             message = f"{s.name} is an expression: set its inputs"
-            raise self.error(message, self.at[s.name])
+            raise self.error(message, self.at[s.name].line)
         return self.stated(s, self.eval(s.expr, s))
 
     def data(self, s, written):
@@ -1204,10 +1275,7 @@ class _Scope:
             raise self.error(str(e), s) from None
 
     def value(self, key):
-        "key's value: one set on it or its whole vector, else its own; None if free."
-        if key.veckey in self.values:
-            whole = self.values[key.veckey]
-            return whole[key.idx] if getattr(whole, "shape", None) else whole
+        "key's value: one set on it, else its own; None if free."
         return self.values.get(key, key.value)
 
     def fixed(self, key):
@@ -1291,53 +1359,39 @@ class _Scope:
         A param it names was chosen as its scope resolved, matched by the path as
         written, before any scope it passes through existed.
         """
-        name = getattr(s.target, "id", None)  # a setting on the root's own param
-        if isinstance(self.statements.get(name), Param):
-            return
+        why = _not_placed(s.target, self.definition, lambda part: self.eval(part, s))
+        if why:  # the parts chosen may differ from the types checked
+            raise self.error(why, s)
         if isinstance(s.target, ast.Attribute):
             owner, name = self.eval(s.target.value, s), s.target.attr
             statements = owner.statements if isinstance(owner, _Scope) else {}
             if isinstance(statements.get(name), Param):
-                if (*owner.path, name) in self.chosen:
+                setters = self.chosen.get((*owner.path, name), {}).values()
+                if any(setter.line is s for setter in setters):
                     return
-                if owner.path[: len(self.path)] != self.path:
-                    raise self.error(f"{name} is set from above, where it's placed", s)
                 path = ".".join((*owner.path[len(self.path) :], name))
                 raise self.error(f"set param {name} by its path: {path}", s)
-        self.check_settable(s)
-        self.set(self.eval(s.target, s), self.eval(s.expr, s), s, s)
+        self.set(self.eval(s.target, s), self.eval(s.expr, s), s, self.setter(s))
 
-    def check_settable(self, s):
-        """What s sets isn't a named expression, which may be another name for a
-        variable: setting it would set that one."""
-        target = s.target.value if isinstance(s.target, ast.Subscript) else s.target
-        if isinstance(target, ast.Attribute):
-            owner, name = self.eval(target.value, s), target.attr
-            if (
-                isinstance(owner, _Scope)
-                and owner.definition.kind(name) == "expression"
-            ):
-                raise self.error(f"{name} is an expression: set its inputs", s)
-
-    def set(self, target, value, s, at):
-        """A value set from above on one of the problem's variables, at statement s,
-        written at line `at`. The outermost is set last, so where it was set is kept."""
+    def set(self, target, value, s, setter):
+        """A value setter gives one of the problem's variables, element by element,
+        with errors told at statement s."""
         if not hasattr(target, "key"):
             raise self.error("a value is set only on a variable", s)
         if callable(target.key.value):  # a Formula, or one element of its vector
             raise self.error(f"{target.key.name} is computed: set its inputs", s)
         if getattr(value, "vks", None) or isinstance(value, _Scope | _Def | _Module):
             raise self.error(f"{target.key.name} takes a fixed value, not {value}", s)
-        key = target.key
-        if key.veckey in self.values or any(k.veckey == key for k in self.values):
-            raise self.error(
-                f"{key.name} takes values whole or by element, not both", s
-            )
-        if np.shape(value) not in ((), np.shape(target)):
-            message = f"{key.name} has shape {np.shape(target)}"
-            raise self.error(f"{message}, not {np.shape(value)}", at)
-        self.values[key] = getattr(value, "value", value)
-        self.settings[key.ref] = at
+        shape = np.shape(target)
+        if np.shape(value) not in ((), shape):
+            message = f"{target.key.name} has shape {shape}, not {np.shape(value)}"
+            raise self.error(message, setter.line)
+        values = np.broadcast_to(np.asarray(value, dtype=object), shape)
+        for element, v in zip(np.ravel(target), values.flat):
+            if self.choose(element.key, setter):
+                v = _plain(v)
+                self.values[element.key] = getattr(v, "value", v)
+                self.settings[element.key] = (target.key.ref, setter.line)
 
     def place(self, s, definition):
         """A submodel this scope places, or an array of them, its arguments read here.
@@ -1375,7 +1429,7 @@ class _Scope:
         arguments given element by element, so their written paths aren't theirs."""
         if why := _loop(definition, self.above):
             raise self.error(why, s)
-        at = dict.fromkeys(args, s)
+        at = dict.fromkeys(args, self.setter(s))
         child = _Scope(definition, (*self.path, name), args, self.shared, at)
         child.above = (*self.above, definition)
         for use in definition.names.values():
@@ -1441,7 +1495,7 @@ class _Scope:
         self.check_kept()
         for child in self.children.values():
             child.finish()
-        for s in reversed(self.sets):  # the outermost value wins: it is written last
+        for s in self.sets:
             self.apply(s)
 
     def check_kept(self):
@@ -1699,10 +1753,11 @@ def _problem(module, root_def, files, settings):
         if why := root_def.unsettable(name):
             raise s.error(why)
     args = {name: _argument(module, s) for name, s in at.items()}
-    root = _Scope(root_def, (), args, ({}, {}, {}), at)
+    root = _Scope(root_def, (), args, ({}, {}, {}), {})
+    root.at.update((name, root.setter(s)) for name, s in at.items())
     sets = [s for s in given if isinstance(s, Set)]
-    for s in sets:  # the caller's are outermost, and the last setter wins
-        root.chosen[_names(s.target)] = (root, s)
+    for s in sets:
+        root.choose(_names(s.target), root.setter(s))
     objective = root.objective_line
     for s in given:
         if isinstance(s, Objective):
@@ -1744,8 +1799,9 @@ class _Source:
       choices
     - consts, by ref, "file::name": [file, line]
     - settings, by the path each value or param choice sets: [file, line] of
-      the one that won. They describe the files: a value changed after the
-      load, by apply_subs or free, shows in substitutions and kind, not here
+      the one that won, a vector element's over its whole vector's. They
+      describe the files: a value changed after the load, by apply_subs or
+      free, shows in substitutions and kind, not here
 
     A node adds definition, params (the model each model param chose), bindings
     (each use's variable ref, submodel path, or the written path of an
@@ -1786,7 +1842,7 @@ class _Source:
             for m in self.modules
             for c in m.file.consts
         }
-        settings = {path: self.where(s) for path, s in root.settings.items()}
+        settings = {path: self.where(s) for path, s in root.settings.values()}
         for name, value in (("consts", consts), ("settings", settings)):
             if value:
                 section[name] = value

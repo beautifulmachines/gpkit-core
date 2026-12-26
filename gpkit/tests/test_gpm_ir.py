@@ -319,7 +319,7 @@ class TestSettingsAndBindings:
     def test_the_outermost_setting_wins(self, tmp_path):
         text = FIRST_LOOK.replace(
             "  tank = Tank(V = V, p = p)\n",
-            "  tank = Tank(V = V, p = p, SF = 1.2)\n  tank.SF = 1.4\n",
+            "  tank = Tank(V = V, p = p)\n  tank.SF = 1.4\n",
         )
         settings = build(tmp_path, text, materials=MATERIALS).to_ir()["gpm"]["settings"]
         assert settings["tank.SF"] == ["main.gpm", line_of(text, "tank.SF = 1.4")]
@@ -328,6 +328,16 @@ class TestSettingsAndBindings:
         model = build(tmp_path, text, "Top", materials=MATERIALS)
         settings = model.to_ir()["gpm"]["settings"]
         assert settings["store.tank.SF"] == ["main.gpm", line_of(text, "store.tank")]
+
+    def test_an_element_set_above_its_vector(self, tmp_path):
+        text = "model A\n  x(2)\n  y\n  c: y >= sum(x)\n"
+        text += "model B\n  a = A()\n  a.x = [1, 2]\n"
+        text += "model C\n  b = B()\n  b.a.x[0] = 3\n  minimize b.a.y\n"
+        settings = build(tmp_path, text).to_ir()["gpm"]["settings"]
+        assert settings == {
+            "b.a.x[0]#2": ["main.gpm", line_of(text, "b.a.x[0]")],
+            "b.a.x#2": ["main.gpm", line_of(text, "a.x = [1, 2]")],
+        }
 
     def test_an_imported_file_outside_the_loaded_files_folder(self, tmp_path):
         (tmp_path / "lib").mkdir()
