@@ -237,6 +237,25 @@ class TestSlots:
         joined = text.replace("Lifts + Holds\n  h", "Lifts + Plain\n  h")
         errs(tmp_path, joined, "Plain is a model, not an interface", "Good")
 
+    @pytest.mark.parametrize("line", ["c: x >= k.N", "k.N = 7"])
+    def test_a_use_is_not_read_or_set_through_a_slot(self, tmp_path, line):
+        text = """\
+        interface Case
+          uses N: dimensionless
+        model Maneuver implements Case
+          uses N: dimensionless
+        model Root
+          param K: Case = Maneuver
+          N = 5
+          x
+          minimize x
+          k = K(N = N)
+          floor: x >= N
+        """
+        assert cost(build(tmp_path, text)) == pytest.approx(5)
+        text = text.replace("floor: x >= N", f"floor: x >= N\n          {line}")
+        errs(tmp_path, text, "k.N is a use Case lists: read what is bound", line=12)
+
     def test_a_default_that_reads_a_listed_param(self, tmp_path):
         text = """\
         interface Sized
