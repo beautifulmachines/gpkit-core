@@ -361,9 +361,14 @@ names are resolved, so the parent's constraints see the child's declarations.
 - A child changes a parent's declaration or constraint only with `override`.
 - `override` with no matching parent name is an error, and so is reusing a parent's name without
   `override`.
-- A replacement keeps the kind, dimensions and shape. A param's states its type again, and may
-  narrow it: `override param Tank: WeldedTank = WeldedTank`, or `integer` for `number`. So may a
-  submodel's use: `override uses wing: RectangularWing`.
+- A value keeps its dimensions, shape and growth allowance, and may change its form: a free variable,
+  data, a named expression and a computed value may replace one another. So `override A [m^2] = D^2`
+  may replace a free `A [m^2]`.
+- A variable or a monomial stays a monomial, so every line that reads it stays a GP. To put a sum
+  there, declare the variable and write a `tight` constraint on it. A sum may replace a sum.
+- A param, a submodel's use and a placed submodel keep their type or narrow it:
+  `override param Tank: WeldedTank = WeldedTank`, `override uses wing: RectangularWing`, or
+  `override wall = SteelWall()` where `SteelWall` extends the wall it replaces.
 - A child takes its parent's uses and adds none, so whatever places the parent can place the child.
   A family's top declares every use any member needs.
 - An override replaces one line and nothing else. A value only the replaced line read stays in the
@@ -502,13 +507,14 @@ its submodels' types declare. An error anywhere stops the load, naming the file 
 Building a model is an error, with a message that names the file, line and path, when:
 
 - a name is claimed twice in one scope, or is a reserved word;
-- a line reads a name that is both its model's and a const in the line's file;
+- a line reads a name that is both its model's and a const, model or interface in the line's file;
 - units are missing their brackets, don't follow a number, or don't balance;
 - a use's type names a unit, or an expression's dimensions don't match its stated units;
 - an exponent that isn't a plain number has a base with dimensions;
 - a signomial constraint has no guess, or is an equality;
 - a constraint outside a group has no label;
-- a child reuses a parent's name without `override`, or `override` matches nothing;
+- a child reuses a parent's name without `override`, or `override` matches nothing, or changes a
+  type or shape, or puts a sum where a monomial was;
 - a use states no type, or a child adds one;
 - a use is left unbound, or is given a number, a guess, a value of other dimensions or shape, or a
   submodel that isn't of its type;

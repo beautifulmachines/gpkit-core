@@ -71,18 +71,26 @@ from .parse import (
 
 _RELATIONS = {ast.LtE: operator.le, ast.GtE: operator.ge, ast.Eq: operator.eq}
 _OP_NAMES = {
-    ast.Add: "add", ast.Sub: "sub", ast.Mult: "mul", ast.Div: "div", ast.Pow: "pow"
-}  # fmt: skip
+    ast.Add: "add",
+    ast.Sub: "sub",
+    ast.Mult: "mul",
+    ast.Div: "div",
+    ast.Pow: "pow",
+}
 # what a GP expression may apply; a computed value's may also subtract, and FUNCTIONS
 _OPS = {
-    "add": operator.add, "mul": operator.mul, "div": operator.truediv,
-    "pow": operator.pow, "neg": operator.neg, "index": operator.getitem,
+    "add": operator.add,
+    "mul": operator.mul,
+    "div": operator.truediv,
+    "pow": operator.pow,
+    "neg": operator.neg,
+    "index": operator.getitem,
     "sum": operator.methodcaller("sum"),
-}  # fmt: skip
+}
 _BUILTINS = {"pi": pi}
 _PATHS = (ast.Name, ast.Attribute, ast.Subscript)
 # what an expression that can't be evaluated raises, to be told with its line
-_MATH_ERRORS = (ArithmeticError, AttributeError, TypeError, ValueError)
+_MATH_ERRORS = (ArithmeticError, AttributeError, LookupError, TypeError, ValueError)
 # built-in; any other call places
 _CALLS = {"linspace", "sum", "guess", "exp_guess", *FUNCTIONS}
 
@@ -220,7 +228,7 @@ class _Def:
                 self.merged = _agreed(self.interfaces)
             else:
                 self.merged = _merge(self, ancestors[0].body() if ancestors else ())
-            _check_consts(self, self.merged)
+            _check_names(self, self.merged)
         return self.merged
 
     @cached_property
@@ -250,12 +258,13 @@ class _Def:
 
         It follows types, not what is placed, so it costs the same however many
         submodels a line places."""
-        lines = self.body()
         for s in self.model.body:
             if isinstance(s, Param) and isinstance(self.module.names.get(s.name), _Def):
                 raise s.error(
                     f"{s.name} is defined in this file: name the param for its role"
                 )
+        lines = self.body()
+        self.check_parts()  # before the inherited lines that read them
         for s in lines:
             for line in (s, *getattr(s, "members", ())):
                 self.check_line(line)
@@ -294,6 +303,25 @@ class _Def:
                     why = str(e)
                 if why:
                     raise self.error(f"{claim}, so {name} {why}", have)
+
+    def check_parts(self):
+        """Each submodel this model overrides stays one, or an array of as many, of the
+        type it replaces or a narrower one; and no value becomes a submodel."""
+        for s in self.model.body:
+            if not (isinstance(s, Assign) and s.override):
+                continue
+            old, new = self.parent().declares(s.name), self.declares(s.name)
+            if not isinstance(old, _Part):
+                if isinstance(new, _Part):
+                    raise s.error(f"override {s.name} must be a variable")
+                continue
+            if not (isinstance(new, _Part) and _fits(new.definition, old.definition)):
+                kind = old.definition.model.name
+                raise s.error(
+                    f"override {s.name} must have type {kind}, or a narrower one"
+                )
+            if _text(self.parent().names[s.name].count) != _text(s.count):
+                raise s.error(f"override {s.name} must have the same shape")
 
     def error(self, message, s):
         "An error in line s, naming this model too if it inherits the line."
@@ -538,21 +566,25 @@ def _agreed(interfaces):
     return tuple(lines.values())
 
 
-def _check_consts(definition, lines):
-    """No line reads a name that is both the model's and a const in the line's file.
+def _check_names(definition, lines):
+    """No line reads a name that is both the model's and one its file defines.
 
     Either could be meant, and with extends the two may be written in different
-    files, neither of which shows the other's."""
-    declared = _declared(lines).keys()
+    files, neither of which shows the other's. The error is in definition's file:
+    at the line that reads the name, or else at the one that declares it."""
+    declared = _declared(lines)
     for s in lines:
         for line in (s, *getattr(s, "members", ())):
-            file = definition.module.sources[line.file]
-            for name in _reads(line) & declared:
-                if isinstance(file.names.get(name), Variable):
-                    raise line.error(
-                        f"{name} is a const in this file and a name in"
-                        f" {definition.model.name}: rename one"
-                    )
+            names = definition.module.sources[line.file].names
+            for name in sorted(_reads(line) & declared.keys() & names.keys()):
+                kind = "a const"
+                if isinstance(names[name], _Def):
+                    kind = "an interface" if names[name].model.interface else "a model"
+                here = line.file == definition.module.name
+                raise (line if here else declared[name]).error(
+                    f"{name} is {kind} in {line.file} and a name in"
+                    f" {definition.model.name}: rename one"
+                )
 
 
 def _reads(s):
@@ -562,13 +594,14 @@ def _reads(s):
 
 
 _KINDS = {
-    Var: "free", Use: "use", Param: "param", Constraint: "constraint", Group: "group",
+    Var: "free",
+    Use: "use",
+    Param: "param",
+    Constraint: "constraint",
+    Group: "group",
     Member: "variable",
-}  # fmt: skip
-_WORDS = {  # a kind as an error says it, where that differs
-    "free": "variable", "data": "variable",
-    "computed": "computed value", "expression": "named expression",
-}  # fmt: skip
+}
+_VALUED = ("free", "data", "computed", "expression")  # the kinds that have a value
 
 
 def _kind(s, named):
@@ -624,6 +657,11 @@ def _places(s):
     return call and getattr(s.expr.func, "id", None) not in _CALLS
 
 
+def _is_monomial(value):
+    "Whether value, element by element, is a monomial or a number."
+    return all(isinstance(v, Monomial | Numbers) for v in np.ravel(value))
+
+
 def _type_of(value):
     """The type of what a param holds, or a size: a model is its own, and a number is
     an integer or a number. None for anything else, whose dimensions _unit gives."""
@@ -668,14 +706,14 @@ def _misfit(use, wanted, given, shown):
 
 
 def _mismatch(old, new, named, sources):
-    """Why new can't stand where old is, or None: it has old's kind, where data and
-    a free variable are both variables, its type, or a narrower one, and its shape.
-    A variable an interface lists may be any kind that has a value."""
-    kind, given = (_WORDS.get(k, k) for k in (_kind(old, named), _kind(new, named)))
-    valued = ("variable", "computed value", "named expression")
-    if kind != given and not (isinstance(old, Member) and given in valued):
+    """Why new can't stand where old is, or None: it has old's kind, where anything
+    with a value may replace anything else with one, its type, or a narrower one, and
+    its shape. Whether a value stays a monomial is known once it is built."""
+    kind, given = _kind(old, named), _kind(new, named)
+    kind, given = ("variable" if k in _VALUED else k for k in (kind, given))
+    if kind != given:
         return f"must be a {kind}"
-    if kind not in (*valued, "use", "param"):
+    if kind not in ("variable", "use", "param"):
         return None
     was = _type(old, named, sources)
     if not _fits(_type(new, named, sources), was):
@@ -1060,14 +1098,9 @@ class _Scope:
                 e = self.error(f"uses {s.name} is never bound", s)
                 raise _Unbound(e.message, e.file, e.line)
             value, at = self.args[s.name], self.at[s.name]
-            if isinstance(wanted, _Def):  # a choice may need more than its type does
-                given, shown = None, value
-                if isinstance(value, _Scope):
-                    given, shown = _Part(value.definition), ".".join(value.path)
-                elif isinstance(value, _Array):
-                    shown = "an array"
-                if why := _misfit(s, wanted, given, shown):
-                    raise self.error(why, at)
+            if isinstance(wanted, _Def):  # what placed this checked it: see child
+                if not self.path:  # load's caller has no submodel to give a root
+                    raise self.error(_misfit(s, wanted, None, value), at)
                 return value
             if not self.path:  # load's caller gives a root's use a number
                 value = self.data(s, at)
@@ -1271,7 +1304,20 @@ class _Scope:
                     raise self.error(f"{name} is set from above, where it's placed", s)
                 path = ".".join((*owner.path[len(self.path) :], name))
                 raise self.error(f"set param {name} by its path: {path}", s)
+        self.check_settable(s)
         self.set(self.eval(s.target, s), self.eval(s.expr, s), s, s)
+
+    def check_settable(self, s):
+        """What s sets isn't a named expression, which may be another name for a
+        variable: setting it would set that one."""
+        target = s.target.value if isinstance(s.target, ast.Subscript) else s.target
+        if isinstance(target, ast.Attribute):
+            owner, name = self.eval(target.value, s), target.attr
+            if (
+                isinstance(owner, _Scope)
+                and owner.definition.kind(name) == "expression"
+            ):
+                raise self.error(f"{name} is an expression: set its inputs", s)
 
     def set(self, target, value, s, at):
         """A value set from above on one of the problem's variables, at statement s,
@@ -1332,15 +1378,31 @@ class _Scope:
         at = dict.fromkeys(args, s)
         child = _Scope(definition, (*self.path, name), args, self.shared, at)
         child.above = (*self.above, definition)
+        for use in definition.names.values():
+            if isinstance(use, Use) and (why := self.lacks(definition, use, args)):
+                kind = getattr(use.type, "text", use.type)
+                needs = f"{definition.model.name} needs {use.name}: {kind}"
+                raise self.error(f"{needs}; {self.definition.model.name} {why}", s)
         for kw in s.expr.keywords:
-            # an override may have placed a model unlike the one s was checked against
-            if why := definition.unsettable(kw.arg):
-                raise self.error(why, s)
             if isinstance(child.statements[kw.arg], Use):
                 written = None if kw.arg in each else kw.value
                 child.bindings[kw.arg] = self.bound(args[kw.arg], written)
         self.children[name] = child
         return child
+
+    def lacks(self, definition, use, args):
+        """Why args don't give use what it needs, or None: a choice may need more than
+        the type its placement was checked against."""
+        if use.name not in args:
+            return "doesn't give it"
+        wanted, value = _stated_type(use, definition.module.sources), args[use.name]
+        if not isinstance(wanted, _Def):
+            return None  # its shape and dimensions are checked as it is read
+        if isinstance(value, _Array):
+            return "gives an array"
+        if _fits(value.definition, wanted):
+            return None
+        return f"gives {value.definition.model.name}"
 
     def bound(self, value, written):
         """The path a use placed here is bound to: a submodel's or variable's own,
@@ -1376,29 +1438,50 @@ class _Scope:
         for name, s in self.statements.items():
             if not isinstance(s, Constraint | Group):
                 _ = self[name]
-        self.check_listed()
+        self.check_kept()
         for child in self.children.values():
             child.finish()
         for s in reversed(self.sets):  # the outermost value wins: it is written last
             self.apply(s)
 
-    def check_listed(self):
-        "Each variable an interface lists is a monomial, of the shape listed."
+    def check_kept(self):
+        """Each variable an interface lists is a monomial, and each value an override
+        replaces keeps its shape, and stays a monomial if it was one."""
         for d in self.definition.types:
-            for name, listed in d.names.items():
-                if not isinstance(listed, Member):
+            for name, old in d.names.items():
+                s = self.statements[name]
+                if old is s or d.kind(name) not in ("variable", *_VALUED):
+                    continue
+                if old.name != name:  # growth's fraction, a number of its own
+                    continue
+                try:
+                    shape, monomial = self.form(old)
+                except (
+                    GPMError
+                ):  # it has no value here: the child changed what it reads
                     continue
                 why, value = None, self[name]
-                if np.shape(value) != (shape := self.declared_shape(listed)):
+                if np.shape(value) != shape:
                     why = f"has shape {np.shape(value)}, not {shape}"
-                elif not all(isinstance(v, Monomial) for v in np.ravel(value)):
+                elif monomial and not _is_monomial(value):
                     why = (
                         "isn't a monomial: make it a variable, and write a tight"
                         " constraint on it"
                     )
                 if why:
-                    message = f"{d.model.name} lists {name}, which {why}"
-                    raise self.error(message, self.statements[name])
+                    listed = isinstance(old, Member)
+                    what = f"{d.model.name} lists {name}, which"
+                    what = what if listed else f"override {name}"
+                    raise self.error(f"{what} {why}", s)
+
+    def form(self, s):
+        "The shape of the value s declares, and whether it is a monomial."
+        if not isinstance(s, Assign):
+            return self.declared_shape(s), True
+        if s.computed:
+            return np.shape(self.formula(s).value), True
+        value = self.eval(s.expr, s)
+        return np.shape(value), _is_monomial(value)
 
     def constrain(self):
         "Read the constraints here and below, once every value is set."
