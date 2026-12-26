@@ -681,6 +681,18 @@ class TestSettingThroughAUse:
         with pytest.raises(GPMError, match="wing is a use: set what is bound"):
             build(tmp_path, text, "Top")
 
+    @pytest.mark.parametrize(
+        ("path", "why"),
+        [("ps.d[0]", "ps.d is a use"), ("ps.j[0]", "j is an expression")],
+    )
+    def test_across_an_array(self, tmp_path, path, why):
+        text = "model P\n  uses d: dimensionless\n  k = 1\n  j [-] = k\n  x\n"
+        text += "  c: x >= d*j\nmodel Top\n  d = 3\n  ps(2) = P(d = d)\n"
+        text += "  minimize sum(ps.x)\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(6)
+        with pytest.raises(GPMError, match=why):
+            build(tmp_path, text, settings={path: "5"})
+
     def test_a_part_by_another_name(self, tmp_path):
         text = textwrap.dedent(self.TEXT) + "  same = wing\n  same.S = 5\n"
         with pytest.raises(GPMError, match="same is another name for a part"):

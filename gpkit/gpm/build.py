@@ -933,13 +933,13 @@ def _not_placed(target, definition, read):
             continue
         if isinstance(node, ast.Name):
             name, owner, above = node.id, definition, None
-        else:  # an array of parts has no one definition, and set refuses it
+        else:
             name, above = node.attr, node.value
             owner = getattr(read(above), "definition", None)
         kind = owner.kind(name) if owner else None
         shown = ast.unparse(node)
         if kind == "use":
-            return f"{shown} is a use: set what is bound to it, where that is placed"
+            return f"{shown} is a use: set what is bound to it"
         if kind == "expression" and node is last:
             return f"{name} is an expression: set its inputs"
         if kind == "expression":
@@ -983,6 +983,11 @@ class _Array:
 
     def __init__(self, elements):
         self.elements = elements
+
+    @property
+    def definition(self):
+        "The definition its elements share, or None if it has none."
+        return self.elements[0].definition if self.elements else None
 
     def __len__(self):
         return len(self.elements)
