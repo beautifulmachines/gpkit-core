@@ -168,6 +168,10 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
   `tank.SF = 1.4` in one model is an error, and so is setting a vector whole and one of its elements.
 - **A child's setting replaces its parent's, and a placing model's replaces any below it,** element
   by element. With `x = [5, 5, 5]` set below, `x[0] = 1` above gives `[1, 5, 5]`.
+- **A value set on a variable must have the variable's dimensions.** A length takes `5 [m]` or
+  `5 [ft]`, but not `5 [kg]` or a plain `5`. Zero is no exception: `0 [m]`, not `0` or `0 [kg]`.
+  Only a dimensionless variable takes a plain number. As in data, a list's units follow it,
+  `[1, 2] [m]`, and the value is made of numbers and params: it reads no variable.
 
 ### Arguments to a submodel
 

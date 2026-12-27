@@ -45,7 +45,7 @@ from ..nomials import (
     guess,
 )
 from ..nomials.map import DIMLESS_QUANTITY
-from ..units import qty, units, ureg
+from ..units import qty, to_magnitude, units, ureg
 from ..util.small_classes import Numbers
 from ..varkey import growth_fraction_name
 from ..varmap import is_veckey
@@ -380,6 +380,10 @@ class _Def:
             return f"{name} is placed in {model}: it takes no value"
         return None
 
+    def evaluator(self, name):
+        "What reads an argument to name: a variable's value is read as data is."
+        return _Eval if isinstance(self.names[name], Use | Param) else _Number
+
     def declares(self, name):
         """What name, declared here, reads as: a _Part, a _Def for a param that chooses
         a model, a _Value, or None for a constraint."""
@@ -701,7 +705,7 @@ def _misfit(use, wanted, given, shown):
     if isinstance(given, _Part | _Def):
         return f"uses {use.name} takes a value, not {shown}"
     if isinstance(given, Variable):  # a const
-        given = _in_units(given.key.units)
+        given = _key_type(given.key)
     elif isinstance(given, _Value):
         given = given.dimensions()
     if isinstance(given, Dimensions) and given != wanted:
@@ -773,6 +777,11 @@ def _type(s, named, sources):
 def _in_units(units):
     "The type of a value shown in units."
     return Dimensions(f"[{units or '-'}]", qty(units).dimensionality)
+
+
+def _key_type(key):
+    "The type of a variable's value, by its key."
+    return _in_units(key.unitrepr if key.units else "")
 
 
 def _unit(value):
@@ -1012,8 +1021,6 @@ def _literal(node, names):
     if isinstance(node, Quantity):
         return _Number(names).visit(node.value), node.units
     value = _Number(names).visit(node)
-    if any(_read_variables(value)):
-        raise ValueError(f"a fixed value is made of numbers, not {ast.unparse(node)}")
     if isinstance(value, ureg.Quantity):
         return value.magnitude, f"{value.units:~}"
     return value, None
@@ -1371,7 +1378,8 @@ class _Scope:
                     return
                 path = ".".join((*owner.path[len(self.path) :], name))
                 raise self.error(f"set param {name} by its path: {path}", s)
-        self.set(self.eval(s.target, s), self.eval(s.expr, s), s, self.setter(s))
+        value = self.eval(s.expr, s, evaluator=_Number)
+        self.set(self.eval(s.target, s), value, s, self.setter(s))
 
     def set(self, target, value, s, setter):
         """A value setter gives one of the problem's variables, element by element,
@@ -1380,18 +1388,18 @@ class _Scope:
             raise self.error("a value is set only on a variable", s)
         if callable(target.key.value):  # a Formula, or one element of its vector
             raise self.error(f"{target.key.name} is computed: set its inputs", s)
-        if getattr(value, "vks", None) or isinstance(value, _Scope | _Def | _Module):
+        if isinstance(value, _Scope | _Def | _Module):
             raise self.error(f"{target.key.name} takes a fixed value, not {value}", s)
-        shape = np.shape(target)
+        key, shape = target.key, np.shape(target)
         if np.shape(value) not in ((), shape):
-            message = f"{target.key.name} has shape {shape}, not {np.shape(value)}"
+            message = f"{key.name} has shape {shape}, not {np.shape(value)}"
             raise self.error(message, setter.line)
-        values = np.broadcast_to(np.asarray(value, dtype=object), shape)
-        for element, v in zip(np.ravel(target), values.flat):
+        self.check_dimensions(key.name, value, _key_type(key), setter.line)
+        value = np.asarray(to_magnitude(key, value), dtype=object)
+        for element, v in zip(np.ravel(target), np.broadcast_to(value, shape).flat):
             if self.choose(element.key, setter):
-                v = _plain(v)
-                self.values[element.key] = getattr(v, "value", v)
-                self.settings[element.key] = (target.key.ref, setter.line)
+                self.values[element.key] = _plain(v)
+                self.settings[element.key] = (key.ref, setter.line)
 
     def place(self, s, definition):
         """A submodel this scope places, or an array of them, its arguments read here.
@@ -1399,7 +1407,10 @@ class _Scope:
         An argument to an array broadcasts over it as numpy does, the array's axis
         first: one with an axis more than its declaration has a value per element.
         """
-        args = {kw.arg: self.eval(kw.value, s) for kw in s.expr.keywords}
+        args = {
+            kw.arg: self.eval(kw.value, s, evaluator=definition.evaluator(kw.arg))
+            for kw in s.expr.keywords
+        }
         if s.count is None:
             return self.child(s.name, definition, args, s, ())
         n = self.size(s.count, s)
@@ -1480,10 +1491,11 @@ class _Scope:
             return ".".join((*self.path, node.id))
         return None
 
-    def eval(self, node, s, reading=_Reading):
+    def eval(self, node, s, reading=_Reading, evaluator=None):
         "node's value, read in this scope, for statement s."
+        names = reading(self, self.module.sources[s.file])
         try:
-            return _Eval(reading(self, self.module.sources[s.file])).visit(node)
+            return (evaluator or _Eval)(names).visit(node)
         except _MATH_ERRORS as e:
             raise self.error(str(e), s) from None
 
@@ -1707,10 +1719,10 @@ def _given(module, settings, files):
     return out
 
 
-def _argument(module, s):
+def _argument(module, root_def, s):
     "What setting s gives the root model, read where it was given."
     try:
-        return _Eval(module.sources[s.file]).visit(s.expr)
+        return root_def.evaluator(s.name)(module.sources[s.file]).visit(s.expr)
     except _MATH_ERRORS as e:
         raise s.error(str(e)) from None
 
@@ -1752,7 +1764,7 @@ def _problem(module, root_def, files, settings):
     for name, s in at.items():
         if why := root_def.unsettable(name):
             raise s.error(why)
-    args = {name: _argument(module, s) for name, s in at.items()}
+    args = {name: _argument(module, root_def, s) for name, s in at.items()}
     root = _Scope(root_def, (), args, ({}, {}, {}), {})
     root.at.update((name, root.setter(s)) for name, s in at.items())
     sets = [s for s in given if isinstance(s, Set)]
@@ -2032,11 +2044,22 @@ class _Eval(ast.NodeVisitor):
 
 
 class _Number(_Eval):
-    "Data's value: a number or a pint quantity, so that a zero keeps its units."
+    """A fixed value: a number or a pint quantity, so that a zero keeps its units. It
+    reads no variable, even one that cancels."""
 
     def visit_Name(self, node):
-        value = super().visit_Name(node)
+        value = self.checked(super().visit_Name(node), node)
         return math.pi if value is pi else value
+
+    def visit_Attribute(self, node):
+        return self.checked(super().visit_Attribute(node), node)
+
+    def checked(self, value, node):
+        "value, which node names, unless it is a variable or an expression of them."
+        if any(_read_variables(value)):
+            name = ast.unparse(node)
+            raise ValueError(f"a fixed value is made of numbers, not {name}")
+        return value
 
     def visit_Quantity(self, node):
         value = self.visit(node.value)
