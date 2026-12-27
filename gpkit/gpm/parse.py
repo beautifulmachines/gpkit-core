@@ -235,10 +235,12 @@ class Objective(Statement):
 
 @dataclass(frozen=True)
 class Import(Statement):
-    'import "path/x.gpm", whose definitions are x::Name; as name renames it.'
+    """import "path/x.gpm", whose definitions are x::Name; as name renames it. Or from
+    library/path import x, whose path starts with the library's name."""
 
     path: str
     name: str
+    library: str | None = None
 
 
 @dataclass(frozen=True)
@@ -442,14 +444,14 @@ class _Parser:
         out = {"import": [], "const": [], "model": []}
         for ln in self.lines(text):
             head = ln.tokens[0].string
-            if head not in (*out, "interface"):
+            if head not in (*out, "from", "interface"):
                 raise self.error(
                     f"a file holds import, const, model and interface, not {head!r}",
                     ln.line,
                 )
-            if ln.block and head in ("import", "const"):
+            if ln.block and head in ("import", "from", "const"):
                 raise self.error("an indented block can't follow this line", ln.line)
-            kind = "model" if head == "interface" else head
+            kind = {"interface": "model", "from": "import"}.get(head, head)
             out[kind].append(getattr(self, f"{head}_block")(ln))
         return File(*(tuple(v) for v in out.values()))
 
@@ -472,6 +474,23 @@ class _Parser:
             )
         name = self.name(toks[3]) if renamed else stem
         return Import(path, name, line=ln.line, file=self.filename)
+
+    def from_block(self, ln):
+        "from library/folder import file, whose path is written as refs write it."
+        toks = ln.tokens[1:]
+        at = _find(toks, "import") or 0
+        folders, rest = toks[:at], toks[at + 1 :]
+        slashes = all(t.string == "/" for t in folders[1::2])
+        renamed = len(rest) == 3 and rest[1].string == "as"
+        if len(folders) % 2 == 0 or not slashes or not (len(rest) == 1 or renamed):
+            raise self.error(
+                "write from library/folder import file, with no quotes or .gpm, or"
+                " from library/folder import file as name",
+                ln.line,
+            )
+        parts = [self.name(t) for t in (*folders[::2], rest[0])]
+        path, name = "/".join(parts) + ".gpm", self.name(rest[-1])
+        return Import(path, name, parts[0], line=ln.line, file=self.filename)
 
     def const_block(self, ln):
         toks, description = self.description(ln.tokens[1:])

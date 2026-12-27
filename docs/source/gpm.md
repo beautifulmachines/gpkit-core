@@ -66,6 +66,15 @@ bracket is open. Declarations inside a block are order-independent.
 - `import "path/tank.gpm"` makes that file's own models, interfaces and consts available as `tank::Name`, and
   never what it imports. `as name` renames it. Paths are relative to the importing file, a file
   reached twice is loaded once, and files may import each other.
+- `from partslib/tanks import sphere` imports `sphere.gpm` from the folder `tanks` of an installed
+  library, and `as name` renames it too. A library is a Python package, found by the name Python
+  imports it by, in the environment gpkit runs in. It may hold only GPM files, but its top folder
+  needs an `__init__.py`, which can be empty. Folder and file names must be valid GPM names.
+- A file in a library is named from the library's name on, `partslib/tanks/sphere`, wherever the
+  library is installed and whichever file is loaded first. Any other file is named by its path from
+  the loaded file's folder.
+- An import by path can't lead into a library or out of one. A library's own files import each
+  other either way.
 - `::` looks up a definition in a file, and `.` follows a path through submodels. So
   `tank = tank::Tank()` is unambiguous, and a library that adds a definition can't break a file
   that imports it.
@@ -155,9 +164,10 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
 - **A ref is a path from the root.** Units are an attribute, not part of the ref, so a
   ref survives a change of units. A vector's length is part of its elements' refs: element 2 of 3
   and element 2 of 4 are different points.
-- **A const's ref is its file and name,** `physics::g`, where the file is its path from the loaded
-  file's folder without `.gpm`, as in `parts/materials::rho`. Renaming an import never changes it.
-  Moving a const to another file, or loading from another folder, does change it.
+- **A const's ref is its file and name,** `physics::g`, where the file is named as in
+  [Files](#files), without `.gpm`: `parts/materials::rho`, or `partslib/materials::rho` in a
+  library. Renaming an import never changes it. Moving a const to another file does, and so does
+  loading from another folder, unless the const is in a library.
   Tables and reports show just `g`, unless something else shown has that name.
 - **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
   array's elements.
@@ -474,9 +484,9 @@ to solve, not how: sweeping a value is done on the compiled model, as for any gp
   `load(path, settings={"tank.SF": "2", "Tank": "WeldedTank", "minimize": "tank.m"})`. Each
   replaces what the files set on the same path, and an objective replaces the root's, so trying
   another objective needs no new model.
-- **A setting names another file's model as refs name consts,** by the file's path from the loaded
-  file's folder: `{"Tank": "parts/tanks::Sphere"}`. It can be any file the load reads, whether or
-  not the root's own file imports it.
+- **A setting names another file's model as refs name consts:** `{"Tank": "parts/tanks::Sphere"}`,
+  or `{"Tank": "partslib/tanks::Sphere"}` in a library. It can be any file the load reads, whether
+  or not the root's own file imports it.
 - **Name a model for what it is, never for its objective,** which is the easiest thing to change.
 - **Values work like gpkit substitutions.** Any variable can be given a value by a model that places
   its owner, or by a setting. That fixes a free variable, or replaces a default. Computed

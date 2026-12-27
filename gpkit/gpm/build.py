@@ -14,6 +14,7 @@ import operator
 import os
 from dataclasses import replace
 from functools import cache, cached_property, reduce
+from importlib.util import find_spec
 from pathlib import Path
 from typing import NamedTuple
 
@@ -101,14 +102,14 @@ def load(path, model=None, *, root=None, settings=None) -> Model:
 
     model names it; with no name, it is the file's one model that states an
     objective. Only the root's objective counts. root, if given, is a folder every
-    file read must be inside. settings maps paths to values, each read as a line
-    of the root would be and set after all of them: {"Tank": "CylindricalTank",
-    "tank.SF": "2", "L": "3 [m]"}. "minimize" or "maximize" replaces the
-    objective, as {"minimize": "tank.m"}.
+    file read must be inside, except an installed library's. settings maps paths to
+    values, each read as a line of the root would be and set after all of them:
+    {"Tank": "CylindricalTank", "tank.SF": "2", "L": "3 [m]"}. "minimize" or
+    "maximize" replaces the objective, as {"minimize": "tank.m"}.
 
-    model and settings name another file's definition by that file's path from
-    this one's folder, as the IR does, whether or not this one imports it:
-    {"Tank": "parts/tanks::Sphere"}.
+    model and settings name another file's definition as the IR does, whether or not
+    this file imports it: {"Tank": "parts/tanks::Sphere"}, by the file's path from
+    this one's folder, or, in a library, from the library's name on.
     """
     root = None if root is None else Path(root).resolve()
     return _load(Path(path), None, root, model, settings)
@@ -117,15 +118,21 @@ def load(path, model=None, *, root=None, settings=None) -> Model:
 def loads(text, model=None, *, root=None, settings=None) -> Model:
     """A model in GPM text, as load reads one from a file.
 
-    Its imports resolve inside the folder root and may not leave it; without a
-    root, text imports nothing.
+    What it imports by path is found from the folder root and may not leave it;
+    without a root, text imports only from installed libraries.
     """
     root = _NOWHERE if root is None else Path(root).resolve()
     path = Path("<text>") if root is _NOWHERE else root / "<text>"
     return _load(path, text, root, model, settings)
 
 
-_NOWHERE = object()  # the root of text given none: it imports nothing
+def files(model) -> dict:
+    """Where each GPM file a loaded model was built from was read, by the file's name
+    in the IR, the loaded file first. Text has no file, and a Python model has none."""
+    return dict(model._gpm_files or {})
+
+
+_NOWHERE = object()  # the root of text given none: it imports nothing by path
 
 
 def _load(path, text, root, model, settings):
@@ -136,8 +143,13 @@ def _load(path, text, root, model, settings):
     for d in definitions:  # every model read is well-formed, used or not
         d.check()
     _check_placements(definitions)
-    files = {m.key: m for m in loaded.values()}
-    return _problem(module, _root(module, model, files), files, settings or {})
+    by_key = {m.key: m for m in loaded.values()}
+    read = {m.name: m.path.resolve() for m in by_key.values()}
+    if text is not None:
+        del read[module.name]
+    built = _problem(module, _root(module, model, by_key), by_key, settings or {})
+    built._gpm_files = read
+    return built
 
 
 class _Unbound(GPMError):
@@ -816,11 +828,56 @@ def _undefined(name, files):
     return message if file is None else f"{message}: write {file}::{own}"
 
 
+def _library(path):
+    "The folder of the library path is in, the topmost with an __init__.py, or None."
+    found = [p for p in path.resolve().parents if (p / "__init__.py").exists()]
+    return found[-1] if found else None
+
+
 def _file_name(path, sources):
-    "A file's name: its path from the folder of the first file loaded, or its own."
+    """A file's name: its path from its library's name on, or, outside any library,
+    from the folder of the first file loaded."""
+    path = path.resolve()
+    if library := _library(path):
+        return path.relative_to(library.parent).as_posix()
     first = next(iter(sources.values())).path if sources else path
-    base = first.resolve().parent
-    return Path(os.path.relpath(path.resolve(), base)).as_posix()
+    return Path(os.path.relpath(path, first.resolve().parent)).as_posix()
+
+
+def _installed(imp):
+    "The file that from library/folder import file names, in the library installed."
+    spec = find_spec(imp.library)
+    if spec is None or not spec.submodule_search_locations:
+        raise imp.error(f"{imp.library} isn't installed in this Python environment")
+    if spec.origin is None:
+        raise imp.error(f"{imp.library} has no __init__.py, so it isn't a library")
+    path = Path(spec.origin).parent.parent / imp.path
+    if not path.is_file():
+        folder, _, file = imp.path.rpartition("/")
+        raise imp.error(f"{folder} has no {file}")
+    if _file_name(path, {}) != imp.path:
+        message = f"an __init__.py above {imp.library} makes it part of another library"
+        raise imp.error(message)
+    return path
+
+
+def _beside(imp, path, root):
+    "The file that import names by its path from the one at path."
+    if root is _NOWHERE:
+        raise imp.error("text imports nothing by path without a root")
+    target = path.parent / imp.path
+    if root is not None and not target.resolve().is_relative_to(root):
+        raise imp.error(f'import "{imp.path}" leaves its root')
+    ours, theirs = _library(path), _library(target)
+    if ours == theirs:
+        return target
+    if theirs is None:
+        raise imp.error(f'import "{imp.path}" leaves the library {ours.name}')
+    folder, _, file = _file_name(target, {}).removesuffix(".gpm").rpartition("/")
+    raise imp.error(
+        f'"{imp.path}" is in the library {theirs.name}: write from {folder}'
+        f" import {file}"
+    )
 
 
 class _Module:
@@ -828,14 +885,15 @@ class _Module:
 
     def __init__(self, path, sources, root, text=None):
         """sources holds what lines are read from, by name: each file, then each setting.
-        root is a folder every file read must be inside, None for anywhere, or
-        _NOWHERE for text given no root; text, if given, is what path holds.
+        root is a folder every file imported by path must be inside, None for
+        anywhere, or _NOWHERE for text given no root; text, if given, is what path
+        holds.
 
-        Its name, in errors and the IR, is its path from the problem's folder: the
-        folder of the first file loaded. Its key is that without .gpm, the file in
-        file::Name wherever a definition is named from outside every file."""
+        Its name, in errors and the IR, is _file_name's. Its key is that without
+        .gpm, the file in file::Name wherever a definition is named from outside
+        every file."""
         self.path, self.sources = path, sources
-        self.name = _file_name(path, sources)
+        self.name = str(path) if root is _NOWHERE else _file_name(path, sources)
         self.key = self.name.removesuffix(".gpm")
         if isinstance(root, Path) and not path.resolve().is_relative_to(root):
             raise GPMError("this file isn't inside its root", self.name)
@@ -849,15 +907,16 @@ class _Module:
             const = isinstance(d, Assign)
             self.names[d.name] = self.const(d) if const else _Def(d, self)
         for imp in self.file.imports:
-            if root is _NOWHERE:
-                raise imp.error("text imports nothing without a root")
-            target = path.parent / imp.path
-            if isinstance(root, Path) and not target.resolve().is_relative_to(root):
-                raise imp.error(f'import "{imp.path}" leaves its root')
+            target = _installed(imp) if imp.library else _beside(imp, path, root)
             if imp.name in self.imports:
                 raise imp.error(f"two imports are named {imp.name}: rename one with as")
             name = _file_name(target, sources)
-            self.imports[imp.name] = sources.get(name) or _Module(target, sources, root)
+            module = sources.get(name)
+            if module is None:  # a library's own imports can't leave it
+                module = _Module(target, sources, None if imp.library else root)
+            elif module.path.resolve() != target.resolve():
+                raise imp.error(f"two files are named {name}: rename one's folder")
+            self.imports[imp.name] = module
 
     def definition(self, name, files=None):
         """The model or interface that Tank or lib::Tank names, or the type A + B, where
@@ -1798,8 +1857,10 @@ class _Source:
     model_tree node adds, by instance_id.
 
     It points into the source by file and line rather than copying its text:
-    files are named relative to the loaded file's, and names and paths are the
-    identity, so lines only say where each is written. The section holds:
+    a file is named by its path from the loaded file's folder, or, in a library,
+    from the library's name on, and files(model) says where each was read. Names
+    and paths are the identity, so lines only say where each is written. The
+    section holds:
 
     - files: every file read, the loaded file first
     - definitions, by "file::Model", as a setting names it, the file without

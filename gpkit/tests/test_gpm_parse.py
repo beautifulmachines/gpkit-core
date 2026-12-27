@@ -127,6 +127,29 @@ class TestFile:
         f = parse('import "parts/tank.gpm"')
         assert f.imports == (Import("parts/tank.gpm", "tank", line=1),)
 
+    def test_an_import_from_a_library(self):
+        f = parse("from lib/parts import tank\nfrom lib import tank as t")
+        assert f.imports == (
+            Import("lib/parts/tank.gpm", "tank", "lib", line=1),
+            Import("lib/tank.gpm", "t", "lib", line=2),
+        )
+
+    @pytest.mark.parametrize(
+        "line",
+        [
+            "from lib.parts import tank",
+            "from lib/parts import tank.gpm",
+            'from lib import "tank.gpm"',
+            "from my-lib import tank",
+            "from lib/ import tank",
+            "from import tank",
+            "from lib import a, b",
+            "from lib",
+        ],
+    )
+    def test_an_import_from_a_library_has_one_form(self, line):
+        raises(line, "write from library/folder import file|expected a name", 1)
+
     @pytest.mark.parametrize("name", ["my-tank", "2tank", "model", "lambda", "a.b"])
     def test_a_files_name_must_be_a_name(self, name):
         raises(f'import "{name}.gpm"', "isn't a name; rename the file", 1)
