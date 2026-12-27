@@ -71,6 +71,7 @@ class Model(CostedConstraintSet):
     # A root built from GPM: its IR's gpm section and each tree node's additions,
     # as JSON text, so the stored form can't be edited and is valid JSON
     _gpm_source = None
+    _gpm_files = None  # a root built from GPM: where each file was read, by its name
     # What a GPM node's report section shows of its source, as _Scope.write gives it
     _local, _written, _formulas = (), None, {}
     _is_model_subclass = False  # True for any subclass; False for bare Model

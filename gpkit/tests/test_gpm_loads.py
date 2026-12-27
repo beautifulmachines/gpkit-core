@@ -71,7 +71,9 @@ class TestText:
             loads(text)
 
     def test_without_a_root_it_imports_nothing(self):
-        with pytest.raises(GPMError, match="imports nothing without a root") as err:
+        with pytest.raises(
+            GPMError, match="imports nothing by path without a root"
+        ) as err:
             loads(FIRST_LOOK)
         assert err.value.line == 1
 
