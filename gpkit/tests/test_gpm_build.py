@@ -250,6 +250,50 @@ class TestDeclarations:
         with pytest.raises(GPMError, match=rf"settings\['k'\]: {match}"):
             build(tmp_path, text, settings={"k": value})
 
+    @pytest.mark.parametrize("route", ["argument", "line", "setting"])
+    @pytest.mark.parametrize(
+        ("path", "value", "result"),
+        [
+            ("L", "50 [cm]", 6.5),
+            ("L", "0 [cm]", 6),
+            ("L", "5", "L must have the dimensions"),
+            ("L", "0", "L must have the dimensions"),
+            ("L", "0 [kg]", "L must have the dimensions"),
+            ("v", "[10, 20, 30] [cm]", 1.6),
+            ("v", "[1, 2, 3]", "v must have the dimensions"),
+            ("v", "[1 [m], 50 [cm], 2 [m]]", "a list's units follow it"),
+            ("v", "2 [kg]", "v must have the dimensions"),
+            ("v[0]", "50 [cm]", 6.5),
+            ("v[0]", "5", "v must have the dimensions"),
+            ("v[0]", "0 [kg]", "v must have the dimensions"),
+            ("n", "2", 8),
+            ("n", "50 [cm/m]", 6.5),
+            ("n", "0 [m]", "n must have the dimensions"),
+            ("n", "b/b*(50 [cm])", "made of numbers, not b"),
+        ],
+    )
+    def test_a_value_has_its_variables_dimensions(
+        self, tmp_path, route, path, value, result
+    ):
+        "in any units, and reads no variable: result is the cost, or the error."
+        if route == "argument" and path == "v[0]":
+            pytest.skip("an argument sets a whole vector")
+        text = "model A\n  L = 1 [m]\n  v = [1, 2, 3] [m]\n  n = 1\n  y [m]\n"
+        text += "  c: y >= n*L + sum(v)\nmodel Top\n  minimize a.y\n  b = 1 [m]\n"
+        given = f"{path} = {value}" if route == "argument" else ""
+        text += f"  a = A({given})\n"
+        text += f"  a.{path} = {value}\n" if route == "line" else ""
+        settings = {f"a.{path}": value} if route == "setting" else None
+        if not isinstance(result, str):
+            model = build(tmp_path, text, settings=settings)
+            assert cost(model) == pytest.approx(result, rel=1e-4)
+            return
+        with pytest.raises(GPMError, match=result) as err:
+            build(tmp_path, text, settings=settings)
+        assert err.value.line == {"argument": 10, "line": 11}.get(route)
+        if route == "setting":
+            assert f"settings['a.{path}']" in str(err.value)
+
     def test_groups_key_members_by_label_or_position(self, tmp_path):
         model = build(
             tmp_path,
@@ -1855,7 +1899,7 @@ class TestErrors:
             ({"S": "3"}, r"uses S must have the dimensions of area, not \[-\]"),
             (
                 {"S": "2*A_0"},
-                r"settings\['S'\]: a fixed value is made of numbers, not 2",
+                r"settings\['S'\]: a fixed value is made of numbers, not A_0",
             ),
             ({"S": "[1, 2] [m^2]"}, r"uses S has shape \(\), but is bound to"),
         ],
