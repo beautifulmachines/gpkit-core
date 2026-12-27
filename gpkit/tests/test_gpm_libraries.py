@@ -1,5 +1,7 @@
 "Importing from an installed library, whose files are named the same everywhere."
 
+from importlib.machinery import ModuleSpec
+
 import pytest
 
 import gpkit
@@ -136,12 +138,25 @@ class TestFrom:
         write(project, mine=line + "\n")
         raises(project / "mine.gpm", f"mine.gpm:1: .*{match}")
 
-    def test_a_librarys_folder_has_its_name(self, tmp_path, project):
+    def test_a_librarys_folder_has_its_name(self, tmp_path, project, monkeypatch):
         "Else its files would be named one way imported and another loaded directly."
-        write(tmp_path / "src", library="", a=PHYSICS)
-        (tmp_path / "site" / "other").symlink_to(tmp_path / "src")
+        src = write(tmp_path / "src", library="", a=PHYSICS)
+        other = ModuleSpec("other", None, is_package=True)
+        other.submodule_search_locations.append(str(src))
+        monkeypatch.setattr("gpkit.gpm.build.find_spec", {"other": other}.get)
         write(project, mine="from other import a\n")
         raises(project / "mine.gpm", "other is installed from a folder named src")
+
+    @pytest.mark.parametrize("linked", ["blocklib", "blocklib/parts", "each file"])
+    def test_an_installed_library_may_be_links(self, tmp_path, lib, project, linked):
+        "To the whole folder, to one in it, or, as uv can install it, file by file."
+        links = lib.rglob("*.gpm") if linked == "each file" else [lib.parent / linked]
+        for n, path in enumerate(list(links)):
+            path.symlink_to(path.rename(tmp_path / f"kept{n}"))
+        assert load(project / "mine.gpm").to_ir()["gpm"]["files"][1:] == [
+            "blocklib/parts/block.gpm",
+            "blocklib/parts/physics.gpm",
+        ]
 
     def test_a_library_inside_another_is_its_own(self, project, lib):
         write(lib / "parts", library="")
@@ -163,11 +178,24 @@ class TestBoundary:
         write(lib, top='import "../stray.gpm"\n')
         raises(lib / "top.gpm", "leaves the library blocklib")
 
-    def test_two_files_of_one_name(self, project, lib):  # noqa: ARG002
-        write(project / "blocklib" / "parts", block=BLOCK, physics=PHYSICS)
+    def test_two_files_of_one_name(self, project, lib):
+        own = write(project / "blocklib" / "parts", block=BLOCK, physics=PHYSICS)
         text = 'import "blocklib/parts/block.gpm" as own\n' + MINE
         write(project, mine=text)
-        raises(project / "mine.gpm", "two files are named blocklib/parts/block.gpm")
+        name, parts = "blocklib/parts/block.gpm", lib / "parts"
+        both = f"two files are named {name}: {own}/block.gpm and {parts}/block.gpm"
+        raises(project / "mine.gpm", both)
+
+    def test_a_librarys_from_itself_reads_its_own_copy(self, tmp_path, lib):  # noqa: ARG002
+        "Not the one installed, so a checkout's edits are what is read."
+        checkout = write_library(tmp_path / "checkout")
+        write(checkout, top="from blocklib/parts import physics\n" + TOP)
+        read = files(load(checkout / "top.gpm")).values()
+        assert all(path.is_relative_to(checkout.resolve()) for path in read)
+
+    def test_a_librarys_folder_name_is_a_name(self, tmp_path):
+        path = write(tmp_path / "my-lib", library="", physics=PHYSICS) / "physics.gpm"
+        raises(path, "my-lib isn't a name: library.gpm goes in the folder Python")
 
     def test_a_python_package_is_not_a_library(self, tmp_path):
         "Its files are named and imported by path, as in any folder."

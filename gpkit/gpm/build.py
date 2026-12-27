@@ -833,24 +833,26 @@ _MARK = "library.gpm"  # the file that makes its folder a library
 
 
 def _library(path):
-    "The folder of the library path is in, the nearest holding _MARK, or None for text."
+    """The folder of the library path is in, the nearest holding _MARK, or None for text.
+
+    Links aren't followed: an installed file may be a link to one kept elsewhere."""
     if path.name == _TEXT:
         return None
-    return next((p for p in path.resolve().parents if (p / _MARK).is_file()), None)
+    parents = Path(os.path.abspath(path)).parents
+    return next((p for p in parents if (p / _MARK).is_file()), None)
 
 
 def _file_name(path, sources):
     """A file's name: its path from its library's name on, or, outside any library,
     from the folder of the first file loaded."""
-    path = path.resolve()
     if library := _library(path):
-        return path.relative_to(library.parent).as_posix()
+        return Path(os.path.relpath(path, library.parent)).as_posix()
     first = next(iter(sources.values())).path if sources else path
-    return Path(os.path.relpath(path, first.resolve().parent)).as_posix()
+    return Path(os.path.relpath(path.resolve(), first.resolve().parent)).as_posix()
 
 
-def _installed(imp):
-    "The file that from library/folder import file names, in the library installed."
+def _top(imp):
+    "The top folder of the library imp imports from, as installed."
     lib = imp.library
     try:
         spec = find_spec(lib)
@@ -858,13 +860,21 @@ def _installed(imp):
         spec = None
     if spec is None or not spec.submodule_search_locations:
         raise imp.error(f"{lib} isn't installed in this Python environment")
-    folders = [Path(p).resolve() for p in spec.submodule_search_locations]
+    folders = [Path(os.path.abspath(p)) for p in spec.submodule_search_locations]
     top = next((p for p in folders if (p / _MARK).is_file()), None)
     if top is None:
         raise imp.error(f"{lib} has no {_MARK} in its top folder: it isn't a library")
     if top.name != lib:
         message = f"{lib} is installed from a folder named {top.name}: they must match"
         raise imp.error(message)
+    return top
+
+
+def _from(imp, path):
+    """The file that from library/folder import file names, for the file at path: in
+    its own library's folder if that is the one named, else in the one installed."""
+    ours = _library(path)
+    top = ours if ours and ours.name == imp.library else _top(imp)
     path = top.parent / imp.path
     if not path.is_file():
         folder, _, file = imp.path.rpartition("/")
@@ -882,8 +892,8 @@ def _beside(imp, path, root):
     if root is not None and not target.resolve().is_relative_to(root):
         raise imp.error(f'import "{imp.path}" leaves its root')
     ours, theirs = _library(path), _library(target)
-    if ours == theirs:
-        return target
+    if ours == theirs:  # in a library, .. is read as its names are, by no links
+        return Path(os.path.abspath(target)) if ours else target
     if theirs is None:
         raise imp.error(f'import "{imp.path}" leaves the library {ours.name}')
     folder, _, file = _file_name(target, {}).removesuffix(".gpm").rpartition("/")
@@ -910,6 +920,9 @@ class _Module:
         self.key = self.name.removesuffix(".gpm")
         if isinstance(root, Path) and not path.resolve().is_relative_to(root):
             raise GPMError("this file isn't inside its root", self.name)
+        if (library := _library(path)) and not library.name.isidentifier():
+            message = f"{library.name} isn't a name: {_MARK} goes in the folder"
+            raise GPMError(f"{message} Python imports", self.name)
         sources[self.name] = self
         text = path.read_text() if text is None else text
         self.file = parse(text, self.name)
@@ -923,7 +936,7 @@ class _Module:
             const = isinstance(d, Assign)
             self.names[d.name] = self.const(d) if const else _Def(d, self)
         for imp in self.file.imports:
-            target = _installed(imp) if imp.library else _beside(imp, path, root)
+            target = _from(imp, path) if imp.library else _beside(imp, path, root)
             if imp.name in self.imports:
                 raise imp.error(f"two imports are named {imp.name}: rename one with as")
             name = _file_name(target, sources)
@@ -931,7 +944,8 @@ class _Module:
             if module is None:  # a library's own imports can't leave it
                 module = _Module(target, sources, None if imp.library else root)
             elif module.path.resolve() != target.resolve():
-                raise imp.error(f"two files are named {name}: rename one's folder")
+                both = f"{module.path} and {target}"
+                raise imp.error(f"two files are named {name}: {both}")
             self.imports[imp.name] = module
 
     def definition(self, name, files=None):
