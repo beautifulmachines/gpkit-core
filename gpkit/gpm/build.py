@@ -122,7 +122,7 @@ def loads(text, model=None, *, root=None, settings=None) -> Model:
     without a root, text imports only from installed libraries.
     """
     root = _NOWHERE if root is None else Path(root).resolve()
-    path = Path("<text>") if root is _NOWHERE else root / "<text>"
+    path = Path(_TEXT) if root is _NOWHERE else root / _TEXT
     return _load(path, text, root, model, settings)
 
 
@@ -828,10 +828,15 @@ def _undefined(name, files):
     return message if file is None else f"{message}: write {file}::{own}"
 
 
+_TEXT = "<text>"  # what loads names the text it is given
+_MARK = "library.gpm"  # the file that makes its folder a library
+
+
 def _library(path):
-    "The folder of the library path is in, the topmost with an __init__.py, or None."
-    found = [p for p in path.resolve().parents if (p / "__init__.py").exists()]
-    return found[-1] if found else None
+    "The folder of the library path is in, the nearest holding _MARK, or None for text."
+    if path.name == _TEXT:
+        return None
+    return next((p for p in path.resolve().parents if (p / _MARK).is_file()), None)
 
 
 def _file_name(path, sources):
@@ -846,18 +851,26 @@ def _file_name(path, sources):
 
 def _installed(imp):
     "The file that from library/folder import file names, in the library installed."
-    spec = find_spec(imp.library)
+    lib = imp.library
+    try:
+        spec = find_spec(lib)
+    except ValueError:  # a module Python made itself, such as __main__
+        spec = None
     if spec is None or not spec.submodule_search_locations:
-        raise imp.error(f"{imp.library} isn't installed in this Python environment")
-    if spec.origin is None:
-        raise imp.error(f"{imp.library} has no __init__.py, so it isn't a library")
-    path = Path(spec.origin).parent.parent / imp.path
+        raise imp.error(f"{lib} isn't installed in this Python environment")
+    folders = [Path(p).resolve() for p in spec.submodule_search_locations]
+    top = next((p for p in folders if (p / _MARK).is_file()), None)
+    if top is None:
+        raise imp.error(f"{lib} has no {_MARK} in its top folder: it isn't a library")
+    if top.name != lib:
+        message = f"{lib} is installed from a folder named {top.name}: they must match"
+        raise imp.error(message)
+    path = top.parent / imp.path
     if not path.is_file():
         folder, _, file = imp.path.rpartition("/")
         raise imp.error(f"{folder} has no {file}")
-    if _file_name(path, {}) != imp.path:
-        message = f"an __init__.py above {imp.library} makes it part of another library"
-        raise imp.error(message)
+    if (inner := _library(path)) != top:
+        raise imp.error(f"{imp.path} is in another library, {inner.name}")
     return path
 
 
@@ -893,13 +906,16 @@ class _Module:
         .gpm, the file in file::Name wherever a definition is named from outside
         every file."""
         self.path, self.sources = path, sources
-        self.name = str(path) if root is _NOWHERE else _file_name(path, sources)
+        self.name = _file_name(path, sources)
         self.key = self.name.removesuffix(".gpm")
         if isinstance(root, Path) and not path.resolve().is_relative_to(root):
             raise GPMError("this file isn't inside its root", self.name)
         sources[self.name] = self
         text = path.read_text() if text is None else text
         self.file = parse(text, self.name)
+        written = (*self.file.imports, *self.file.consts, *self.file.models)
+        if path.name == _MARK and written:
+            raise written[0].error(f"{_MARK} marks a library: it holds only comments")
         self.names, self.imports, self.joins = {}, {}, {}
         for d in (*self.file.models, *self.file.consts):
             if d.name in self.names:

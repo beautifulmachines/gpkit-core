@@ -43,9 +43,8 @@ def write(folder, **texts):
 
 
 def write_library(site):
-    "The library blocklib in the folder site. Only its top folder has an __init__.py."
-    lib = write(site / "blocklib", top=TOP)
-    (lib / "__init__.py").touch()
+    "The library blocklib in the folder site, with no Python in it."
+    lib = write(site / "blocklib", top=TOP, library="# Blocks.\n")
     write(lib / "parts", physics=PHYSICS, block=BLOCK)
     return lib
 
@@ -128,13 +127,25 @@ class TestFrom:
         [
             ("from nolib import a", "nolib isn't installed in this Python environment"),
             ("from blocklib/parts import a", "blocklib/parts has no a.gpm"),
-            ("from folder import a", "folder has no __init__.py"),
+            ("from __main__ import a", "__main__ isn't installed"),
+            ("from folder import a", "folder has no library.gpm in its top folder"),
         ],
     )
     def test_a_file_that_isnt_there(self, tmp_path, project, line, match):
         write(tmp_path / "site" / "folder", a=PHYSICS)
         write(project, mine=line + "\n")
         raises(project / "mine.gpm", f"mine.gpm:1: .*{match}")
+
+    def test_a_librarys_folder_has_its_name(self, tmp_path, project):
+        "Else its files would be named one way imported and another loaded directly."
+        write(tmp_path / "src", library="", a=PHYSICS)
+        (tmp_path / "site" / "other").symlink_to(tmp_path / "src")
+        write(project, mine="from other import a\n")
+        raises(project / "mine.gpm", "other is installed from a folder named src")
+
+    def test_a_library_inside_another_is_its_own(self, project, lib):
+        write(lib / "parts", library="")
+        raises(project / "mine.gpm", "block.gpm is in another library, parts")
 
 
 class TestBoundary:
@@ -158,14 +169,26 @@ class TestBoundary:
         write(project, mine=text)
         raises(project / "mine.gpm", "two files are named blocklib/parts/block.gpm")
 
-    def test_a_library_inside_another_package(self, tmp_path, project, lib):  # noqa: ARG002
-        "Its files' names would depend on what is above it."
-        (tmp_path / "site" / "__init__.py").touch()
-        raises(project / "mine.gpm", "an __init__.py above blocklib")
+    def test_a_python_package_is_not_a_library(self, tmp_path):
+        "Its files are named and imported by path, as in any folder."
+        write(tmp_path / "models", physics=PHYSICS, block=BLOCK)
+        text = 'import "../models/block.gpm"\nmodel Mine extends block::Block\n'
+        tests = write(tmp_path / "tests", mine=text)
+        for folder in (tmp_path, tests):
+            (folder / "__init__.py").touch()
+        ir = load(tests / "mine.gpm").to_ir()
+        assert ir["gpm"]["files"][:2] == ["mine.gpm", "../models/block.gpm"]
 
-    def test_text_alone_is_named_the_same_in_any_folder(self, lib, monkeypatch):
+    def test_library_gpm_holds_only_comments(self, tmp_path):
+        path = write(tmp_path, library="# Blocks.\n" + PHYSICS) / "library.gpm"
+        raises(path, "library.gpm:2: library.gpm marks a library: it holds only")
+
+    def test_text_is_outside_every_library(self, lib, monkeypatch):
         monkeypatch.chdir(lib)
-        assert loads(MINE).to_ir()["gpm"]["files"][0] == "<text>"
+        for root in (None, lib):
+            assert loads(MINE, root=root).to_ir()["gpm"]["files"][0] == "<text>"
+        with pytest.raises(GPMError, match="write from blocklib import top"):
+            loads('import "top.gpm"\n', root=lib)
 
 
 class TestFiles:

@@ -67,9 +67,10 @@ bracket is open. Declarations inside a block are order-independent.
   never what it imports. `as name` renames it. Paths are relative to the importing file, a file
   reached twice is loaded once, and files may import each other.
 - `from partslib/tanks import sphere` imports `sphere.gpm` from the folder `tanks` of an installed
-  library, and `as name` renames it too. A library is a Python package, found by the name Python
-  imports it by, in the environment gpkit runs in. It may hold only GPM files, but its top folder
-  needs an `__init__.py`, which can be empty. Folder and file names must be valid GPM names.
+  library, and `as name` renames it too. Folder and file names must be valid GPM names.
+- A library is a folder holding a file named `library.gpm`, which holds only comments: say there
+  what the library is. It is installed as a Python package of the same name, in the environment gpkit
+  runs in, and needs no Python files.
 - A file in a library is named from the library's name on, `partslib/tanks/sphere`, wherever the
   library is installed and whichever file is loaded first. Any other file is named by its path from
   the loaded file's folder.
@@ -156,7 +157,7 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
 
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
-- **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `const`, `model`,
+- **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `from`, `const`, `model`,
   `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`,
   `maximize`, `margin`, `growth`, `interface` and `implements`.
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,

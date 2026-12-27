@@ -57,7 +57,7 @@ DIMENSIONS = {"dimensionless": ureg.UnitsContainer()} | {
 }
 NUMBERS = ("integer", "number")  # a number param's types
 KEYWORDS = frozenset(
-    ["import", "const", "model", "extends", "uses", "param", "override"]
+    ["import", "from", "const", "model", "extends", "uses", "param", "override"]
     + ["tight", "loose", "minimize", "maximize", "computed"]
     + ["interface", "implements", "growth", "margin"]
 )

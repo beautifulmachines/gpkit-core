@@ -357,7 +357,5 @@ def test_each_element_of_an_array():
     assert [p["instance_id"] for p in points] == ["points[0]", "points[1]", "points[2]"]
     assert all(p["array"] == ["points", 3] for p in points)
     assert points[0]["bindings"] == {"pipe": "pipe", "pump": "pump", "fluid": "water"}
-    line = ir["gpm"]["definitions"]["gpkit/examples/pipeline::Pipeline"]["names"][
-        "points"
-    ][1]
-    assert ir["gpm"]["settings"]["points[1].Q"] == ["gpkit/examples/pipeline.gpm", line]
+    line = ir["gpm"]["definitions"]["pipeline::Pipeline"]["names"]["points"][1]
+    assert ir["gpm"]["settings"]["points[1].Q"] == ["pipeline.gpm", line]
