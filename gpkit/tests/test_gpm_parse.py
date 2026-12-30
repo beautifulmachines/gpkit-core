@@ -123,6 +123,27 @@ class TestFile:
         assert show(store.body[5].expr) == "(287 [J/(kg*K)])"
         assert show(store.body[8].expr) == "Tank(V=V, p=p)"
 
+    def test_names_match_the_spelling_python_gives_an_expression(self):
+        f = parse(
+            'import "µ.gpm"\n'
+            'model ϑ extends μ::ϕ implements ϵ "µ and ϕ"\n'
+            "  override ϵ.cafe\u0301: x >= 1 [µm]\n"
+        )
+        assert f.imports == (Import("µ.gpm", "μ", line=1),)
+        (model,) = f.models
+        assert (model.name, model.extends, model.implements) == ("θ", "μ::φ", ("ε",))
+        assert model.description == "µ and ϕ"
+        (constraint,) = model.body
+        assert constraint.name == "ε.café"
+        assert constraint.expr.comparators[0].units == "µm"
+
+    def test_a_combining_mark_inside_a_name(self):
+        (var,) = body("a\u0301xis [m]")
+        assert var.name == "áxis"
+
+    def test_reserved_words_are_checked_after_normalization(self):
+        raises("model M\n  ｍodel = 1", "is a reserved word", 2)
+
     def test_an_import_is_named_for_its_file(self):
         f = parse('import "parts/tank.gpm"')
         assert f.imports == (Import("parts/tank.gpm", "tank", line=1),)
