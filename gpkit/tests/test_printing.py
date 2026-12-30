@@ -111,7 +111,7 @@ class TestSolutionSections:
         assert lines[-2:] == ["Trip.Leg", "[ +0.1  +0.2  +0.3 ] : v[:] ≥ d[:]/tau"]
 
     def test_one_never_written_as_a_vector_is_its_elements(self):
-        "With no vector form to print, each element is a row, as TOML writes it."
+        "With no vector form to print, each element is a row."
         q, x, y = VectorVariable(2, "q"), Variable("x"), Variable("y")
         m = Model(q.sum(), [q >= 2 * NomialArray([x**0.5, y**0.5]), x >= 1, y >= 1])
         text = m.table(m.solve(verbosity=0), tables=["tightest constraints"])

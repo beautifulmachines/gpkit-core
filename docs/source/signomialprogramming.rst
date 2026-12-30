@@ -48,7 +48,7 @@ A term written on both sides of a guessed constraint raises: cancel it, and gues
 .. literalinclude:: examples/pressure_vessel_output.txt
     :language: breakdowns
 
-The same model can be written in TOML (see :doc:`tomlmodels`).
+A guess can also be written in a GPM model (see :doc:`gpm`).
 
 Example Usage
 =============

@@ -1,6 +1,5 @@
 """Test substitution capability across gpkit"""
 
-import io
 import pickle
 
 import numpy as np
@@ -20,7 +19,6 @@ from gpkit import (
 from gpkit.constraints.set import fixed_values
 from gpkit.exceptions import InvalidGPConstraint, InvalidPosynomial
 from gpkit.tests.test_margin_objective import Spar
-from gpkit.toml import apply_subs, load_subs, save_subs
 from gpkit.units import DimensionalityError
 from gpkit.util.small_scripts import mag
 
@@ -674,10 +672,3 @@ class TestDeclaredValues:
         spar.substitutions[spar.m.key.growth_fraction] = 0.1
         sol = Model(spar.m, [spar]).solve(verbosity=0)
         assert mag(sol.cost) == pytest.approx(13.5 * (1 + 0.1))
-
-    def test_a_freed_variable_round_trips_through_a_subs_file(self):
-        s = _Owner()
-        s.free(s.V)
-        t = _Owner()
-        apply_subs(t, load_subs(io.BytesIO(save_subs(s).encode())))
-        assert t.V.key in t.substitutions.freed

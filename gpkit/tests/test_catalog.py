@@ -4,18 +4,12 @@ Public API (importable by other repos):
   load_catalog(start)          — load models list from catalog.toml nearest to `start`
   catalog_model(entry)         — the built model for one entry
   catalog_ids(models)          — generate pytest parametrize IDs
-  catalog_params(models, xfail={id: reason})
-                               — the same, as pytest.param values, xfailing the
-                                 named ids (strictly, so a fix reports XPASS)
   run_catalog_test(entry)      — the shared test body
   run_catalog_snapshots(entry, start)
                                — write structure and solution snapshots for one
                                  entry into <start's dir>/snapshots/; drift shows
                                  up as a git diff, like docs/source/examples
   run_catalog_to_ir(entry)     — the IR document serializes and is self-consistent
-  run_catalog_toml_roundtrip(entry)
-                               — the model survives to_toml → load_toml and solves
-                                 to the same cost
 """
 
 import importlib
@@ -27,8 +21,6 @@ import numpy as np
 import pytest
 
 from gpkit import gpm
-from gpkit.toml import load_toml
-from gpkit.toml._printer import to_toml
 from gpkit.util.small_scripts import mag
 
 # Expected (cost, rel_tol) for each gpkit-core catalog entry by id.
@@ -72,28 +64,6 @@ def load_catalog(start):
 def catalog_ids(models):
     """Return pytest parametrize IDs for a list of catalog model entries."""
     return [m["id"] if "id" in m else f"{m['module']}:{m['class']}" for m in models]
-
-
-def catalog_params(models, xfail=None):
-    """Parametrize argvalues for `models`, xfailing the ids named in `xfail`.
-
-    `xfail` maps a catalog id to the reason it is expected to fail, normally an
-    open issue. Strict, so a fixed entry reports XPASS as a failure and the
-    exemption has to be deleted rather than quietly outliving the bug.
-    """
-    xfail = xfail or {}
-    return [
-        pytest.param(
-            model,
-            id=entry_id,
-            marks=(
-                [pytest.mark.xfail(reason=xfail[entry_id], strict=True)]
-                if entry_id in xfail
-                else []
-            ),
-        )
-        for model, entry_id in zip(models, catalog_ids(models), strict=True)
-    ]
 
 
 def run_catalog_test(model_entry):
@@ -171,19 +141,6 @@ def run_catalog_to_ir(model_entry):
         for c in constraints.values()
         if "veckey_ref" in c
     )
-
-
-def run_catalog_toml_roundtrip(model_entry):
-    """The model survives to_toml → load_toml and solves to the same cost.
-
-    TOML is the format a model is stored in and loaded from, so this is the
-    round-trip that has to hold -- it exercises both halves of the path a user
-    or a dashboard takes to get a model back.
-    """
-    m = catalog_model(model_entry)
-    m2 = load_toml(to_toml(m))
-    cost, cost2 = mag(_solve(m).cost), mag(_solve(m2).cost)
-    assert cost2 == pytest.approx(cost, rel=1e-5)
 
 
 def structure_digest(model) -> str:
@@ -267,14 +224,3 @@ def test_catalog_snapshots(model_entry):
 @pytest.mark.parametrize("model_entry", _CATALOG, ids=catalog_ids(_CATALOG))
 def test_catalog_to_ir(model_entry):
     run_catalog_to_ir(model_entry)
-
-
-@pytest.mark.parametrize(
-    "model_entry",
-    catalog_params(
-        _CATALOG,
-        xfail={"pipeline": "TOML can't name an array of submodels; removed in #447"},
-    ),
-)
-def test_catalog_toml_roundtrip(model_entry):
-    run_catalog_toml_roundtrip(model_entry)

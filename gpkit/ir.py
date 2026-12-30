@@ -39,7 +39,7 @@ def ir_units(obj) -> str:
     both canonical and readable back by the unit registry:
 
     - VarKey.unitrepr keeps the user's own spelling, so m^2, m ** 2 and m*m all
-      survive distinctly, by design, for TOML round-trips
+      survive distinctly, by design
     - the symbol form drops to glyphs a registry cannot parse -- USD becomes "$"
     - the display form substitutes a middle dot for products ("m⋅N"), and is
       platform-dependent besides

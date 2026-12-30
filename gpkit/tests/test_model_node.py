@@ -3,7 +3,6 @@
 import pytest
 
 from gpkit import Model, Variable
-from gpkit.toml import save_subs
 
 
 def _store():
@@ -65,6 +64,4 @@ class TestModelNode:
         assert _store().get_var("tank.r").key.ref == "tank.r"
 
     def test_scope_names_read_as_model_names(self):
-        store = _store()
-        assert store.get_var("tank.r").key.models == ("tank",)
-        assert "[tank]" in save_subs(store)
+        assert _store().get_var("tank.r").key.models == ("tank",)

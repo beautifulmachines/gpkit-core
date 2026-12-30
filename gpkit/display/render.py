@@ -1,9 +1,9 @@
-"""Rendering nomials, arrays and constraints as text, LaTeX or TOML.
+"""Rendering nomials, arrays and constraints as text or LaTeX.
 
 `render` takes a gpkit object; `render_ast` takes an expression tree, walks it,
 and decides where parentheses go, from operator precedence.  A format (`TEXT`,
-`LATEX`, `LATEX_ALIGNED`, `TOML`) supplies the spelling of each operator,
-number and leaf.  `render_ast` names variables by the caller's `names(ref)`.
+`LATEX`, `LATEX_ALIGNED`) supplies the spelling of each operator, number and
+leaf.  `render_ast` names variables by the caller's `names(ref)`.
 """
 
 import sys
@@ -43,26 +43,6 @@ from .spelling import (
 SUM, NEG, PRODUCT, POWER, ATOM = range(1, 6)
 
 _SUPERSCRIPTS = {2: "²", 3: "³", 4: "⁴", 5: "⁵", 6: "⁶", 7: "⁷", 8: "⁸", 9: "⁹"}
-
-# A double represents every integer only up to 2**53, so beyond it an integer
-# spelling would claim precision the value does not carry -- and TOML integers are
-# 64-bit, which a longer literal would overflow.
-_LARGEST_EXACT_INTEGRAL_FLOAT = 2**53
-
-
-def exact_number(v):
-    """A number spelled exactly, for a document that is read back by a parser.
-
-    repr of a float is the shortest spelling that reads back as the same value.
-    An integral value still prints as an integer, which costs no precision and
-    keeps exponents reading as x**2.
-    """
-    if isinstance(v, int):
-        return str(v)
-    f = float(v)  # also normalizes numpy scalars, whose repr carries their type
-    if f.is_integer() and abs(f) <= _LARGEST_EXACT_INTEGRAL_FLOAT:
-        return str(int(f))
-    return repr(f)
 
 
 def _index_spec(idx):
@@ -194,35 +174,6 @@ class Latex(Text):
         return f"{base}_{{{spec}}}"
 
 
-class Toml(Text):
-    "Python expression syntax with exact numbers, for TOML that is read back."
-
-    relations: ClassVar = {"<=": "<=", ">=": ">=", "=": "=="}
-    product = "*"
-    reduction_needs = 0  # sum(...) delimits its operand
-
-    def number(self, v):
-        return exact_number(v)
-
-    def pi(self):
-        return exact_number(np.pi)
-
-    def units(self, quantity):
-        # Compact, so no spaces; single-quoted, inside a double-quoted TOML string
-        return f"units('{quantity.units:~C}')"
-
-    def pow(self, base, exponent):
-        if not isinstance(exponent, str):
-            exponent = self.number(exponent)
-        return f"{base}**{exponent}"
-
-    def reduction(self, op, operand):
-        return f"{op}({operand})"
-
-    def index(self, base, spec):
-        return f"{base}[{spec}]"
-
-
 class AlignedLatex(Latex):
     "LaTeX whose relations carry the & an align environment lines them up at."
 
@@ -230,7 +181,7 @@ class AlignedLatex(Latex):
         return "&" + super().relation(oper)
 
 
-TEXT, LATEX, LATEX_ALIGNED, TOML = Text(), Latex(), AlignedLatex(), Toml()
+TEXT, LATEX, LATEX_ALIGNED = Text(), Latex(), AlignedLatex()
 
 
 def render(obj, fmt, excluded=()):

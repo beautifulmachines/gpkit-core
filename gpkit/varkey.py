@@ -95,7 +95,7 @@ class VarKey:
             object.__setattr__(self, "units", units)
             # If still no unitrepr (units was already a Quantity), derive it.
             # Full names, not symbols: a symbol need not parse back ("$" doesn't),
-            # and unitrepr is what to_ir() and to_toml() hand out.
+            # and unitrepr is what to_ir() hands out.
             if not self.unitrepr:
                 object.__setattr__(self, "unitrepr", f"{units.units:C}")
 
@@ -192,8 +192,8 @@ class VarKey:
             ir["lineage"] = lineage_ir(self.lineage)
         if self.namespace:
             ir["namespace"] = self.namespace
-        # As declared, not canonicalized: this is what to_toml() writes back out,
-        # and a spelling pint accepted on the way in it can read on the way back.
+        # As declared, not canonicalized: a spelling pint accepted on the way in
+        # it can read on the way back.
         if self.unitrepr and self.unitrepr != "-":
             ir["units"] = self.unitrepr
         if self.label:
