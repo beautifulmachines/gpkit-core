@@ -159,7 +159,8 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
   constraint labels share it, and no name appears twice.
 - **Names use Unicode NFKC**, as in Python expressions. For example, `ϵ` and `ε` name the same
   variable in a declaration, a path or a setting. Declaring both is an error. The rule also
-  applies to labels and import names. A quoted file path keeps its spelling.
+  applies to labels, dimensions and import names: `from lib import ϕ` looks for `φ.gpm`, the
+  normalized name. A quoted file path keeps its spelling.
 - **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `from`, `const`, `model`,
   `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`,
   `maximize`, `margin`, `growth`, `interface` and `implements`.

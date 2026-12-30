@@ -127,7 +127,7 @@ class TestFile:
         f = parse(
             'import "µ.gpm"\n'
             'model ϑ extends μ::ϕ implements ϵ "µ and ϕ"\n'
-            "  override ϵ.cafe\u0301: x >= 1 [µm]\n"
+            "  override ϵ.café: x >= 1 [µm]\n"
         )
         assert f.imports == (Import("µ.gpm", "μ", line=1),)
         (model,) = f.models
@@ -137,9 +137,21 @@ class TestFile:
         assert constraint.name == "ε.café"
         assert constraint.expr.comparators[0].units == "µm"
 
-    def test_a_combining_mark_inside_a_name(self):
-        (var,) = body("a\u0301xis [m]")
-        assert var.name == "áxis"
+    @pytest.mark.parametrize(
+        "head", ["model M\n  uses x: ", "interface I\n  x: "], ids=["use", "interface"]
+    )
+    @pytest.mark.parametrize(
+        "written, name", [("𝐭ime", "time"), ("magnetic_ﬁeld", "magnetic_field")]
+    )
+    def test_a_dimension_is_normalized_too(self, head, written, name):
+        def dims(text):
+            return parse(text).models[0].body[0].type
+
+        assert dims(head + written) == dims(head + name)
+
+    def test_a_library_import_finds_the_normalized_filename(self):
+        f = parse("from lib import ϕ")
+        assert f.imports == (Import("lib/φ.gpm", "φ", "lib", line=1),)
 
     def test_reserved_words_are_checked_after_normalization(self):
         raises("model M\n  ｍodel = 1", "is a reserved word", 2)

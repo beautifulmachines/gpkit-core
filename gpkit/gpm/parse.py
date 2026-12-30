@@ -297,17 +297,6 @@ def normalized(name):
     return unicodedata.normalize("NFKC", name)
 
 
-def _continues_name(tokens, tok):
-    "Python 3.11's tokenizer splits a name at a combining mark, even mid-word."
-    return (
-        tok.type in (tokenize.ERRORTOKEN, tokenize.NAME, tokenize.NUMBER)
-        and tokens
-        and tokens[-1].type == tokenize.NAME
-        and tokens[-1].end == tok.start
-        and (tokens[-1].string + tok.string).isidentifier()
-    )
-
-
 def _joined(tokens):
     "tokens with each file::Name, written with no spaces, as one name."
     out, i = [], 0
@@ -444,11 +433,6 @@ class _Parser:
                     stack.append(stack[-1][-1].block)
                 elif tok.type == tokenize.DEDENT:
                     stack.pop()
-                elif _continues_name(tokens, tok):
-                    head = tokens[-1]
-                    tokens[-1] = head._replace(
-                        string=head.string + tok.string, end=tok.end
-                    )
                 elif tok.type == tokenize.ERRORTOKEN:
                     raise self.error(f"can't read {tok.string!r}", tok.start[0])
                 elif tok.type not in skipped:
@@ -707,7 +691,7 @@ class _Parser:
         if unknown := [name for name in names if name not in DIMENSIONS]:
             message = f"{unknown[0]} isn't a dimension, such as length or force"
             raise self.error(not_a_type(unknown[0], message), line)
-        text = _units(toks)
+        text = normalized(_units(toks))
         try:
             if not all(isinstance(n, _ALLOWED_IN_TYPE) for n in ast.walk(tree)):
                 raise ValueError
