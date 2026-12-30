@@ -157,6 +157,8 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
 
 - **Each model has one namespace.** Its variables, uses, expressions, submodels, params and
   constraint labels share it, and no name appears twice.
+- **Names are NFKC-normalized**, as in Python, so `ϵ` and `ε` are one name. Quoted file paths
+  aren't.
 - **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `from`, `const`, `model`,
   `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`,
   `maximize`, `margin`, `growth`, `interface` and `implements`.

@@ -15,6 +15,7 @@ import itertools
 import keyword
 import re
 import tokenize
+import unicodedata
 from dataclasses import dataclass, field
 from tokenize import TokenError
 
@@ -291,6 +292,11 @@ class _Line:
         return self.block[-1].end if self.block else self.tokens[-1].end[0]
 
 
+def normalized(name):
+    "The spelling Python's ast gives an identifier in an expression."
+    return unicodedata.normalize("NFKC", name)
+
+
 def _joined(tokens):
     "tokens with each file::Name, written with no spaces, as one name."
     out, i = [], 0
@@ -345,7 +351,7 @@ def _type_names(tokens):
     names, joins = tokens[::2], tokens[1::2]
     joined = len(names) == len(joins) + 1 and all(t.string == "+" for t in joins)
     named = joined and all(t.type == tokenize.NAME for t in names)
-    return tuple(t.string for t in names) if named else ()
+    return tuple(normalized(t.string) for t in names) if named else ()
 
 
 def _unclear(tokens):
@@ -468,6 +474,7 @@ class _Parser:
         stem, dot, suffix = path.rpartition("/")[2].rpartition(".")
         if (dot, suffix) != (".", "gpm"):
             raise self.error(f'import "{path}" isn\'t a .gpm file', ln.line)
+        stem = normalized(stem)
         if not stem.isidentifier() or _reserved(stem):
             raise self.error(
                 f'import "{path}": {stem!r} isn\'t a name; rename the file', ln.line
@@ -518,7 +525,7 @@ class _Parser:
         if len(toks) > 1 and toks[1].string == "extends":
             if len(toks) != 3 or toks[2].type != tokenize.NAME:
                 raise self.error("extends takes a model: Name or file::Name", ln.line)
-            extends, toks = toks[2].string, toks[:1]
+            extends, toks = normalized(toks[2].string), toks[:1]
         if len(toks) != 1:
             raise self.error(
                 "write model Name, then extends Parent and implements Interface,"
@@ -539,12 +546,13 @@ class _Parser:
 
     def defined(self, tok, ln, body, **common):
         "The model or interface that line ln, its block read as body, names with tok."
-        if tok.string in DIMENSIONS:
+        name = self.name(tok)
+        if name in DIMENSIONS:
             raise self.error(
-                f"{tok.string} is a dimension: a model needs another name", ln.line
+                f"{name} is a dimension: a model needs another name", ln.line
             )
         where = {"line": ln.line, "file": self.filename, "end": ln.end}
-        return ModelDef(self.name(tok), body=body, **where, **common)
+        return ModelDef(name, body=body, **where, **common)
 
     def listed(self, ln):
         "One line of an interface's body: a variable by its type, a use or a param."
@@ -683,7 +691,7 @@ class _Parser:
         if unknown := [name for name in names if name not in DIMENSIONS]:
             message = f"{unknown[0]} isn't a dimension, such as length or force"
             raise self.error(not_a_type(unknown[0], message), line)
-        text = _units(toks)
+        text = normalized(_units(toks))
         try:
             if not all(isinstance(n, _ALLOWED_IN_TYPE) for n in ast.walk(tree)):
                 raise ValueError
@@ -783,11 +791,12 @@ class _Parser:
                 f"{tok.string} is another file's: a name declared here is one word",
                 tok.start[0],
             )
-        if _reserved(tok.string):
+        name = normalized(tok.string)
+        if _reserved(name):
             raise self.error(
                 f"{tok.string!r} is a reserved word; choose another name", tok.start[0]
             )
-        return tok.string
+        return name
 
     def label(self, toks, line, dotted):
         "A constraint's or group's label; override may name a member, group.name."

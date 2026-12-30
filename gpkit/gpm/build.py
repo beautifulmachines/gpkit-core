@@ -67,6 +67,7 @@ from .parse import (
     Use,
     Var,
     is_numeric,
+    normalized,
     not_a_type,
     parse,
 )
@@ -1784,6 +1785,7 @@ def _given(module, settings, files):
     for key, value in settings.items():
         source, text = _Given(module, files, key), str(value)
         file, _, name = text.rpartition("::")
+        name = normalized(name)
         named = file in files and name in files[file].names
         try:
             if key in ("minimize", "maximize"):
@@ -1803,7 +1805,7 @@ def _given(module, settings, files):
         if not isinstance(s, Set | Assign | Objective) or computed:
             raise GPMError("a setting is a path and its value", source.name)
         if named and not isinstance(s, Objective):
-            s = replace(s, expr=ast.Name(id=text, ctx=ast.Load()))
+            s = replace(s, expr=ast.Name(id=f"{file}::{name}", ctx=ast.Load()))
         out.append(replace(s, line=None))
     return out
 
@@ -1821,7 +1823,8 @@ def _root(module, name, files):
     objective, its own or inherited."""
     if name is not None:
         try:
-            found = module.definition(name, files)
+            path, sep, own = name.rpartition("::")
+            found = module.definition(path + sep + normalized(own), files)
         except (ValueError, TypeError) as e:
             raise GPMError(str(e), module.name) from None
         if found.model.interface:
@@ -1849,10 +1852,15 @@ def _problem(module, root_def, files, settings):
     """
     written = _Source(list(files.values()))
     given = _given(module, settings, files)
-    at = {s.name: s for s in given if isinstance(s, Assign)}
-    for name, s in at.items():
-        if why := root_def.unsettable(name):
+    at = {}
+    for s in given:
+        if not isinstance(s, Assign):
+            continue
+        if s.name in at:
+            raise s.error(f"{s.name} is set twice: {at[s.name].file} sets it too")
+        if why := root_def.unsettable(s.name):
             raise s.error(why)
+        at[s.name] = s
     args = {name: _argument(module, root_def, s) for name, s in at.items()}
     root = _Scope(root_def, (), args, ({}, {}, {}), {})
     root.at.update((name, root.setter(s)) for name, s in at.items())

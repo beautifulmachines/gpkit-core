@@ -123,6 +123,39 @@ class TestFile:
         assert show(store.body[5].expr) == "(287 [J/(kg*K)])"
         assert show(store.body[8].expr) == "Tank(V=V, p=p)"
 
+    def test_names_match_the_spelling_python_gives_an_expression(self):
+        f = parse(
+            'import "µ.gpm"\n'
+            'model ϑ extends μ::ϕ implements ϵ "µ and ϕ"\n'
+            "  override ϵ.café: x >= 1 [µm]\n"
+        )
+        assert f.imports == (Import("µ.gpm", "μ", line=1),)
+        (model,) = f.models
+        assert (model.name, model.extends, model.implements) == ("θ", "μ::φ", ("ε",))
+        assert model.description == "µ and ϕ"
+        (constraint,) = model.body
+        assert constraint.name == "ε.café"
+        assert constraint.expr.comparators[0].units == "µm"
+
+    @pytest.mark.parametrize(
+        "head", ["model M\n  uses x: ", "interface I\n  x: "], ids=["use", "interface"]
+    )
+    @pytest.mark.parametrize(
+        "written, name", [("𝐭ime", "time"), ("magnetic_ﬁeld", "magnetic_field")]
+    )
+    def test_a_dimension_is_normalized_too(self, head, written, name):
+        def dims(text):
+            return parse(text).models[0].body[0].type
+
+        assert dims(head + written) == dims(head + name)
+
+    def test_a_library_import_finds_the_normalized_filename(self):
+        f = parse("from lib import ϕ")
+        assert f.imports == (Import("lib/φ.gpm", "φ", "lib", line=1),)
+
+    def test_reserved_words_are_checked_after_normalization(self):
+        raises("model M\n  ｍodel = 1", "is a reserved word", 2)
+
     def test_an_import_is_named_for_its_file(self):
         f = parse('import "parts/tank.gpm"')
         assert f.imports == (Import("parts/tank.gpm", "tank", line=1),)

@@ -101,6 +101,44 @@ class TestText:
         assert str(err.value).startswith("parts/bad.gpm:3: ")
 
 
+class TestNames:
+    def test_the_declaration_expression_and_setting_name_one_variable(self):
+        beam = """\
+model Beam
+  minimize x
+  x [m]
+  ϵ = 2 [m]
+  c: x >= ϵ
+"""
+        assert cost(loads(beam)) == pytest.approx(2)
+        assert cost(loads(beam, settings={"ϵ": "3 [m]"})) == pytest.approx(3)
+
+    def test_two_spellings_do_not_silently_choose_the_second(self):
+        with pytest.raises(GPMError, match="μ is declared twice"):
+            loads("model Beam\n  µ = 2 [m]\n  μ = 5 [m]\n  minimize μ")
+
+    def test_two_settings_cannot_name_one_variable(self):
+        text = CHOICE.replace("scale", "μ")
+        with pytest.raises(GPMError, match="μ is set twice: settings"):
+            loads(text, settings={"µ": "3", "μ": "5"})
+
+    def test_a_path_through_a_submodel(self):
+        text = CHOICE.replace("wall", "ϕ").replace(
+            "floor: t >= 1 [mm]", "μ = 1 [mm]\n  floor: t >= μ"
+        )
+        model = loads(text, settings={"φ.µ": "4 [mm]"})
+        assert cost(model) == pytest.approx(8e-3)
+
+    def test_a_root_and_a_setting_by_a_models_key(self, tmp_path):
+        (tmp_path / "parts").mkdir()
+        (tmp_path / "parts/tail.gpm").write_text(TAILS.replace("Boom", "θ"))
+        main = tmp_path / "main.gpm"
+        text = AIRCRAFT.replace("tail.gpm", "parts/tail.gpm").replace("Gas", "φ")
+        main.write_text(text + "  minimize W\n")
+        model = load(main, "main::ϕ", settings={"Tail": "parts/tail::ϑ"})
+        assert cost(model) == pytest.approx(2)
+
+
 class TestSettings:
     "Each is read as a line of the root would be, and set after all of them."
 
