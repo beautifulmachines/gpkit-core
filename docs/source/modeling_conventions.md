@@ -912,7 +912,7 @@ This is idiomatic when there's no inter-segment coupling, no mission-level varia
 reason to name the top-level glue. A named subclass adds value when the top-level owns
 variables (takeoff fuel, total mass) or appears in a catalog/registry.
 
-`apply_subs()`, `to_ir()`, and `model.walk()` all work correctly: the anonymous model has
+`to_ir()` and `model.walk()` both work correctly: the anonymous model has
 no lineage, but its named children are fully traversable.
 
 ---

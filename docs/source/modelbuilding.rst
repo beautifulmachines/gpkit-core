@@ -99,8 +99,8 @@ It prints as written when both sides were written as expressions:
     q >= c                # q[:] ≥ c[:]
     w >= x*q + y*q**2     # w[:] ≥ x⋅q[:] + y⋅q[:]²
 
-A side assembled element by element has no vector form to print, so the constraint prints, and
-writes to TOML, one element per line. It is still one vector constraint, with the same keys:
+A side assembled element by element has no vector form to print, so the constraint prints
+one element per line. It is still one vector constraint, with the same keys:
 
 .. code-block:: python
 

@@ -1903,8 +1903,8 @@ class _Source:
     - consts, by ref, "file::name": [file, line]
     - settings, by the path each value or param choice sets: [file, line] of
       the one that won, a vector element's over its whole vector's. They
-      describe the files: a value changed after the load, by apply_subs or
-      free, shows in substitutions and kind, not here
+      describe the files: a value changed after the load, by a substitution
+      or free, shows in substitutions and kind, not here
 
     A node adds definition, params (the model each model param chose), bindings
     (each use's variable ref, submodel path, or the written path of an

@@ -1,4 +1,4 @@
-"""Tests for rendering expressions and constraints as text, LaTeX and TOML.
+"""Tests for rendering expressions and constraints as text and LaTeX.
 
 Every form comes from one traversal, so these pin where the forms used to
 disagree: numbers, parentheses, and nomials that were never written as one
@@ -8,7 +8,6 @@ expression.
 from gpkit import Variable, VectorVariable, units
 from gpkit.ast_nodes import VarNode, ast_from_ir, to_ast
 from gpkit.display.render import LATEX, LATEX_ALIGNED, TEXT, render
-from gpkit.toml._printer import constraint_to_expr
 
 x = Variable("x")
 y = Variable("y")
@@ -67,18 +66,13 @@ class TestCancelled:
         assert "ast" not in (x >= self.expr).to_ir()["right"]
 
 
-def _bare(ref):
-    "x and y have no lineage or units, so each ref is the name TOML writes."
-    return ref
-
-
 def _terms(text):
     "The terms of a sum, whatever order they print in."
     return set(text.split(" + "))
 
 
 class TestNumbers:
-    "Text and LaTeX show the same digits; TOML shows the exact value."
+    "Text and LaTeX show the same digits."
 
     def test_str_and_latex_show_the_same_coefficient(self):
         c = x >= 2.71828 * y
@@ -87,10 +81,6 @@ class TestNumbers:
 
     def test_large_coefficient_uses_latex_scientific_notation(self):
         assert render(1234567 * x, LATEX) == r"1.235 \times 10^{6} x"
-
-    def test_toml_coefficient_is_exact(self):
-        c = (x >= 2.71828 * y).to_ir()
-        assert constraint_to_expr(c, _bare) == "x >= 2.71828*y"
 
 
 class TestParentheses:
@@ -118,12 +108,6 @@ class TestUnwritten:
 
     def test_latex_spaces_coefficient_from_variable(self):
         assert _terms(render(self.derived, LATEX)) == {"2.718 x^{0.3333}", "3"}
-
-    def test_toml_renders_it(self):
-        c = x >= self.derived
-        left, right = constraint_to_expr(c.to_ir(), _bare).split(" >= ")
-        assert left == "x"
-        assert _terms(right) == {"2.71828*x**0.33333", "3"}
 
 
 class TestArrayLiterals:

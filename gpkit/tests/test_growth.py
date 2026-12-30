@@ -17,7 +17,6 @@ from gpkit import (
 )
 from gpkit.constraints.relax import ConstantsRelaxed, ConstraintsRelaxed
 from gpkit.exceptions import DuplicatePath
-from gpkit.toml import apply_subs
 
 
 def kg(sol, var):
@@ -62,7 +61,7 @@ class TestDeclaration:
     def test_fraction_is_one_of_its_models_variables(self):
         wing = Wing()
         assert wing.m.key.growth_fraction in wing.own_varkeys
-        apply_subs(wing, {"Wing": {"f_growth_m": 0.5}})
+        wing.substitutions["f_growth_m"] = 0.5
         assert kg(wing.solve(verbosity=0), wing.m) == pytest.approx(150)
 
     def test_a_variable_at_the_fractions_path_is_refused(self):

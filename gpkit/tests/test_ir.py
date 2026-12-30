@@ -2,7 +2,6 @@
 
 import dataclasses
 import json
-import tomllib
 
 import numpy as np
 import pytest
@@ -55,7 +54,6 @@ def _text(node, fmt=TEXT):
     return render_ast(node, fmt, str)
 
 
-from gpkit.toml import to_toml
 from gpkit.units import qty, units, ureg
 from gpkit.util.small_classes import EMPTY_HV, HashVector
 
@@ -282,7 +280,7 @@ class TestVarKeyIR:
         assert "units" not in ir
 
     def test_with_units(self):
-        "Units are reported as declared -- to_toml() writes this back out."
+        "Units are reported as declared."
         vk = VarKey("S", units="m^2")
         assert vk.to_ir()["units"] == "m^2"
 
@@ -758,13 +756,6 @@ class TestIRVersion:
         with pytest.raises(IRVersionError, match="gpkit_ir_version"):
             check_ir_version({} if version is None else self._doc(version))
 
-    def test_to_toml_refuses_a_document_it_cannot_read(self):
-        "to_toml is the one in-repo IR reader, so it is where the check has teeth."
-        ir = Model(Variable("x"), [Variable("x") >= 1]).to_ir()
-        ir["gpkit_ir_version"] = "99.0"
-        with pytest.raises(IRVersionError, match="gpkit_ir_version"):
-            to_toml(ir)
-
 
 class TestModelIR:
     """Tests for Model.to_ir()."""
@@ -932,11 +923,6 @@ class TestVectorConstraintIR:
         ]
         assert parent["left"] == {"ast": {"node": "var", "ref": q.key.ref}}
         assert parent["right"] == {}
-        toml_doc = tomllib.loads(to_toml(m))
-        assert toml_doc["model"]["constraints"][:2] == [
-            "q[0] >= 2*x**0.5",
-            "q[1] >= 2*y**0.5",
-        ]
 
     def test_a_scalar_variable_times_a_vector_is_written_as_itself(self):
         "rho*V promotes rho to an array to multiply; the written form is still rho."

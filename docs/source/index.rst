@@ -30,7 +30,6 @@ Table of contents
        visint
        modelbuilding
        gpm
-       tomlmodels
        advancedcommands
        signomialprogramming
        examples

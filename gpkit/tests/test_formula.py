@@ -13,7 +13,7 @@ from gpkit.ast_nodes import (
     evaluate,
 )
 from gpkit.constraints.relax import ConstantsRelaxed
-from gpkit.display.render import LATEX, TEXT, TOML, render_ast
+from gpkit.display.render import LATEX, TEXT, render_ast
 
 
 def var(v):
@@ -132,7 +132,6 @@ class TestShown:
         [
             (TEXT, "exp(a - (b + c))⋅sqrt(b)"),
             (LATEX, r"\exp\left(a - \left(b + c\right)\right) \sqrt{b}"),
-            (TOML, "exp(a - (b + c))*sqrt(b)"),
         ],
     )
     def test_render(self, fmt, text):

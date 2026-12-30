@@ -64,10 +64,9 @@ class PiNode(ConstNode):
 class UnitsNode(ASTNode):
     """A pure-units leaf in the expression tree (e.g. units.m, units.lbf).
 
-    Rendered as its units, so ``4 * units.m`` shows what the 4 measures.  TOML
-    writes it as a unit literal, never as 1: its units can differ in scale from
-    a neighboring variable's (a kW variable over a bare 1 W carries a factor of
-    1000), so dropping it would change the solved values on reload.
+    Rendered as its units, so ``4 * units.m`` shows what the 4 measures.
+    It is never a plain 1: its units can differ in scale from a neighboring
+    variable's (a kW variable over a bare 1 W carries a factor of 1000).
     """
 
     units: object  # pint Quantity
