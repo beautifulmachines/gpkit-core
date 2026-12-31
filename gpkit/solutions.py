@@ -185,6 +185,10 @@ class Solution:
         "A variable's value, or an expression's with the solution substituted in"
         if hasattr(key, "sub") and not hasattr(key, "key"):
             return self._substituted(key)
+        members = self.primal.varset.across(key, self.constants.varset)
+        if members is not None:
+            values = np.stack([self[vk] for vk in members.flat])
+            return values.reshape(members.shape + values.shape[1:])
         try:
             vk, value = self.primal.item(key)
         except KeyError:

@@ -1,5 +1,6 @@
 "Implements the VarMap class"
 
+import math
 from collections.abc import MutableMapping
 
 import numpy as np
@@ -30,6 +31,35 @@ def _nested_lookup(nested_keys, val_dict):
 def is_veckey(key):
     "return True iff this key corresponds to a VectorVariable"
     return bool(getattr(key, "shape", None)) and not getattr(key, "idx", None)
+
+
+def _array_index(parts, lineage):
+    "The subscripts a path leaves out: (2,) for points.pump and points[2].pump."
+    if len(parts) != len(lineage):
+        return None
+    index = []
+    for part, segment in zip(parts, lineage):
+        if part == segment:
+            continue
+        if not isinstance(segment, str) or not segment.endswith("]"):
+            return None
+        name, _, i = segment[:-1].rpartition("[")
+        if name != part or not i.isdecimal():
+            return None
+        index.append(int(i))
+    return tuple(index)
+
+
+def array_values(name, value, shape, element_shape):
+    "One value for all members, or a leading axis for each array in the path."
+    given = np.shape(value)
+    if given in ((), element_shape):
+        return (value for _ in np.ndindex(shape))
+    if given != shape + element_shape:
+        raise ValueError(f"{name} has shape {shape + element_shape}, not {given}")
+    if not hasattr(value, "shape"):
+        value = np.asarray(value)
+    return (value[i] for i in np.ndindex(shape))
 
 
 class VarSet(set):
@@ -106,6 +136,33 @@ class VarSet(set):
         "Return np.array of keys for a given veckey"
         return np.array(self._by_vec.get(veckey, ()))
 
+    def across(self, path, *others):
+        """An array path's keys in index order, including any in the other sets.
+
+        A solution can have some elements free and others fixed. The indexed
+        keys are still the only keys in the model and its IR.
+        """
+        if not isinstance(path, str) or "." not in path:
+            return None
+        sets = (self, *others)
+        if any(path in vs._by_ref for vs in sets):
+            return None
+        *parts, name = path.split(".")
+        found = {}
+        for vs in sets:
+            for key in vs.by_name(name):
+                if index := _array_index(parts, key.lineage):
+                    found[index] = key
+        if not found or len({len(index) for index in found}) != 1:
+            return None
+        shape = tuple(max(axis) + 1 for axis in zip(*found))
+        if len(found) != math.prod(shape):  # not a full array
+            return None
+        members = np.empty(shape, dtype=object)
+        for index, member in found.items():
+            members[index] = member
+        return members
+
     def keys(self, key):
         "set of all keys in self that the input key refers to"
         key = getattr(key, "key", None) or key  # Variable case
@@ -114,6 +171,10 @@ class VarSet(set):
         # For full ref strings (e.g. "Motor.x"), resolve via _by_ref
         if isinstance(key, str) and key in self._by_ref:
             out.update(self.keys(self._by_ref[key]))
+        members = self.across(key)
+        if members is not None:
+            for member in members.flat:
+                out.update(self.keys(member))
         for k in self.by_name(key).union((key,) if is_veckey(key) else ()):
             if is_veckey(k):
                 out.update(self.by_vec(k).flat)
@@ -185,9 +246,13 @@ class VarSet(set):
         key = getattr(key, "key", None) or key  # Variable case
         if super().__contains__(key):
             return True
-        if isinstance(key, str) and key in self._by_ref:
-            return True
-        return key in self._by_name or key in self._by_vec
+        if isinstance(key, str):
+            return (
+                key in self._by_ref
+                or key in self._by_name
+                or self.across(key) is not None
+            )
+        return key in self._by_vec
 
 
 class FrozenVarSet(VarSet):
@@ -315,7 +380,7 @@ class VarMap(MutableMapping):
             return key in self._data  # fast path: scalar VarKey
         # string or veckey: resolve via VarSet, then check _data
         try:
-            self.item(key)
+            _ = self[key]
             return True
         except KeyError:
             return False
@@ -348,7 +413,26 @@ class Substitutions(VarMap):
         self.freed = set()
         super().__init__(*args, **kwargs)
 
+    def __getitem__(self, key):
+        members = self._varset.across(key)
+        if members is None:
+            return super().__getitem__(key)
+        if not any(vk in self for vk in members.flat):
+            raise KeyError(key)
+        missing = np.full(members.flat[0].shape, np.nan)
+        values = np.stack([self.get(vk, missing) for vk in members.flat])
+        return values.reshape(members.shape + values.shape[1:])
+
     def __setitem__(self, key, value):
+        members = self._varset.across(key)
+        if members is not None:
+            values = array_values(key, value, members.shape, members.flat[0].shape)
+            # Validate every element before replacing any existing substitution.
+            pending = Substitutions()
+            pending.register_keys(self._varset.keys(key))
+            pending.update(zip(members.flat, values))
+            self.merge(pending)
+            return
         key = self._varset.resolve(key)
         if is_veckey(key):  # VarMap splits it, and each element comes back here
             if callable(value):

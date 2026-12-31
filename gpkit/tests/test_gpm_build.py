@@ -1163,6 +1163,104 @@ model Pumps
 class TestArrays:
     "Each element is a scope; an argument broadcasts, the array's axis first"
 
+    def test_set_across_an_array(self, tmp_path):
+        text = PUMPS + "  points.k = 3 [W*s/m^3]\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(45, rel=1e-4)
+        model = build(tmp_path, text, settings={"points.k": "[1, 2, 3] [kW*s/m^3]"})
+        assert cost(model) == pytest.approx(36000, rel=1e-4)
+        assert set(model.to_ir()["gpm"]["settings"]) == {
+            f"points[{i}].k" for i in range(3)
+        }
+
+    def test_setting_each_element_checks_shape_and_units(self, tmp_path):
+        with pytest.raises(GPMError, match=r"k has shape \(3,\), not \(2,\)"):
+            build(tmp_path, PUMPS, settings={"points.k": "[1, 2] [W*s/m^3]"})
+        with pytest.raises(GPMError, match="k must have the dimensions"):
+            build(tmp_path, PUMPS, settings={"points.k": "1 [s]"})
+
+    def test_setting_an_array_and_one_of_its_elements(self, tmp_path):
+        text = PUMPS + "  points.k = 3 [W*s/m^3]\n  points[1].k = 2 [W*s/m^3]\n"
+        with pytest.raises(GPMError, match=r"points\[1\].k is set twice"):
+            build(tmp_path, text)
+
+    def test_a_vector_on_each_element(self, tmp_path):
+        text = RODS + "  rods.k = [2, 3]\n"
+        assert cost(build(tmp_path, text)) == pytest.approx(10, rel=1e-4)
+        model = build(tmp_path, text, settings={"rods.k": "[[2, 3], [4, 5]]"})
+        assert cost(model) == pytest.approx(14, rel=1e-4)
+
+    def test_read_across_an_array_with_one_element_fixed(self, tmp_path):
+        model = build(tmp_path, PUMPS, settings={"points[1].P": "15 [W]"})
+        assert model.substitutions["points.P"] == pytest.approx(
+            [float("nan"), 15, float("nan")], nan_ok=True
+        )
+        sol = model.solve(verbosity=0)
+        assert sol["points.P"].to("W").magnitude == pytest.approx([4, 15, 16], rel=1e-4)
+        assert sol["points[1].P"].magnitude == pytest.approx(15)
+        with pytest.raises(KeyError):
+            _ = sol["k"]
+
+    def test_a_path_through_each_element(self, tmp_path):
+        text = """\
+        model Pump
+          eta = 0.5
+          P [W]
+          power: P >= 1 [W]/eta
+        model Point
+          pump = Pump()
+        model Plant
+          minimize sum(points.pump.P)
+          points(3) = Point()
+        """
+        model = build(tmp_path, text)
+        eta = "points.pump.eta"
+        model.substitutions[eta] = [0.25, 0.5, 1]
+        sol = model.solve(verbosity=0)
+        assert sol["points.pump.P"].magnitude == pytest.approx([4, 2, 1], rel=1e-4)
+        assert sol[eta].magnitude == pytest.approx([0.25, 0.5, 1])
+        sweep = model.sweep({eta: [0.5, 1]}, verbosity=0)
+        assert [s.cost.magnitude for s in sweep] == pytest.approx([6, 3], rel=1e-4)
+        assert {k.ref for k in sweep.swept} == {
+            f"points[{i}].pump.eta" for i in range(3)
+        }
+        assert cost(model) == pytest.approx(7, rel=1e-4)
+
+    def test_the_order_is_numeric(self, tmp_path):
+        text = PUMPS.replace("N: integer = 3", "N: integer = 12").replace(
+            "[2, 5, 8]", "1"
+        )
+        model = build(tmp_path, text)
+        assert "points.k" in model.varkeys
+        model.substitutions["points.k"] = list(range(1, 13))
+        assert model.substitutions["points[10].k"] == 11
+
+    def test_a_failed_update_keeps_the_previous_values(self, tmp_path):
+        model = build(tmp_path, PUMPS)
+        key = "points.k"
+        model.substitutions[key] = [1, 2, 3]
+        with pytest.raises(ValueError, match="finite number"):
+            model.substitutions[key] = [5, float("nan"), 7]
+        assert model.substitutions["points[0].k"] == 1
+        assert key in model.substitutions
+        assert model.substitutions[key] == pytest.approx([1, 2, 3])
+        model.free(key)
+        assert key not in model.substitutions
+        assert len(model.substitutions.freed) == 3
+
+    def test_the_first_index_selects_an_array_element(self, tmp_path):
+        text = RODS + "  rods.k = [1, 2]\n"
+        for path in ("rods.k[0]", "rods[0].k"):
+            model = build(tmp_path, text, settings={path: "[3, 5]"})
+            assert model.substitutions["rods.k"].tolist() == [[3, 5], [1, 2]]
+
+    def test_an_array_of_vectors_keeps_both_axes(self, tmp_path):
+        model = build(tmp_path, RODS)
+        model.substitutions["rods.k"] = [[1, 2], [3, 4]]
+        sol = model.solve(verbosity=0)
+        assert sol["rods.k"].magnitude.tolist() == [[1, 2], [3, 4]]
+        assert model.substitutions["rods.k"].tolist() == [[1, 2], [3, 4]]
+        assert cost(model) == pytest.approx(10, rel=1e-4)
+
     def test_an_argument_per_element(self, tmp_path):
         model = build(tmp_path, PUMPS)
         assert cost(model) == pytest.approx(2 * 15)

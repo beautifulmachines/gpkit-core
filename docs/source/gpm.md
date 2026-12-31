@@ -172,8 +172,13 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
   library. Renaming an import never changes it. Moving a const to another file does, and so does
   loading from another folder, unless the const is in a library.
   Tables and reports show just `g`, unless something else shown has that name.
-- **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
-  array's elements.
+- **Across an array,** `points.pump.P` is the vector of pump powers in index order, in a
+  constraint or in a solution (`sol["points.pump.P"]`). A setting follows the same path.
+  For three points, `points.pump.eta = 0.6` sets all three efficiencies and
+  `points.pump.eta = [0.5, 0.6, 0.7]` sets one per point. This works in a file and in
+  `settings` passed to `load`. On the built model, `model.substitutions["points.pump.eta"] = 0.6`
+  sets the same values. To sweep all three together, use
+  `model.sweep({"points.pump.eta": [0.5, 0.6]})`.
 - **Setting a value on a path that doesn't exist is an error.** Setting never creates anything.
 - **A model sets values and choices only inside what it places,** at any depth, and never through a
   use. Given `drag = Drag(wing = wing)`, write `wing.S = 5 [m^2]`, not `drag.wing.S = 5 [m^2]`.
