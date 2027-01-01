@@ -12,7 +12,6 @@ it, is checked when a model is built.
 import ast
 import io
 import itertools
-import keyword
 import re
 import tokenize
 import unicodedata
@@ -62,6 +61,23 @@ KEYWORDS = frozenset(
     + ["tight", "loose", "minimize", "maximize", "computed"]
     + ["interface", "implements", "growth", "margin"]
 )
+# Python's keywords, listed so that the names a file may use don't change with Python
+_PYTHON = frozenset(
+    ["False", "None", "True", "and", "as", "assert", "async", "await", "break"]
+    + ["class", "continue", "def", "del", "elif", "else", "except", "finally", "for"]
+    + ["from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or"]
+    + ["pass", "raise", "return", "try", "while", "with", "yield"]
+)
+RESERVED = KEYWORDS | _PYTHON | {"pi"}
+# how GPM writes each kind of token but a name, where Python has more ways
+_TOKENS = {
+    tokenize.NUMBER: r"([0-9]+\.?[0-9]*|\.[0-9]+)([eE][-+]?[0-9]+)?",
+    tokenize.STRING: r'"[^"\n]*"',
+    tokenize.OP: r"[-+*/^()\[\]{},:.=<>]|[<>=]=",
+}
+_CODE = re.compile(r'([^"#]|"[^"]*")*')  # a line up to its comment
+_CONTINUE = "to continue a line, put the expression in parentheses"
+_NO_BLOCK = f"an indented block follows only a group's label; {_CONTINUE}"
 # stand in for a units bracket, and for ::, while ast reads the line
 _UNITS, _IN = "_gpm_units_", "_gpm_in_"
 _OPENS, _CLOSES = {"(", "[", "{"}, {")", "]", "}"}
@@ -363,7 +379,7 @@ def _unclear(tokens):
         start = next((i for i in opens if _closing(tokens, i) == start), 0)
     while start and tokens[start - 1].string in ("-", "+"):
         start -= 1
-    return start > 0 and tokens[start - 1].string in ("/", "^", "**")
+    return start > 0 and tokens[start - 1].string in ("/", "^")
 
 
 def _units(tokens):
@@ -389,10 +405,6 @@ def not_a_type(name, otherwise):
         return f"{name} is a unit: write its dimension, {_spelled(qty(name).dimensionality)}"
     except AttributeError:  # pint knows no such unit
         return otherwise
-
-
-def _reserved(name):
-    return name in KEYWORDS or keyword.iskeyword(name)
 
 
 def is_numeric(node):
@@ -422,6 +434,9 @@ class _Parser:
         top, tokens = [], []
         stack = [top]
         skipped = (tokenize.NL, tokenize.NEWLINE, tokenize.COMMENT, tokenize.ENDMARKER)
+        for number, line in enumerate(text.split("\n"), 1):
+            if "\\" in _CODE.match(line)[0]:
+                raise self.error(f"GPM has no backslash; {_CONTINUE}", number)
         try:
             for tok in tokenize.generate_tokens(io.StringIO(text).readline):
                 if tok.type == tokenize.NEWLINE and tokens:
@@ -433,16 +448,30 @@ class _Parser:
                     stack.append(stack[-1][-1].block)
                 elif tok.type == tokenize.DEDENT:
                     stack.pop()
-                elif tok.type == tokenize.ERRORTOKEN:
-                    raise self.error(f"can't read {tok.string!r}", tok.start[0])
-                elif tok.type not in skipped:
-                    tokens.append(tok)
-        except tokenize.TokenError as e:  # at the statement that opened it
+                # Python 3.11 gives the space before a character it can't read
+                elif tok.type not in skipped and not tok.string.isspace():
+                    tokens.append(self.token(tok))
+        except tokenize.TokenError as e:
+            if "statement" not in e.args[0]:
+                raise self.error("can't read this line", e.args[1][0]) from None
+            # at the statement that opened it
             line = tokens[0].start[0] if tokens else e.args[1][0]
             raise self.error("a bracket is never closed", line) from None
         except IndentationError as e:
             raise self.error("indentation doesn't match any block", e.lineno) from None
         return top
+
+    def token(self, tok):
+        "tok, if it is one GPM has."
+        written = _TOKENS.get(tok.type)
+        if tok.string.isidentifier() or written and re.fullmatch(written, tok.string):
+            return tok
+        message = f"GPM has no {tok.string}"
+        if tok.string == "**":
+            message += ": a power is written ^"
+        elif tok.string[0] == "'":
+            message += ": a description is in double quotes"
+        raise self.error(message, tok.start[0])
 
     # ── Blocks ───────────────────────────────────────────────────────────
 
@@ -475,7 +504,7 @@ class _Parser:
         if (dot, suffix) != (".", "gpm"):
             raise self.error(f'import "{path}" isn\'t a .gpm file', ln.line)
         stem = normalized(stem)
-        if not stem.isidentifier() or _reserved(stem):
+        if not stem.isidentifier() or stem in RESERVED:
             raise self.error(
                 f'import "{path}": {stem!r} isn\'t a name; rename the file', ln.line
             )
@@ -602,7 +631,7 @@ class _Parser:
         if labeled or unlabeled is not None:
             return self.constraint(toks, ln, check, common, unlabeled)
         if ln.block:
-            raise self.error("an indented block follows only a group's label", ln.line)
+            raise self.error(_NO_BLOCK, ln.line)
         if check:
             raise self.error(f"{check} is written before a constraint's label", ln.line)
         if any(tok.string in ("<=", ">=", "==") for _, tok in _depth0(toks)):
@@ -632,9 +661,7 @@ class _Parser:
         name = self.label(toks[:colon], ln.line, dotted=common["override"])
         if colon < len(toks) - 1:
             if ln.block:
-                raise self.error(
-                    "an indented block follows only a group's label", ln.line
-                )
+                raise self.error(_NO_BLOCK, ln.line)
             relation = self.relation(toks[colon + 1 :], ln.line)
             return Constraint(name, relation, check=check, **common)
         if unlabeled is not None or not ln.block:
@@ -751,7 +778,7 @@ class _Parser:
         if text:
             try:
                 qty(text)
-            # what pint raises for text it can't read: m^^3, m**, 3 m, flurbs, m^x
+            # what pint raises for text it can't read: m^^3, m^, 3 m, flurbs, m^x
             except (ValueError, AssertionError, AttributeError, TypeError, TokenError):
                 raise self.error(f"[{text}] isn't units", line) from None
         return text
@@ -792,7 +819,7 @@ class _Parser:
                 tok.start[0],
             )
         name = normalized(tok.string)
-        if _reserved(name):
+        if name in RESERVED:
             raise self.error(
                 f"{tok.string!r} is a reserved word; choose another name", tok.start[0]
             )
@@ -838,7 +865,7 @@ class _Parser:
         pieces, units, unclear, i = [], {}, None, 0
         while i < len(toks):
             tok, prev = toks[i], toks[i - 1] if i else None
-            if tok.type == tokenize.NAME and keyword.iskeyword(tok.string):
+            if tok.string in _PYTHON:
                 raise self.error(f"{tok.string!r} is a reserved word", line)
             spaced = prev is not None and prev.end != tok.start
             if tok.string == "[" and spaced and self.operand(prev):

@@ -207,6 +207,19 @@ class TestFile:
     def test_words_reserved_for_the_language(self, word):
         raises(f"model M\n  {word} = 1", "is a reserved word", 2)
 
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "model M\n  pi = 3",
+            "model M\n  uses pi: length",
+            "model M\n  override pi [m]",
+            "model M\n  pi: x >= 1",
+            "\nconst pi = 3",
+        ],
+    )
+    def test_pi_is_reserved(self, text):
+        raises(text, "'pi' is a reserved word", 2)
+
     def test_a_const_is_an_assign_owned_by_no_model(self):
         (g,) = parse('const g = 9.81 [m/s^2] "gravity"').consts
         assert (g.name, show(g.expr), g.description) == (
@@ -427,6 +440,62 @@ class TestUnits:
     @pytest.mark.parametrize("text", ["x [m]", "h/x [m]", "h/(x + 1) [m]"])
     def test_units_after_a_name_are_refused(self, text):
         raises(f"model M\n  y = {text}", r"units \[m\] follow a number", 2)
+
+
+class TestTokens:
+    "GPM's tokens are its own list, not whatever Python's tokenizer reads."
+
+    @pytest.mark.parametrize(
+        ("line", "match"),
+        [
+            ("y = 2**3", "GPM has no **: a power is written ^"),
+            ("y [m**2]", "GPM has no **: a power is written ^"),
+            ("y = 0x10", "GPM has no 0x10"),
+            ("y = 1_000", "GPM has no 1_000"),
+            ("y = 2j", "GPM has no 2j"),
+            ("y = 7 // 2", "GPM has no //"),
+            ("c: x != y", "GPM has no !"),
+            ("y = 1; z = 2", "GPM has no ;"),
+            ("y = 2 $ 3", "GPM has no $"),
+            ("y = 2 € 3", "GPM has no €"),
+            ("y [m] 'radius'", "a description is in double quotes"),
+            ('y [m] """radius"""', 'GPM has no """radius"""'),
+            ('y [m] r"radius"', 'GPM has no r"radius"'),
+            ('y [m] f"radius"', 'GPM has no f"'),
+        ],
+    )
+    def test_what_gpm_doesnt_have_is_refused(self, line, match):
+        raises(f"model M\n  x [m]\n  {line}", re.escape(match), 3)
+
+    @pytest.mark.parametrize("number", ["2", "2.", "0.5", ".5", "1e3", "1.5E-3"])
+    def test_decimal_numbers(self, number):
+        (y,) = body(f"y = {number}")
+        assert y.expr.value == float(number)
+
+    @pytest.mark.parametrize(
+        "text", ["c: x >= y \\\n    + z", "c: x >= (y \\\n    + z)", r'x [m] "a\nb"']
+    )
+    def test_a_backslash_is_refused(self, text):
+        raises(f"model M\n  {text}", "no backslash; to continue a line, put", 2)
+
+    def test_a_quote_never_closed(self):
+        "Python 3.11's tokenizer gives the quote as a token, and later ones raise."
+        raises('model M\n  x [m] "radius', "can't read this line|GPM has no", 2)
+
+    @pytest.mark.skipif(
+        sys.version_info < (3, 12), reason="Python 3.11's tokenizer can't read one"
+    )
+    def test_a_name_may_have_a_combining_accent(self):
+        (x,) = body("x\u0302 [m]")
+        assert x.name == "x\u0302"
+
+    def test_a_comment_may_hold_anything(self):
+        (x,) = body(r"""x [m] "size #1"  # a\b, 'c' ** "d\" $""")
+        assert x.description == "size #1"
+
+    @pytest.mark.parametrize("text", ["x >= y +\n    z", "x >= y\n    + z"])
+    def test_a_line_continued_without_parentheses(self, text):
+        raises(f"model M\n  c: {text}", "to continue a line, put the expression in", 2)
 
 
 class TestErrors:

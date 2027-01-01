@@ -60,8 +60,9 @@ model AirStore "Compressed air and the tank that holds it."
 ## Files
 
 A file holds `import`, `const`, `model` and `interface` blocks. Comments start with `#`.
-Indentation marks a block's body and a constraint group's members. A line continues while a
-bracket is open. Declarations inside a block are order-independent.
+Indentation marks a block's body and a constraint group's members. To continue a
+line, put the expression in parentheses: a line goes on while a bracket is open. Declarations inside
+a block are order-independent.
 
 - `import "path/tank.gpm"` makes that file's own models, interfaces and consts available as `tank::Name`, and
   never what it imports. `as name` renames it. Paths are relative to the importing file, a file
@@ -92,7 +93,8 @@ bracket is open. Declarations inside a block are order-independent.
 Every declaration may end with a description in quotes. A variable's description is its gpkit
 `label`, as in `Variable("r", "m", "radius")`. Units are always in brackets (`5 [m/s]`, `x [m]`),
 so they never collide with names such as `N`, `W` or `m`. `[-]` means dimensionless, and so do
-no brackets.
+no brackets. A description is in double quotes, on one line. Numbers are decimal, such as `1000`,
+`0.05` or `1e-3`.
 
 Brackets give the units a value is shown in, and a colon gives a type. A value's type is its
 dimensions, so a use, which has no units of its own, states a type: `uses V: volume`. Writing a
@@ -159,9 +161,12 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
   constraint labels share it, and no name appears twice.
 - **Names are NFKC-normalized**, as in Python, so `ϵ` and `ε` are one name. Quoted file paths
   aren't.
-- **Reserved words aren't names:** Python's keywords, and GPM's own `import`, `from`, `const`, `model`,
-  `extends`, `uses`, `param`, `computed`, `override`, `tight`, `loose`, `minimize`,
-  `maximize`, `margin`, `growth`, `interface` and `implements`.
+- **Reserved words aren't names.** They are `pi`, GPM's own words, and the words Python reserves:
+  - `import`, `from`, `const`, `model`, `extends`, `uses`, `param`, `computed`, `override`, `tight`,
+    `loose`, `minimize`, `maximize`, `margin`, `growth`, `interface`, `implements`
+  - `False`, `None`, `True`, `and`, `as`, `assert`, `async`, `await`, `break`, `class`, `continue`,
+    `def`, `del`, `elif`, `else`, `except`, `finally`, `for`, `global`, `if`, `in`, `is`, `lambda`,
+    `nonlocal`, `not`, `or`, `pass`, `raise`, `return`, `try`, `while`, `with`, `yield`
 - **A path addresses anything below the scope that writes it:** `tank.wall.rho`,
   `points[2].pump.P`, `tank.stress`.
 - **A ref is a path from the root.** Units are an attribute, not part of the ref, so a
