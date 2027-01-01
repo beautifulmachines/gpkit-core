@@ -139,7 +139,7 @@ class TestDeclarations:
             build(tmp_path, text, settings={"L": f"5 {units}"})
         ) == pytest.approx(5)
 
-    @pytest.mark.parametrize("name", ["sum", "linspace", "pi"])
+    @pytest.mark.parametrize("name", ["sum", "linspace"])
     def test_a_built_ins_name_may_be_a_variables(self, tmp_path, name):
         text = f"model M\n  {name} [m]\n  y [m] = 2*{name}\n  lo: {name} >= 3 [m]\n"
         text += "  x [m]\n  c: x >= y\n  minimize x\n"
@@ -1806,7 +1806,7 @@ class TestErrors:
         ("unused", "match", "line"),
         [
             ("model U\n  v [m^^3]", r"\[m\^\^3\] isn't units", 2),
-            ("model U\n  v [m**]", r"\[m\*\*\] isn't units", 2),
+            ("model U\n  v [m^]", r"\[m\^\] isn't units", 2),
             ("model U\n  v = 3 [3 m]", r"\[3 m\] isn't units", 2),
             ("model U\n  uses v [flurbs]", r"\[flurbs\] isn't units", 2),
             ("model U\n  c: v >= 1 [m^x]", r"\[m\^x\] isn't units", 2),

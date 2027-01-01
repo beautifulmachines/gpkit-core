@@ -985,7 +985,7 @@ class _Module:
 
     def __getitem__(self, name):
         "What a name written in this file means: its own, file::Name, or a built-in."
-        if name in _BUILTINS and name not in self.names:
+        if name in _BUILTINS:
             return _BUILTINS[name]
         return self.find(name, self.imports)
 
@@ -1775,7 +1775,7 @@ class _Given:
         module.sources[self.name] = self
 
     def __getitem__(self, name):
-        if name in _BUILTINS and name not in self.module.names:
+        if name in _BUILTINS:
             return _BUILTINS[name]
         return self.module.find(name, self.files)
 
