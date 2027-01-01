@@ -904,14 +904,26 @@ def _beside(imp, path, root):
     )
 
 
+def _read_file(path, name, via):
+    "Report a missing import at its use and bad text in the file that contains it."
+    try:
+        return path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        if via is None:
+            raise
+        raise via.error(f"can't find {via.path}") from None
+    except UnicodeDecodeError:
+        raise GPMError("not UTF-8 text", name) from None
+
+
 class _Module:
     "One file's names: the models and consts it defines, and the files it imports."
 
-    def __init__(self, path, sources, root, text=None):
+    def __init__(self, path, sources, root, text=None, *, via=None):
         """sources holds what lines are read from, by name: each file, then each setting.
         root is a folder every file imported by path must be inside, None for
         anywhere, or _NOWHERE for text given no root; text, if given, is what path
-        holds.
+        holds. via is the import that led here, if any.
 
         Its name, in errors and the IR, is _file_name's. Its key is that without
         .gpm, the file in file::Name wherever a definition is named from outside
@@ -925,7 +937,8 @@ class _Module:
             message = f"{library.name} isn't a name: {_MARK} goes in the folder"
             raise GPMError(f"{message} Python imports", self.name)
         sources[self.name] = self
-        text = path.read_text() if text is None else text
+        if text is None:
+            text = _read_file(path, self.name, via)
         self.file = parse(text, self.name)
         written = (*self.file.imports, *self.file.consts, *self.file.models)
         if path.name == _MARK and written:
@@ -943,7 +956,9 @@ class _Module:
             name = _file_name(target, sources)
             module = sources.get(name)
             if module is None:  # a library's own imports can't leave it
-                module = _Module(target, sources, None if imp.library else root)
+                module = _Module(
+                    target, sources, None if imp.library else root, via=imp
+                )
             elif module.path.resolve() != target.resolve():
                 both = f"{module.path} and {target}"
                 raise imp.error(f"two files are named {name}: {both}")
