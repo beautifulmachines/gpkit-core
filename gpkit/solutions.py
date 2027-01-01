@@ -163,6 +163,13 @@ def _subject_ir(warning: dict) -> dict:
     return ir
 
 
+def _holds_variables(key) -> bool:
+    "Whether key is an array of variables, and not one vector variable."
+    if not isinstance(key, np.ndarray) or hasattr(key, "key") or not key.size:
+        return False
+    return all(hasattr(v, "key") for v in key.flat)
+
+
 @dataclass(frozen=True, slots=True)
 class Solution:
     "A single GP solution, with mappings back to variables and constraints"
@@ -182,7 +189,10 @@ class Solution:
         return vmap
 
     def __getitem__(self, key: VarKey) -> "Quantity":
-        "A variable's value, or an expression's with the solution substituted in"
+        """A variable's value, an array of variables' values, or an expression's with
+        the solution substituted in"""
+        if _holds_variables(key):
+            return np.stack([self[v] for v in key.flat]).reshape(key.shape)
         if hasattr(key, "sub") and not hasattr(key, "key"):
             return self._substituted(key)
         try:
@@ -190,7 +200,12 @@ class Solution:
         except KeyError:
             if key in self.constants:
                 return self.constants.quantity(key)
-            raise KeyError(f"no variable '{key}' found in the solution") from None
+            message = f"no variable '{key}' found in the solution"
+            if isinstance(key, str):
+                message += (
+                    f"; to look it up in the model, use sol[model.get_var({key!r})]"
+                )
+            raise KeyError(message) from None
         # a vector's fixed elements read as nan from primal; fill them in
         if is_veckey(vk) and np.isnan(value).any() and vk in self.constants:
             value = np.where(np.isnan(value), self.constants[vk], value)

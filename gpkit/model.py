@@ -25,7 +25,7 @@ from .exceptions import (
 )
 from .ir import IR_VERSION
 from .model_view import model_view
-from .nomials import Monomial, Variable
+from .nomials import Monomial, NomialArray, Variable
 from .nomials.substitution import is_computed
 from .programs.gp import GeometricProgram
 from .programs.prog_factories import progify, solvify
@@ -285,7 +285,8 @@ class Model(CostedConstraintSet):
         }
 
     def get_var(self, path: str):
-        """Resolve a dotted attribute path to a Variable object.
+        """Resolve a dotted path to a Variable, or to an array of them if it passes
+        through an array of submodels: points.pump.P is P in each of points.
 
         Parameters
         ----------
@@ -296,8 +297,9 @@ class Model(CostedConstraintSet):
 
         Returns
         -------
-        Variable
-            The Variable object at the resolved path.
+        Variable or NomialArray
+            The Variable at the resolved path. Across an array, the variables in index
+            order, the array's axis first.
 
         Raises
         ------
@@ -341,6 +343,16 @@ class Model(CostedConstraintSet):
             return Variable(next(iter(matches)))
         # Dotted path: first segment is child attribute name
         head, rest = parts[0], ".".join(parts[1:])
+        elements = []
+        while (element := f"{head}[{len(elements)}]") in self._child_attrs:
+            elements.append(self._child_attrs[element].get_var(rest))
+        if elements:
+            if len({np.shape(v) for v in elements}) > 1:
+                raise ValueError(
+                    f"{rest} has a different shape in each of {head}: "
+                    f"read one at a time, as in {head}[0].{rest}"
+                )
+            return NomialArray(elements)
         if head not in self._child_attrs:
             cls = self.__class__.__name__
             available = sorted(self._child_attrs.keys())

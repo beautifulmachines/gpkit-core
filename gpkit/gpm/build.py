@@ -1461,6 +1461,12 @@ class _Scope:
             raise self.error(why, s)
         if isinstance(s.target, ast.Attribute):
             owner, name = self.eval(s.target.value, s), s.target.attr
+            if isinstance(owner, _Array):
+                path = ast.unparse(s.target)
+                message = (
+                    f"{path} can't be set across an array: set each element by index"
+                )
+                raise self.error(f"{message}, or pass it where the array is placed", s)
             statements = owner.statements if isinstance(owner, _Scope) else {}
             if isinstance(statements.get(name), Param):
                 setters = self.chosen.get((*owner.path, name), {}).values()
