@@ -398,6 +398,13 @@ class TestImports:
             build(tmp_path, 'import "part.gpm"\n', part=part)
         assert str(err.value) == "part.gpm:2: can't find gone.gpm"
 
+    def test_an_import_that_names_no_file(self, tmp_path):
+        (tmp_path / "folder.gpm").mkdir()
+        for path in ("folder.gpm", "part.gpm/gone.gpm"):
+            with pytest.raises(GPMError) as err:
+                build(tmp_path, f'import "{path}" as p\n', part="# a file\n")
+            assert str(err.value).endswith(f"main.gpm:1: can't find {path}")
+
     def test_a_missing_file_given_to_load(self, tmp_path):
         with pytest.raises(FileNotFoundError):
             load(tmp_path / "gone.gpm")
