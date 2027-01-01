@@ -49,7 +49,7 @@ from ..nomials.map import DIMLESS_QUANTITY
 from ..units import qty, to_magnitude, units, ureg
 from ..util.small_classes import Numbers
 from ..varkey import growth_fraction_name
-from ..varmap import array_values, is_veckey
+from ..varmap import is_veckey
 from .parse import (
     NUMBERS,
     Assign,
@@ -1459,14 +1459,16 @@ class _Scope:
         why = _not_placed(s.target, self.definition, lambda part: self.eval(part, s))
         if why:  # the parts chosen may differ from the types checked
             raise self.error(why, s)
-        last = s.target.value if isinstance(s.target, ast.Subscript) else s.target
-        if isinstance(last, ast.Attribute):
-            owner, name = self.eval(last.value, s), last.attr
+        if isinstance(s.target, ast.Attribute):
+            owner, name = self.eval(s.target.value, s), s.target.attr
             if isinstance(owner, _Array):
-                self.set_across(owner, name, s)
-                return
+                raise self.error(
+                    f"Cannot set {ast.unparse(s.target)} across an array. "
+                    "Set each element by index or pass an argument when placing the array.",
+                    s,
+                )
             statements = owner.statements if isinstance(owner, _Scope) else {}
-            if last is s.target and isinstance(statements.get(name), Param):
+            if isinstance(statements.get(name), Param):
                 setters = self.chosen.get((*owner.path, name), {}).values()
                 if any(setter.line is s for setter in setters):
                     return
@@ -1474,23 +1476,6 @@ class _Scope:
                 raise self.error(f"set param {name} by its path: {path}", s)
         value = self.eval(s.expr, s, evaluator=_Number)
         self.set(self.eval(s.target, s), value, s, self.setter(s))
-
-    def set_across(self, owners, name, s):
-        "Set each variable as if its indexed path had been written separately."
-        value = self.eval(s.expr, s, evaluator=_Number)
-        try:
-            if isinstance(s.target, ast.Subscript):  # points.x[i] is points[i].x
-                owners = owners[self.eval(s.target.slice, s)]
-            scopes = np.asarray(owners, dtype=object)
-            targets = [scope.part(name) for scope in scopes.flat]
-            if not targets or not hasattr(targets[0], "key"):
-                raise self.error("a value is set only on a variable", s)
-            values = array_values(name, value, scopes.shape, np.shape(targets[0]))
-        except _MATH_ERRORS as e:
-            raise self.error(str(e), s) from None
-        setter = self.setter(s)
-        for target, part in zip(targets, values):
-            self.set(target, _plain(part), s, setter)
 
     def set(self, target, value, s, setter):
         """A value setter gives one of the problem's variables, element by element,

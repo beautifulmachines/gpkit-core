@@ -1,5 +1,6 @@
 "Classes for representing solutions"
 
+import math
 import pickle
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -163,6 +164,23 @@ def _subject_ir(warning: dict) -> dict:
     return ir
 
 
+def _array_index(parts, lineage):
+    "The subscripts a path leaves out: (2,) for points.pump and points[2].pump."
+    if len(parts) != len(lineage):
+        return None
+    index = []
+    for part, segment in zip(parts, lineage):
+        if part == segment:
+            continue
+        if not isinstance(segment, str) or not segment.endswith("]"):
+            return None
+        name, _, i = segment[:-1].rpartition("[")
+        if name != part or not i.isdecimal():
+            return None
+        index.append(int(i))
+    return tuple(index)
+
+
 @dataclass(frozen=True, slots=True)
 class Solution:
     "A single GP solution, with mappings back to variables and constraints"
@@ -185,20 +203,37 @@ class Solution:
         "A variable's value, or an expression's with the solution substituted in"
         if hasattr(key, "sub") and not hasattr(key, "key"):
             return self._substituted(key)
-        members = self.primal.varset.across(key, self.constants.varset)
-        if members is not None:
-            values = np.stack([self[vk] for vk in members.flat])
-            return values.reshape(members.shape + values.shape[1:])
         try:
             vk, value = self.primal.item(key)
         except KeyError:
             if key in self.constants:
                 return self.constants.quantity(key)
+            if (value := self._array_value(key)) is not None:
+                return value
             raise KeyError(f"no variable '{key}' found in the solution") from None
         # a vector's fixed elements read as nan from primal; fill them in
         if is_veckey(vk) and np.isnan(value).any() and vk in self.constants:
             value = np.where(np.isnan(value), self.constants[vk], value)
         return Quantity(value, vk.units or "dimensionless")
+
+    def _array_value(self, path):
+        """Read a GPM path like points.pump.P in index order, across fixed and free variables."""
+        if not isinstance(path, str) or "." not in path:
+            return None
+        *parts, name = path.split(".")
+        found = {}
+        for values in (self.primal, self.constants):
+            for key in values.varset.by_name(name):
+                if index := _array_index(parts, key.lineage):
+                    found[index] = key
+        # Only a complete rectangular array of like-shaped values has a single result.
+        if len({(len(i), key.shape) for i, key in found.items()}) != 1:
+            return None
+        shape = tuple(max(axis) + 1 for axis in zip(*found))
+        if len(found) != math.prod(shape):
+            return None
+        values = np.stack([self[found[i]] for i in np.ndindex(shape)])
+        return values.reshape(shape + values.shape[1:])
 
     def _substituted(self, expr):
         "A scalar expression's value, with the solution substituted in"
