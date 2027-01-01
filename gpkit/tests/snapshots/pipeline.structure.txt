@@ -50,55 +50,7 @@
   fixed c_unit
   fixed eta
   cons  C ≥ c_unit⋅P_rated
-[points[0]]
-  free  dp
-  free  f
-  free  P
-  free  p
-  free  Re
-  free  V
-  free  D  [pipe]
-  fixed hours
-  fixed Q
-  fixed dz  [pipe]
-  fixed eta  [pump]
-  fixed g
-  fixed L  [pipe]
-  fixed mu  [water]
-  fixed rho  [water]
-  cons  Q ≤ V⋅π/4⋅D²
-  cons  Re ≤ rho⋅V⋅D/mu
-  cons  f ≥ 0.184⋅Re^-0.2
-  cons  dp ≥ f⋅L/D⋅rho⋅V²/2
-  cons  p ≥ rho⋅g⋅dz + dp
-  cons  P ≥ p⋅Q/eta
-  cons (fit_range)  Re ≥ 2e+04
-  cons (fit_range)  Re ≤ 1e+06
-[points[1]]
-  free  dp
-  free  f
-  free  P
-  free  p
-  free  Re
-  free  V
-  free  D  [pipe]
-  fixed hours
-  fixed Q
-  fixed dz  [pipe]
-  fixed eta  [pump]
-  fixed g
-  fixed L  [pipe]
-  fixed mu  [water]
-  fixed rho  [water]
-  cons  Q ≤ V⋅π/4⋅D²
-  cons  Re ≤ rho⋅V⋅D/mu
-  cons  f ≥ 0.184⋅Re^-0.2
-  cons  dp ≥ f⋅L/D⋅rho⋅V²/2
-  cons  p ≥ rho⋅g⋅dz + dp
-  cons  P ≥ p⋅Q/eta
-  cons (fit_range)  Re ≥ 2e+04
-  cons (fit_range)  Re ≤ 1e+06
-[points[2]]
+[points[0..2]]
   free  dp
   free  f
   free  P

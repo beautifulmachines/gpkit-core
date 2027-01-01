@@ -14,6 +14,7 @@ Public API (importable by other repos):
 
 import importlib
 import json
+import re
 import tomllib
 from pathlib import Path
 
@@ -143,6 +144,60 @@ def run_catalog_to_ir(model_entry):
     )
 
 
+def _under_range(parts, j):
+    "Whether index j is in a row whose section heading already shows a range."
+    *above, line = "[0]".join(parts[:j:2]).split("\n")
+    heading = next((s for s in reversed(above) if s.startswith("[")), "")
+    return not line.startswith("[") and ".." in heading
+
+
+def _snapshot_children(children):
+    """Show consecutive array elements with matching submodels once.
+
+    In a run each bracketed index either stays put or advances by one each
+    time. Thus a binding like W_end = W[i+1] shows [1..5] under [legs[0..4]].
+    Other numbers, names and constraint text must match exactly. In a section whose
+    heading already shows a range, a row's range follows that one, so a row that would
+    follow an outer array instead ends the run.
+    """
+    i = 0
+    while i < len(children):
+        path, block = children[i]
+        i += 1
+        member = re.fullmatch(r"(.+)\[(\d+)\]", path)
+        if not member:
+            yield block
+            continue
+        name, start = member.groups()
+        # Odd positions hold the indices, even ones the intervening text.
+        first = re.split(r"\[(\d+)\]", block)
+        last = first
+        moving = None
+        offset = 0
+        while i < len(children):
+            path, other = children[i]
+            if path != f"{name}[{int(start) + offset + 1}]":
+                break
+            parts = re.split(r"\[(\d+)\]", other)
+            if first[::2] != parts[::2]:
+                break
+            changed = [j for j in range(1, len(first), 2) if first[j] != parts[j]]
+            if moving is not None and changed != moving:
+                break
+            if any(parts[j] != str(int(first[j]) + offset + 1) for j in changed):
+                break
+            if any(_under_range(first, j) for j in changed):
+                break
+            moving = changed
+            last = parts
+            offset += 1
+            i += 1
+        for j in range(1, len(first), 2):
+            index = first[j] if first[j] == last[j] else f"{first[j]}..{last[j]}"
+            first[j] = f"[{index}]"
+        yield "".join(first)
+
+
 def structure_digest(model) -> str:
     """Line-per-item rendering of a model's variable names and constraints.
 
@@ -150,10 +205,9 @@ def structure_digest(model) -> str:
     it changes only when naming or structure changes.  One line per item keeps
     diffs minimal.
     """
-    lines: list[str] = []
 
     def walk(section):
-        lines.append(f"[{section['lineage_path'] or section['title']}]")
+        lines = [f"[{section['lineage_path'] or section['title']}]"]
         for kind in ("free", "fixed"):
             for v in section[f"{kind}_variables"]:
                 # source locates variables owned elsewhere, whose displayed
@@ -164,11 +218,13 @@ def structure_digest(model) -> str:
             label = f" ({group['label']})" if group["label"] else ""
             for c in group["constraints"]:
                 lines.append(f"  cons{label}  {c['str']}")
-        for child in section["children"]:
-            walk(child)
+        children = [
+            (child["lineage_path"], walk(child)) for child in section["children"]
+        ]
+        lines.extend(_snapshot_children(children))
+        return "\n".join(lines)
 
-    walk(model.report(fmt="dict"))
-    return "\n".join(lines) + "\n"
+    return walk(model.report(fmt="dict")) + "\n"
 
 
 def _write_snapshot(path: Path, content: str):
@@ -197,6 +253,115 @@ try:
     _CATALOG = load_catalog(__file__)
 except FileNotFoundError:
     _CATALOG = []
+
+
+_LEGS = """\
+model Leg
+  uses start: dimensionless
+  uses end: dimensionless
+  x
+  rise: x >= start*end
+model Path
+  minimize sum(legs.x)
+  w = [1, 2, 3, 4, 5, 6]
+  legs(5) = Leg(start = w[:-1], end = w[1:])
+"""
+
+
+def test_snapshot_follows_the_array_index():
+    digest = structure_digest(gpm.loads(_LEGS))
+    assert "[legs[0..4]]" in digest
+    assert "  fixed start  [w[0..4]]" in digest
+    assert "  fixed end  [w[1..5]]" in digest
+    assert digest.count("  cons  ") == 1
+    changed = structure_digest(gpm.loads(_LEGS.replace("start*end", "2*start*end")))
+    lines = zip(digest.splitlines(), changed.splitlines(), strict=True)
+    assert sum(old != new for old, new in lines) == 1
+
+
+def test_a_shared_source_keeps_its_index():
+    digest = structure_digest(gpm.loads(_LEGS.replace("w[:-1]", "w[2]")))
+    assert "[legs[0..4]]" in digest
+    assert "  fixed start  [w[2]]" in digest
+    assert "  fixed end  [w[1..5]]" in digest
+
+
+def test_a_fixed_element_breaks_a_run():
+    model = gpm.loads(_LEGS, settings={"legs[2].x": "10"})
+    digest = structure_digest(model)
+    assert "[legs[0..1]]\n  free  x" in digest
+    assert "[legs[2]]\n  fixed x" in digest
+    assert "[legs[3..4]]\n  free  x" in digest
+    assert "  fixed end  [w[4..5]]" in digest
+    assert digest.count("  cons  ") == 3
+
+
+def test_nested_ranges_compare_whole_subtrees():
+    text = """\
+model Cell
+  x
+  low: x >= 2
+model Panel
+  cells(3) = Cell()
+model Board
+  minimize sum(panels.cells.x)
+  panels(2) = Panel()
+"""
+    digest = structure_digest(gpm.loads(text))
+    assert "[panels[0..1].cells[0..2]]" in digest
+    assert digest.count("  cons  ") == 1
+    changed = gpm.loads(text, settings={"panels[0].cells[1].x": "4"})
+    digest = structure_digest(changed)
+    assert "[panels[0].cells[1]]\n  fixed x" in digest
+    assert "[panels[1].cells[0..2]]" in digest
+    assert digest.count("  cons  ") == 4
+
+
+def test_a_range_follows_the_innermost_array():
+    text = """\
+model Tank
+  w
+  low: w >= 1
+model Bank
+  tanks(2) = Tank()
+model Cell
+  uses q: dimensionless
+  x
+  c: x >= q
+model Panel
+  uses t: Tank
+  cells(2) = Cell(q = t.w)
+model Board
+  minimize sum(panels.cells.x)
+  bank = Bank()
+  panels(2) = Panel(t = bank.tanks)
+"""
+    by_panel = structure_digest(gpm.loads(text))
+    for i in range(2):
+        rows = f"[panels[{i}].cells[0..1]]\n  free  x\n  free  q  [bank.tanks[{i}].w]"
+        assert rows in by_panel
+    text = text.replace("uses t: Tank", "uses b: Bank").replace("t.w", "b.tanks.w")
+    by_cell = structure_digest(gpm.loads(text.replace("t = bank.tanks", "b = bank")))
+    rows = "[panels[0..1].cells[0..1]]\n  free  x\n  free  q  [bank.tanks[0..1].w]"
+    assert rows in by_cell
+
+
+def test_an_index_that_skips_breaks_a_run():
+    text = _LEGS.replace("legs(5)", "legs(3)").replace("w[:-1]", "w[::2]")
+    digest = structure_digest(gpm.loads(text.replace("w[1:]", "w[1]")))
+    for i in range(3):
+        assert f"  fixed start  [w[{2 * i}]]" in digest
+
+
+def test_an_index_that_stops_advancing_breaks_a_run():
+    children = [
+        (f"a[{i}]", f"[a[{i}]]\n  fixed q  [w[{j}]]")
+        for i, j in ((0, 0), (1, 1), (2, 0))
+    ]
+    assert list(_snapshot_children(children)) == [
+        "[a[0..1]]\n  fixed q  [w[0..1]]",
+        "[a[2]]\n  fixed q  [w[0]]",
+    ]
 
 
 def test_an_entry_names_one_of_its_files_models(tmp_path):
