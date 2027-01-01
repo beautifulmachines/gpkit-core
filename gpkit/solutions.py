@@ -188,6 +188,9 @@ class Solution:
         vmap.update(self.constants)
         return vmap
 
+    def __contains__(self, key):
+        return key in self.variables
+
     def __getitem__(self, key: VarKey) -> "Quantity":
         """A variable's value, an array of variables' values, or an expression's with
         the solution substituted in"""
@@ -195,6 +198,11 @@ class Solution:
             return np.stack([self[v] for v in key.flat]).reshape(key.shape)
         if hasattr(key, "sub") and not hasattr(key, "key"):
             return self._substituted(key)
+        if isinstance(key, str):
+            # A name can match both free and fixed variables.
+            keys = self.variables.varset
+            if key in keys:
+                key = keys.resolve(key)
         try:
             vk, value = self.primal.item(key)
         except KeyError:

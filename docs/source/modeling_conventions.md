@@ -831,9 +831,11 @@ model.substitutions[model.fs.latitude] = (
 `model.substitutions[model.submodel.var] = value`. Never `model.substitutions["varname"] = value`
 in new code.
 
-**Rationale:** String keys rely on gpkit's name-matching lookup, which returns the first variable
-whose name matches — fragile, fails silently on rename, and cannot be verified by static
-analysis. Variable object keys are exact references: renaming the variable at the `Var` declaration
+**Rationale:** Setting a substitution and calling `model.free` both look for an exact
+reference first. For example, `"eta"` selects the root variable even if each leg has
+its own `eta`. Otherwise the name must match exactly one variable. A missing or
+ambiguous name raises `KeyError`. Static analysis cannot check these strings.
+Variable object keys are exact references: renaming the variable at the `Var` declaration
 automatically updates any code that uses attribute access to reach it. This is the same
 correctness argument as for constraint-level attribute access (Anti-pattern D) applied to the
 substitutions dict.
