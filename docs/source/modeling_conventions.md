@@ -1218,6 +1218,13 @@ mission.get_var("S")  # Mission's own S (not a child's)
 The path uses the attribute names set in `setup()` (`self.vehicle = Vehicle()`).
 The final segment is a variable name within that model's own variables.
 
+In a GPM model, a path through an array of submodels gives an array of variables, one for each
+element, and a solution reads them together:
+
+```python
+sol[model.get_var("points.pump.P")]  # P at every point, in index order
+```
+
 Raises `VariableNotFound` if any path segment doesn't exist, or
 `AmbiguousVariable` if the name matches multiple variables at the leaf.
 Both are importable from `gpkit.exceptions`.

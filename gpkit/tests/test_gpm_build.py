@@ -4,6 +4,7 @@ import textwrap
 
 import pytest
 
+from gpkit.exceptions import VariableNotFound
 from gpkit.gpm import GPMError, load
 from gpkit.tests.test_gpm_parse import FIRST_LOOK
 
@@ -1166,10 +1167,13 @@ class TestArrays:
     def test_a_solution_across_an_array(self, tmp_path):
         model = build(tmp_path, PUMPS, settings={"points[1].P": "15 [W]"})
         sol = model.solve(verbosity=0)
-        assert sol["points.P"].to("W").magnitude == pytest.approx([4, 15, 16], rel=1e-4)
+        P = sol[model.get_var("points.P")]
+        assert P.to("W").magnitude == pytest.approx([4, 15, 16], rel=1e-4)
         assert sol["points[1].P"].magnitude == pytest.approx(15)
-        with pytest.raises(KeyError):
-            _ = sol["points.missing"]
+        with pytest.raises(VariableNotFound, match="missing"):
+            model.get_var("points.missing")
+        with pytest.raises(KeyError, match="get_var"):  # a solution has no structure
+            _ = sol["points.P"]
 
     def test_a_path_through_each_element(self, tmp_path):
         text = """\
@@ -1185,23 +1189,78 @@ class TestArrays:
           points[0].pump.eta = 0.25
           points[2].pump.eta = 1
         """
-        sol = build(tmp_path, text).solve(verbosity=0)
-        assert sol["points.pump.P"].to("W").magnitude == pytest.approx(
-            [4, 2, 1], rel=1e-4
-        )
-        assert sol["points.pump.eta"].magnitude == pytest.approx([0.25, 0.5, 1])
+        model = build(tmp_path, text)
+        sol = model.solve(verbosity=0)
+        P, eta = (sol[model.get_var(f"points.pump.{name}")] for name in ("P", "eta"))
+        assert P.to("W").magnitude == pytest.approx([4, 2, 1], rel=1e-4)
+        assert eta.magnitude == pytest.approx([0.25, 0.5, 1])
+
+    @pytest.mark.parametrize("odd_one", [0, 1, 2])
+    def test_a_path_that_one_element_lacks(self, tmp_path, odd_one):
+        text = f"""\
+        interface Pump
+          P: power
+        model Motor
+          P = 2 [W]
+        model Driven implements Pump
+          P [W]
+          motor = Motor()
+          c: P >= motor.P
+        model Plain implements Pump
+          P [W]
+          c: P >= 1 [W]
+        model Point
+          param Kind: Pump = Driven
+          pump = Kind()
+        model Plant
+          minimize sum(points.pump.P)
+          points(3) = Point()
+          points[{odd_one}].Kind = Plain
+        """
+        model = build(tmp_path, text)
+        assert model.get_var("points.pump.P").shape == (3,)
+        with pytest.raises(VariableNotFound, match="motor"):
+            model.get_var("points.pump.motor.P")
+
+    def test_an_element_without_constraints_still_counts(self, tmp_path):
+        text = """\
+        model Load
+          P = 2 [W]
+        model Plant
+          minimize total
+          loads(3) = Load()
+          total [W]
+          sum: total >= sum(loads.P)
+        """
+        model = build(tmp_path, text)
+        sol = model.solve(verbosity=0)
+        assert sol[model.get_var("loads.P")].magnitude.tolist() == [2, 2, 2]
 
     def test_the_order_is_numeric(self, tmp_path):
         text = PUMPS.replace("N: integer = 3", "N: integer = 12").replace(
             "[2, 5, 8]", str(list(range(1, 13)))
         )
-        sol = build(tmp_path, text).solve(verbosity=0)
-        assert sol["points.P"].magnitude == pytest.approx(range(2, 25, 2), rel=1e-4)
+        model = build(tmp_path, text)
+        P = model.solve(verbosity=0)[model.get_var("points.P")]
+        assert P.magnitude == pytest.approx(range(2, 25, 2), rel=1e-4)
 
-    def test_an_array_of_vectors_keeps_both_axes(self, tmp_path):
-        model = build(tmp_path, RODS, settings={"rods[1].k": "[3, 4]"})
+    def test_arrays_of_arrays_and_vectors_keep_their_axes(self, tmp_path):
+        text = """\
+        model Cell
+          x(2)
+          c: x >= [2, 3]
+        model Panel
+          cells(3) = Cell()
+        model Board
+          minimize sum(panels.cells.x)
+          panels(4) = Panel()
+        """
+        model = build(tmp_path, text)
         sol = model.solve(verbosity=0)
-        assert sol["rods.k"].magnitude.tolist() == [[1, 1], [3, 4]]
+        x = sol[model.get_var("panels.cells.x")].magnitude
+        assert x.shape == (4, 3, 2)
+        assert x[3, 2] == pytest.approx([2, 3], rel=1e-4)
+        assert sol[model.get_var("panels[1].cells.x")].shape == (3, 2)
 
     def test_vectors_of_different_lengths_need_a_path_per_element(self, tmp_path):
         text = """\
@@ -1213,16 +1272,17 @@ class TestArrays:
           rods(2) = Rod(N = [2, 3])
           minimize sum(rods[0].x) + sum(rods[1].x)
         """
-        sol = build(tmp_path, text).solve(verbosity=0)
-        with pytest.raises(KeyError, match=r"rods\.x"):
-            _ = sol["rods.x"]
-        assert sol["rods[0].x#2"].shape == (2,)
-        assert sol["rods[1].x#3"].shape == (3,)
+        model = build(tmp_path, text)
+        sol = model.solve(verbosity=0)
+        with pytest.raises(ValueError, match=r"different shape.*rods\[0\]\.x"):
+            model.get_var("rods.x")
+        assert sol[model.get_var("rods[0].x")].shape == (2,)
+        assert sol[model.get_var("rods[1].x")].shape == (3,)
 
     def test_set_each_element_by_index(self, tmp_path):
-        with pytest.raises(GPMError, match=r"points\.k.*Set each element by index"):
+        with pytest.raises(GPMError, match=r"points\.k.*set each element by index"):
             build(tmp_path, PUMPS + "  points.k = 3 [W*s/m^3]\n")
-        with pytest.raises(GPMError, match=r"points\.k.*Set each element by index"):
+        with pytest.raises(GPMError, match=r"points\.k.*set each element by index"):
             build(tmp_path, PUMPS, settings={"points.k": "[1, 2, 3] [W*s/m^3]"})
 
     def test_an_argument_per_element(self, tmp_path):

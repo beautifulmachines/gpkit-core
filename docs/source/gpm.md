@@ -172,9 +172,10 @@ space, is an error. A slice from `i` in steps of `n` is `x[i: :n]`, since `i::n`
   library. Renaming an import never changes it. Moving a const to another file does, and so does
   loading from another folder, unless the const is in a library.
   Tables and reports show just `g`, unless something else shown has that name.
-- **Across an array,** `points.pump.P` in a constraint and `sol["points.pump.P"]` in a solution
-  give the vector of pump powers in index order. You can read this path but cannot set it.
-  Set each element by index, as in `points[0].pump.eta = 0.6`, or pass an argument when placing the array.
+- **Across an array,** `points.pump.P` in a constraint is the vector of that variable over the
+  array's elements. Such a path can be read but not set: set each element by index, as in
+  `points[0].pump.eta = 0.6`, or pass the value where the array is placed. From Python,
+  `model.get_var("points.pump.P")` is the same vector, and `sol[...]` gives its values.
 - **Setting a value on a path that doesn't exist is an error.** Setting never creates anything.
 - **A model sets values and choices only inside what it places,** at any depth, and never through a
   use. Given `drag = Drag(wing = wing)`, write `wing.S = 5 [m^2]`, not `drag.wing.S = 5 [m^2]`.
