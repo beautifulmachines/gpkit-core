@@ -93,8 +93,8 @@ a block are order-independent.
 Every declaration may end with a description in quotes. A variable's description is its gpkit
 `label`, as in `Variable("r", "m", "radius")`. Units are always in brackets (`5 [m/s]`, `x [m]`),
 so they never collide with names such as `N`, `W` or `m`. `[-]` means dimensionless, and so do
-no brackets. A description is in double quotes, on one line. Numbers are decimal, such as `1000`,
-`0.05` or `1e-3`.
+no brackets. Units may use symbols, as in `[m²]`, `[°C]` or `[%]`. A description is in double quotes,
+on one line. Numbers are decimal, such as `1000`, `0.05` or `1e-3`.
 
 Brackets give the units a value is shown in, and a colon gives a type. A value's type is its
 dimensions, so a use, which has no units of its own, states a type: `uses V: volume`. Writing a

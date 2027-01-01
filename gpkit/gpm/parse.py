@@ -75,6 +75,8 @@ _TOKENS = {
     tokenize.STRING: r'"[^"\n]*"',
     tokenize.OP: r"[-+*/^()\[\]{},:.=<>]|[<>=]=",
 }
+# what units are written with: pint skips what it doesn't know, reading m$ as m
+_UNIT_TEXT = re.compile(r"(?!.*(\*\*|//))[\w%‰°*/^(). +-]+")
 _CODE = re.compile(r'([^"#]|"[^"]*")*')  # a line up to its comment
 _CONTINUE = "to continue a line, put the expression in parentheses"
 _NO_BLOCK = f"an indented block follows only a group's label; {_CONTINUE}"
@@ -370,6 +372,32 @@ def _type_names(tokens):
     return tuple(normalized(t.string) for t in names) if named else ()
 
 
+def _written(tok):
+    "Whether tok is one GPM has, outside units."
+    if tok.type == tokenize.NAME:
+        return tok.string.isidentifier()
+    return re.fullmatch(_TOKENS.get(tok.type, "(?!)"), tok.string) is not None
+
+
+def _opens_units(tokens, i):
+    "Whether token i is a bracket holding units: one after an operand and a space."
+    if not i or tokens[i].string != "[" or tokens[i - 1].end == tokens[i].start:
+        return False
+    before = tokens[i - 1]
+    return before.type in (tokenize.NUMBER, tokenize.NAME) or before.string in ")]"
+
+
+def _in_units(tokens):
+    "Whether the token after tokens is inside a units bracket."
+    opens = []
+    for i, tok in enumerate(tokens):
+        if tok.string in _OPENS:
+            opens.append(i)
+        elif tok.string in _CLOSES and opens:
+            opens.pop()
+    return any(_opens_units(tokens, i) for i in opens)
+
+
 def _unclear(tokens):
     """Whether units after tokens could be read two ways: the number, list or
     parentheses they belong to comes right after / or ^, with or without a sign."""
@@ -449,9 +477,11 @@ class _Parser:
                 elif tok.type == tokenize.DEDENT:
                     stack.pop()
                 # Python 3.11 gives the space before a character it can't read
-                elif tok.type not in skipped and not tok.string.isspace():
-                    tokens.append(self.token(tok))
+                elif tok.type not in skipped and tok.string != " ":
+                    tokens.append(self.token(tok, tokens))
         except tokenize.TokenError as e:
+            if "string" in e.args[0]:
+                raise self.error("a quote is never closed", e.args[1][0]) from None
             if "statement" not in e.args[0]:
                 raise self.error("can't read this line", e.args[1][0]) from None
             # at the statement that opened it
@@ -461,12 +491,13 @@ class _Parser:
             raise self.error("indentation doesn't match any block", e.lineno) from None
         return top
 
-    def token(self, tok):
-        "tok, if it is one GPM has."
-        written = _TOKENS.get(tok.type)
-        if tok.string.isidentifier() or written and re.fullmatch(written, tok.string):
+    def token(self, tok, before):
+        "tok, which follows before, if it is one GPM has. Units are checked as a whole."
+        if _written(tok) or _in_units(before):
             return tok
-        message = f"GPM has no {tok.string}"
+        if tok.string in ('"', "'"):  # as Python 3.11 gives it; later ones raise
+            raise self.error("a quote is never closed", tok.start[0])
+        message = f"GPM has no {tok.string!r}"
         if tok.string == "**":
             message += ": a power is written ^"
         elif tok.string[0] == "'":
@@ -485,7 +516,9 @@ class _Parser:
                     ln.line,
                 )
             if ln.block and head in ("import", "from", "const"):
-                raise self.error("an indented block can't follow this line", ln.line)
+                raise self.error(
+                    f"an indented block can't follow this line; {_CONTINUE}", ln.line
+                )
             kind = {"interface": "model", "from": "import"}.get(head, head)
             out[kind].append(getattr(self, f"{head}_block")(ln))
         return File(*(tuple(v) for v in out.values()))
@@ -776,11 +809,23 @@ class _Parser:
         if text == "-":
             return ""
         if text:
+            message = f"[{text}] isn't units"
+            if "**" in text:
+                message += ": a power is written ^"
+            if not _UNIT_TEXT.fullmatch(text):
+                raise self.error(message, line)
             try:
                 qty(text)
-            # what pint raises for text it can't read: m^^3, m^, 3 m, flurbs, m^x
-            except (ValueError, AssertionError, AttributeError, TypeError, TokenError):
-                raise self.error(f"[{text}] isn't units", line) from None
+            # what pint raises for text it can't read: m^^3, m^, 3 m, flurbs, m^x, m/0
+            except (
+                ArithmeticError,
+                AssertionError,
+                AttributeError,
+                TokenError,
+                TypeError,
+                ValueError,
+            ):
+                raise self.error(message, line) from None
         return text
 
     def declared(self, toks, line):
@@ -864,11 +909,10 @@ class _Parser:
             raise self.error("expected an expression", line)
         pieces, units, unclear, i = [], {}, None, 0
         while i < len(toks):
-            tok, prev = toks[i], toks[i - 1] if i else None
+            tok = toks[i]
             if tok.string in _PYTHON:
                 raise self.error(f"{tok.string!r} is a reserved word", line)
-            spaced = prev is not None and prev.end != tok.start
-            if tok.string == "[" and spaced and self.operand(prev):
+            if _opens_units(toks, i):
                 end = _closing(toks, i)
                 key = f"{_UNITS}{len(units)}"
                 units[key] = self.units(toks[i + 1 : end], line)
@@ -892,11 +936,6 @@ class _Parser:
             )
         self.check(node, line, relation)
         return node
-
-    @staticmethod
-    def operand(tok):
-        "Whether tok can end an operand, so a bracket after it isn't a list."
-        return tok.type in (tokenize.NUMBER, tokenize.NAME) or tok.string in ")]"
 
     def check(self, root, line, relation):
         "Raise if root uses syntax GPM doesn't have."

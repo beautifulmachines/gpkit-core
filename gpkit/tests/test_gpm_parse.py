@@ -448,20 +448,22 @@ class TestTokens:
     @pytest.mark.parametrize(
         ("line", "match"),
         [
-            ("y = 2**3", "GPM has no **: a power is written ^"),
-            ("y [m**2]", "GPM has no **: a power is written ^"),
-            ("y = 0x10", "GPM has no 0x10"),
-            ("y = 1_000", "GPM has no 1_000"),
-            ("y = 2j", "GPM has no 2j"),
-            ("y = 7 // 2", "GPM has no //"),
-            ("c: x != y", "GPM has no !"),
-            ("y = 1; z = 2", "GPM has no ;"),
-            ("y = 2 $ 3", "GPM has no $"),
-            ("y = 2 € 3", "GPM has no €"),
+            ("y = 2**3", "GPM has no '**': a power is written ^"),
+            ("y = 0x10", "GPM has no '0x10'"),
+            ("y = 1_000", "GPM has no '1_000'"),
+            ("y = 2j", "GPM has no '2j'"),
+            ("y = 7 // 2", "GPM has no '//'"),
+            ("c: x != y", "GPM has no '!"),
+            ("y = 1; z = 2", "GPM has no ';'"),
+            ("y = 2 $ 3", "GPM has no '$'"),
+            ("y = 2 € 3", "GPM has no '€'"),
+            ("y = 2 +\xa03", r"GPM has no '\xa0"),
+            ("y = 2\xa0", r"GPM has no '\xa0'"),
+            ("\ufeffy = 2", r"GPM has no '\ufeff"),
             ("y [m] 'radius'", "a description is in double quotes"),
-            ('y [m] """radius"""', 'GPM has no """radius"""'),
-            ('y [m] r"radius"', 'GPM has no r"radius"'),
-            ('y [m] f"radius"', 'GPM has no f"'),
+            ('y [m] """radius"""', '"""radius"""'),
+            ('y [m] r"radius"', 'r"radius"'),
+            ('y [m] f"radius"', 'f"'),
         ],
     )
     def test_what_gpm_doesnt_have_is_refused(self, line, match):
@@ -478,9 +480,28 @@ class TestTokens:
     def test_a_backslash_is_refused(self, text):
         raises(f"model M\n  {text}", "no backslash; to continue a line, put", 2)
 
-    def test_a_quote_never_closed(self):
-        "Python 3.11's tokenizer gives the quote as a token, and later ones raise."
-        raises('model M\n  x [m] "radius', "can't read this line|GPM has no", 2)
+    @pytest.mark.parametrize("quote", ['"', "'", '"""'])
+    def test_a_quote_never_closed(self, quote):
+        raises(f"model M\n  x [m] {quote}radius (inner", "a quote is never closed", 2)
+
+    @pytest.mark.parametrize(
+        "units", ["%", "‰", "°", "°C", "Δ°C", "m²", "kg/m³", "N °", "µm", "Ω", "m^-0.5"]
+    )
+    def test_units_may_have_symbols(self, units):
+        "gpkit shows m², so units copied from its output can be read."
+        x, y, c = body(f"x [{units}]\ny = [1, 2] [{units}]\nc: x >= (2 [{units}])")
+        assert x.units == y.expr.units == c.expr.comparators[0].units == units
+
+    @pytest.mark.parametrize(
+        "units",
+        ["m**2", "m//s", "m;s", "m, s", "m == s", "m$", "m!", "m @ s", "m\xa0s", "m/0"],
+    )
+    def test_units_have_no_other_symbols(self, units):
+        "pint skips what it doesn't know, so m$ would be read as m."
+        raises(f"model M\n  x [{units}]", "isn't units", 2)
+
+    def test_a_power_in_units(self):
+        raises("model M\n  x [m**2]", r"isn't units: a power is written \^", 2)
 
     @pytest.mark.skipif(
         sys.version_info < (3, 12), reason="Python 3.11's tokenizer can't read one"
@@ -496,6 +517,9 @@ class TestTokens:
     @pytest.mark.parametrize("text", ["x >= y +\n    z", "x >= y\n    + z"])
     def test_a_line_continued_without_parentheses(self, text):
         raises(f"model M\n  c: {text}", "to continue a line, put the expression in", 2)
+
+    def test_a_const_continued_without_parentheses(self):
+        raises("const g = 9.81\n  + 1", "to continue a line, put the expression in", 1)
 
 
 class TestErrors:
