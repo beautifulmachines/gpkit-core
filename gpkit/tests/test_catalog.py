@@ -144,12 +144,21 @@ def run_catalog_to_ir(model_entry):
     )
 
 
+def _under_range(parts, j):
+    "Whether index j is in a row whose section heading already shows a range."
+    *above, line = "[0]".join(parts[:j:2]).split("\n")
+    heading = next((s for s in reversed(above) if s.startswith("[")), "")
+    return not line.startswith("[") and ".." in heading
+
+
 def _snapshot_children(children):
     """Show consecutive array elements with matching submodels once.
 
     In a run each bracketed index either stays put or advances by one each
     time. Thus a binding like W_end = W[i+1] shows [1..5] under [legs[0..4]].
-    Other numbers, names and constraint text must match exactly.
+    Other numbers, names and constraint text must match exactly. In a section whose
+    heading already shows a range, a row's range follows that one, so a row that would
+    follow an outer array instead ends the run.
     """
     i = 0
     while i < len(children):
@@ -176,6 +185,8 @@ def _snapshot_children(children):
             if moving is not None and changed != moving:
                 break
             if any(parts[j] != str(int(first[j]) + offset + 1) for j in changed):
+                break
+            if any(_under_range(first, j) for j in changed):
                 break
             moving = changed
             last = parts
@@ -304,6 +315,53 @@ model Board
     assert "[panels[0].cells[1]]\n  fixed x" in digest
     assert "[panels[1].cells[0..2]]" in digest
     assert digest.count("  cons  ") == 4
+
+
+def test_a_range_follows_the_innermost_array():
+    text = """\
+model Tank
+  w
+  low: w >= 1
+model Bank
+  tanks(2) = Tank()
+model Cell
+  uses q: dimensionless
+  x
+  c: x >= q
+model Panel
+  uses t: Tank
+  cells(2) = Cell(q = t.w)
+model Board
+  minimize sum(panels.cells.x)
+  bank = Bank()
+  panels(2) = Panel(t = bank.tanks)
+"""
+    by_panel = structure_digest(gpm.loads(text))
+    for i in range(2):
+        rows = f"[panels[{i}].cells[0..1]]\n  free  x\n  free  q  [bank.tanks[{i}].w]"
+        assert rows in by_panel
+    text = text.replace("uses t: Tank", "uses b: Bank").replace("t.w", "b.tanks.w")
+    by_cell = structure_digest(gpm.loads(text.replace("t = bank.tanks", "b = bank")))
+    rows = "[panels[0..1].cells[0..1]]\n  free  x\n  free  q  [bank.tanks[0..1].w]"
+    assert rows in by_cell
+
+
+def test_an_index_that_skips_breaks_a_run():
+    text = _LEGS.replace("legs(5)", "legs(3)").replace("w[:-1]", "w[::2]")
+    digest = structure_digest(gpm.loads(text.replace("w[1:]", "w[1]")))
+    for i in range(3):
+        assert f"  fixed start  [w[{2 * i}]]" in digest
+
+
+def test_an_index_that_stops_advancing_breaks_a_run():
+    children = [
+        (f"a[{i}]", f"[a[{i}]]\n  fixed q  [w[{j}]]")
+        for i, j in ((0, 0), (1, 1), (2, 0))
+    ]
+    assert list(_snapshot_children(children)) == [
+        "[a[0..1]]\n  fixed q  [w[0..1]]",
+        "[a[2]]\n  fixed q  [w[0]]",
+    ]
 
 
 def test_an_entry_names_one_of_its_files_models(tmp_path):
