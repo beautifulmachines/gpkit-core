@@ -393,6 +393,35 @@ class TestDeclarations:
 class TestImports:
     "file::Name is another file's definition; nothing else crosses between files."
 
+    def test_a_missing_file_names_the_import_that_needs_it(self, tmp_path):
+        part = '# the import is on line 2\nimport "gone.gpm" as p\n'
+        with pytest.raises(GPMError) as err:
+            build(tmp_path, 'import "part.gpm"\n', part=part)
+        assert str(err.value) == "part.gpm:2: can't find gone.gpm"
+
+    def test_an_import_that_names_no_file(self, tmp_path):
+        (tmp_path / "folder.gpm").mkdir()
+        for path in ("folder.gpm", "part.gpm/gone.gpm"):
+            with pytest.raises(GPMError) as err:
+                build(tmp_path, f'import "{path}" as p\n', part="# a file\n")
+            assert str(err.value).endswith(f"main.gpm:1: can't find {path}")
+
+    def test_a_missing_file_given_to_load(self, tmp_path):
+        with pytest.raises(FileNotFoundError):
+            load(tmp_path / "gone.gpm")
+
+    @pytest.mark.parametrize("imported", [False, True])
+    def test_a_file_that_isnt_utf8(self, tmp_path, imported):
+        path = tmp_path / "bad.gpm"
+        path.write_bytes(b"# \xff\n")
+        if imported:
+            path = tmp_path / "main.gpm"
+            path.write_text('import "bad.gpm"\n')
+        with pytest.raises(GPMError, match="UTF-8") as err:
+            load(path)
+        assert err.value.file == "bad.gpm"
+        assert err.value.line is None
+
     def test_files_may_import_each_other(self, tmp_path):
         main = """\
             import "part.gpm"

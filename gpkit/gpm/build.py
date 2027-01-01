@@ -894,7 +894,10 @@ def _beside(imp, path, root):
         raise imp.error(f'import "{imp.path}" leaves its root')
     ours, theirs = _library(path), _library(target)
     if ours == theirs:  # in a library, .. is read as its names are, by no links
-        return Path(os.path.abspath(target)) if ours else target
+        target = Path(os.path.abspath(target)) if ours else target
+        if not target.is_file():
+            raise imp.error(f"can't find {imp.path}")
+        return target
     if theirs is None:
         raise imp.error(f'import "{imp.path}" leaves the library {ours.name}')
     folder, _, file = _file_name(target, {}).removesuffix(".gpm").rpartition("/")
@@ -925,7 +928,11 @@ class _Module:
             message = f"{library.name} isn't a name: {_MARK} goes in the folder"
             raise GPMError(f"{message} Python imports", self.name)
         sources[self.name] = self
-        text = path.read_text() if text is None else text
+        if text is None:
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                raise GPMError("not UTF-8 text", self.name) from None
         self.file = parse(text, self.name)
         written = (*self.file.imports, *self.file.consts, *self.file.models)
         if path.name == _MARK and written:

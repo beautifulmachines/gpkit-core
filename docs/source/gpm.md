@@ -59,14 +59,15 @@ model AirStore "Compressed air and the tank that holds it."
 
 ## Files
 
-A file holds `import`, `const`, `model` and `interface` blocks. Comments start with `#`.
-Indentation marks a block's body and a constraint group's members. To continue a
-line, put the expression in parentheses: a line goes on while a bracket is open. Declarations inside
-a block are order-independent.
+A GPM file is UTF-8 text. It holds `import`, `const`, `model` and `interface` blocks. Comments
+start with `#`. Indentation marks a block's body and a constraint group's members. To continue a
+line, put the expression in parentheses: a line goes on while a bracket is open. Declarations
+inside a block are order-independent.
 
 - `import "path/tank.gpm"` makes that file's own models, interfaces and consts available as `tank::Name`, and
   never what it imports. `as name` renames it. Paths are relative to the importing file, a file
-  reached twice is loaded once, and files may import each other.
+  reached twice is loaded once, and files may import each other. If a file is missing, the error
+  points to the line that imports it.
 - `from partslib/tanks import sphere` imports `sphere.gpm` from the folder `tanks` of an installed
   library, and `as name` renames it too. Folder and file names must be valid GPM names.
 - A library is a folder holding a file named `library.gpm`, which holds only comments: say there
