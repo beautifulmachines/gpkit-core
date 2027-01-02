@@ -1391,6 +1391,7 @@ class _Scope:
         if s.sense == "margin":
             return self.margin(s)
         cost = self.eval(s.expr, s)
+        self.check_signs(getattr(cost, "vks", ()), s)
         return 1 / cost if s.sense == "maximize" else cost
 
     def margin(self, s):
@@ -1412,6 +1413,7 @@ class _Scope:
             )
         added = reduce(lambda b, c: ast.BinOp(b, ast.Add(), c), subtracted)
         minus = self.eval(added, s)
+        self.check_signs({plus.key, *getattr(minus, "vks", ())}, s)
         try:
             return MarginObjective(ast.unparse(s.expr), plus, minus)
         except ValueError as err:
@@ -1687,6 +1689,15 @@ class _Scope:
         zeros = {vk: 0 for vk, v in values.items() if isinstance(v, Numbers) and v == 0}
         return not any(element.hmap.sub(zeros, element.vks, parsedsubs=True).values())
 
+    def check_signs(self, vks, s):
+        "The rule that no constraint or objective, s, uses a negative value."
+        for vk in sorted(vks, key=str):
+            value = self.value(vk)
+            if isinstance(value, Numbers) and value < 0:
+                raise self.error(
+                    f"{vk} is negative, and only a computed value may read it", s
+                )
+
     def constraint(self, s, group_check=None):
         "A constraint, wrapped in what its check, or its group's, says it should be."
         if s.check and group_check and s.check != group_check:
@@ -1695,6 +1706,7 @@ class _Scope:
         c = self.relation(s)
         if isinstance(c, bool):  # == on a posynomial compares; only a monomial builds
             raise self.error("signomial equalities aren't supported", s)
+        self.check_signs(constraint_varkeys([c]), s)
         if not check:
             return c
         if c.oper == "=":

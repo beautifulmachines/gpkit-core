@@ -2301,3 +2301,72 @@ class TestZeros:
         sols = model.sweep({"k": [0, 0.5, 1]}, verbosity=0)
         costs = [sol.cost.magnitude for sol in sols]
         assert costs == pytest.approx([1, 2, 4], rel=1e-4)
+
+
+class TestNegatives:
+    "A constraint or objective can't use a negative value; a computed value can."
+
+    TEXT = """\
+        model M
+          b = {b}
+          D [m] growth 0.1
+          c: D >= {side}
+          {objective}
+        """
+
+    @pytest.mark.parametrize(
+        ("side", "objective", "line"),
+        [
+            ("10 [m] + b*1 [m]", "minimize D", 4),
+            ("b^2*1 [m]", "minimize D", 4),
+            ("1 [m]", "minimize D*b^2", 5),
+            ("1 [m]", "maximize margin b - D/(1 [m])", 5),
+        ],
+    )
+    def test_a_negative_value_is_an_error(self, tmp_path, side, objective, line):
+        "Even where its sign would cancel, and whether the file or a setting gives it."
+        written, positive = (
+            self.TEXT.format(b=b, side=side, objective=objective) for b in (-4, 4)
+        )
+        build(tmp_path, positive)
+        for text, settings in ((written, {}), (positive, {"b": -4})):
+            with pytest.raises(GPMError, match="b is negative") as err:
+                build(tmp_path, text, settings=settings)
+            assert err.value.line == line
+
+    @pytest.mark.parametrize(
+        ("side", "objective"),
+        [
+            ("b^2*1 [m]", "minimize D"),
+            ("1 [m]", "minimize D*b^2"),
+            ("1 [m]", "maximize margin b - D/(1 [m])"),
+        ],
+    )
+    def test_a_sweep_cannot_go_negative(self, tmp_path, side, objective):
+        model = build(tmp_path, self.TEXT.format(b=4, side=side, objective=objective))
+        with pytest.raises(ValueError, match="negative: b"):
+            model.sweep({"b": [4, -4]}, verbosity=0)
+
+    def test_a_negative_growth_is_an_error(self, tmp_path):
+        text = self.TEXT.format(b=1, side="1 [m]", objective="minimize D")
+        with pytest.raises(GPMError, match="f_growth_D is negative"):
+            build(tmp_path, text, settings={"f_growth_D": -0.1})
+
+    @pytest.mark.parametrize("b", [-21, 0, 23])
+    def test_a_computed_value_reads_any_finite_value(self, tmp_path, b):
+        text = f"""\
+            model M
+              b = {b}
+              computed v = sqrt(b + 121)
+              D
+              c: D >= v
+              minimize D
+            """
+        model = build(tmp_path, text)
+        sol = model.solve(verbosity=0)
+        assert sol.cost == pytest.approx((b + 121) ** 0.5, rel=1e-4)
+        (swept,) = model.sweep({"b": [b]}, verbosity=0)
+        assert swept.cost == pytest.approx(sol.cost)
+        # dlog sqrt(b + 121)/dlog b
+        sens = {vk.ref: s for vk, s in sol.sens.variables.items()}["b"]
+        assert sens == pytest.approx(b / (2 * (b + 121)), abs=1e-4)

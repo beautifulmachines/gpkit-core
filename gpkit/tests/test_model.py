@@ -846,15 +846,15 @@ class TestSP:
             with pytest.raises(InvalidPosynomial):
                 m.localsolve(verbosity=0, solver=solver)
 
-    def test_becomes_signomial(self, solver):
-        "Test that a GP does not become an SP after substitutions"
+    def test_a_negative_value_cannot_make_a_signomial(self, solver):
+        "A GP constraint can't become signomial through the sign of its data"
         x = Variable("x")
         c = Variable("c")
         y = Variable("y")
         m = Model(x, [y >= 1 + c * x, y <= 0.5], {c: -1})
-        with pytest.raises(InvalidGPConstraint), SignomialsEnabled():
+        with pytest.raises(ValueError, match="negative: c"):
             m.gp()
-        with pytest.raises(UnnecessarySGP):
+        with pytest.raises(ValueError, match="negative: c"):
             m.localsolve(solver=solver)
 
     def test_reassigned_constant_cost(self, solver):
