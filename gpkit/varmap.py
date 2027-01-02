@@ -79,22 +79,22 @@ class VarSet(set):
         super().add(key)
 
     def discard(self, key):
+        "Remove a variable, or a vector's elements; its name goes with the last of them"
         if key not in self:
             return
-        name = key.name
-        self._by_name[name].discard(key)
-        if not self._by_name[name]:
-            del self._by_name[name]
-        self._by_ref.pop(key.ref, None)
-        # handle vector element case
-        idx = getattr(key, "idx", None)
-        if idx is not None:
-            veckey = key.veckey
-            self._by_vec[veckey][idx] = None
-            if not self._by_vec[veckey].any():
-                del self._by_vec[veckey]
-                del self._by_ref[veckey.ref]
-        super().discard(key)
+        for vk in self.keys(key):
+            super().discard(vk)
+            del self._by_ref[vk.ref]
+            if vk.idx:
+                elements = self._by_vec[vk.veckey]
+                elements[vk.idx] = None
+                if elements.any():
+                    continue
+                vk = vk.veckey
+                del self._by_vec[vk], self._by_ref[vk.ref]
+            self._by_name[vk.name].remove(vk)
+            if not self._by_name[vk.name]:
+                del self._by_name[vk.name]
 
     def by_name(self, name):
         """Return all VarKeys for a given name string."""
@@ -107,20 +107,14 @@ class VarSet(set):
         return np.array(self._by_vec.get(veckey, ()))
 
     def keys(self, key):
-        "set of all keys in self that the input key refers to"
-        key = getattr(key, "key", None) or key  # Variable case
-        # Only add key to out if it's a VarKey directly in the set, not a str lookup
-        out = {key} if not isinstance(key, str) and super().__contains__(key) else set()
-        # For full ref strings (e.g. "Motor.x"), resolve via _by_ref
-        if isinstance(key, str) and key in self._by_ref:
-            out.update(self.keys(self._by_ref[key]))
-        for k in self.by_name(key).union((key,) if is_veckey(key) else ()):
-            if is_veckey(k):
-                out.update(self.by_vec(k).flat)
-                out.discard(None)  # present if vec elements missing
-            else:
-                out.add(k)
-        return out
+        """The members that one variable stands for: itself, or a vector's elements.
+
+        Empty for a VarKey with no members here. To search by name, use `by_name`.
+        """
+        key = self.resolve(key)
+        if is_veckey(key):
+            return set(self.by_vec(key).flat) - {None}
+        return {key} if key in self else set()
 
     def resolve(self, key):
         "Return *one* canonical VarKey for (Variable, str, or veckey) key"
@@ -183,11 +177,9 @@ class VarSet(set):
 
     def __contains__(self, key):
         key = getattr(key, "key", None) or key  # Variable case
-        if super().__contains__(key):
-            return True
-        if isinstance(key, str) and key in self._by_ref:
-            return True
-        return key in self._by_name or key in self._by_vec
+        if isinstance(key, str):
+            return key in self._by_ref or key in self._by_name
+        return super().__contains__(key) or key in self._by_vec
 
 
 class FrozenVarSet(VarSet):
@@ -229,15 +221,16 @@ EMPTY_VARSET = FrozenVarSet()
 class VarMap(MutableMapping):
     """A mapping from VarKey to value, with lookup by name string or veckey.
 
-    `register_keys` adds a key without a value, so the varset this resolves
-    against may name more keys than the mapping holds. `in`, `len` and iteration
-    follow the values.
+    `register_keys` adds a key without a value, and `del` leaves the key, so the
+    varset this resolves against may name more keys than the mapping holds. `in`,
+    `len` and iteration follow the values. Maps given the same varset share it, so a
+    string means the same variable in each.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, values=(), *, varset=None):
         self._data = {}
-        self._varset = VarSet()
-        self.update(dict(*args, **kwargs))
+        self._varset = VarSet() if varset is None else varset
+        self.update(values)
 
     def __getitem__(self, key):
         _, val = self.item(key)
@@ -270,7 +263,7 @@ class VarMap(MutableMapping):
             value = to_magnitude(key, value)
             # Setting a whole vector writes its elements, so their keys have to
             # be registered first -- they carry idx and units this cannot invent.
-            vks = {vk for vk in self._varset.by_vec(key).flat if vk is not None}
+            vks = self._varset.keys(key)
             size = np.prod(key.shape)
             if len(vks) != size:
                 raise ValueError(
@@ -297,11 +290,12 @@ class VarMap(MutableMapping):
         self._varset.update(keys)
 
     def __delitem__(self, key):
+        "Delete a variable's value, or a vector's values"
         key = self._varset.resolve(key)
-        if is_veckey(key):
-            raise NotImplementedError
-        del self._data[key]
-        self._varset.discard(key)
+        if key not in self:
+            raise KeyError(key)
+        for vk in self._varset.keys(key):
+            self._data.pop(vk, None)
 
     def __iter__(self):
         return iter(self._data)
@@ -362,10 +356,10 @@ class Substitutions(VarMap):
 
     def __delitem__(self, key):
         vk = self._varset.resolve(key)
-        if vk not in self._data and vk.value is not None:
+        if vk not in self and vk.value is not None:
             raise KeyError(
                 f"{vk} has no substitution to delete: it keeps the value it was"
-                f" declared with. To free it, use free({vk.name!r})."
+                f" declared with. To free it, use free({vk.ref!r})."
             )
         super().__delitem__(key)
 

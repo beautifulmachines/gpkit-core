@@ -172,7 +172,7 @@ class TestExamples:
         own_m = model.get_var("m")
         assert own_m.key == model.m.key
         # all variables named "m" are still accessible via varkeys
-        all_m = model.varkeys.keys("m")
+        all_m = model.varkeys.by_name("m")
         assert len(all_m) == 3  # PowerSystem.m, Battery.m, Motor.m
 
     def test_uav(self):

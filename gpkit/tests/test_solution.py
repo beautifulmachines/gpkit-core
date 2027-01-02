@@ -476,6 +476,24 @@ class TestModelSensitivities:
             sum(abs(s) for s in sol.sens.constraints_by_key.values())
         )
 
+    def test_sp_slack_leaves_no_name_behind(self):
+        "PCCP's slack is called C, which a model may also call a variable."
+        C, y = Variable("C", lineage=(("Wing", 0),)), Variable("y")
+        with SignomialsEnabled():
+            m = Model(C, [C >= 1 - y, y <= 0.5])
+        sol = m.localsolve(verbosity=0)
+        assert sol["C"].magnitude == pytest.approx(0.5)
+        assert sol.sens.variables.varset.by_name("C") == {C.key}
+
+    def test_a_name_means_the_same_in_every_map(self):
+        free, fixed = (Variable("m", lineage=((name, 0),)) for name in "AB")
+        sol = Model(free, [free >= fixed], {fixed: 2}).solve(verbosity=0)
+        for vm in (sol.primal, sol.constants, sol.sens.variables):
+            with pytest.raises(KeyError, match="multiple"):
+                _ = vm["m"]
+        copy = pickle.loads(pickle.dumps(sol))
+        assert copy.primal.varset is copy.constants.varset
+
 
 class TestConstraintSensitivitiesByKey:
     """Per-constraint sensitivities, keyed as to_ir() and the report key them.

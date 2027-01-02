@@ -10,6 +10,7 @@ import gpkit
 from gpkit import (
     Model,
     NamedVariables,
+    NomialArray,
     Signomial,
     SignomialsEnabled,
     Variable,
@@ -82,6 +83,14 @@ class TestNomialSubs:
         dw = (10 * zv**1.5 * wv + 2 * zv * wv**2) / cost
         assert sol.sens.variables[z] == pytest.approx(dz, rel=1e-6)
         assert sol.sens.variables[w] == pytest.approx(dw, rel=1e-6)
+
+    def test_a_name_is_replaced_only_where_it_appears(self):
+        x, y = Variable("x"), Variable("y")
+        assert x.sub({"y": 2}) == x
+        assert list(NomialArray([x, y]).sub({"x": 2})) == [2, y]
+        a, b = (Variable("m", lineage=((name, 0),)) for name in "AB")
+        with pytest.raises(KeyError, match="multiple"):
+            (a * b).sub({"m": 2})
 
     def test_numeric(self):
         """Basic substitution of numeric value"""
@@ -659,6 +668,13 @@ class TestDeclaredValues:
         m = Model(x, [x >= y])
         with pytest.raises(KeyError, match=r"free\('y'\)"):
             del m.substitutions[y]
+
+    def test_the_call_it_suggests_names_one_variable(self):
+        a, b = (Variable("m", value=3, lineage=((name, 0),)) for name in "AB")
+        x = Variable("x")
+        m = Model(x, [x >= a * b])
+        with pytest.raises(KeyError, match=r"free\('A.m'\)"):
+            del m.substitutions[a]
 
     def test_deleting_a_substitution_restores_the_declared_value(self):
         x, y = Variable("x"), Variable("y", value=3)

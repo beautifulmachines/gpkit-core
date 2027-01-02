@@ -1018,7 +1018,7 @@ class TestModelNoSolve:
         assert w.subA.m.key in m_vbn_keys
         assert w.subB.m.key in m_vbn_keys
         # dig a level deeper, into the keymap
-        assert len(w.varkeys.keys("m")) == 2
+        assert w.varkeys.keys(w.subA.m) == {w.subA.m.key}
 
     def test_posy_simplification(self):
         "issue 525"
