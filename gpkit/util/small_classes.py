@@ -80,37 +80,21 @@ class CootMatrix:  # noqa: PLW1641
 
 
 class SolverLog:
-    "Adds a `write` method to list so it's file-like and can replace stdout."
+    "The text a solver reports during one solve, also printed as it comes if `echo`."
 
-    def __init__(self, output=None, *, verbosity=0):
+    def __init__(self, *, echo=False):
         self.written = ""
-        self.verbosity = verbosity
-        self.output = output
+        self.echo = echo
 
-    def write(self, writ):
-        "Append and potentially write the new line."
-        if writ[:2] == "b'":
-            writ = writ[2:-1]
-        self.written += writ
-        if self.verbosity > 0:  # pragma: no cover
-            self.output.write(writ)
+    def write(self, text):
+        "Add text to the log"
+        self.written += text
+        if self.echo:
+            print(text, end="")
 
     def lines(self):
         "Returns the lines presently written."
         return self.written.split("\n")
-
-    def flush(self):
-        "Dummy function for I/O api compatibility"
-
-    def close(self):
-        """End the capture, releasing the stream echoed to.
-
-        What was written stays readable.  A log outlives its capture -- a solve
-        keeps one for the caller to read -- and a stream is not picklable, so
-        holding one past the capture makes everything referring to the log
-        unpicklable too.
-        """
-        self.output = None
 
 
 class HashVector(dict):

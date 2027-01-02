@@ -14,6 +14,8 @@ import sys
 import tempfile
 from subprocess import CalledProcessError, check_output
 
+import numpy as np
+
 from ..exceptions import (
     DualInfeasible,
     InvalidLicense,
@@ -65,7 +67,7 @@ def optimize_generator(path=None, **_):
     ):
         os.environ["PATH"] += ":" + settings["mosek_bin_dir"]
 
-    def optimize(prob, **_):
+    def optimize(prob, log, **_):
         """Interface to the MOSEK "mskexpopt" command line solver
 
         Definitions
@@ -82,6 +84,8 @@ def optimize_generator(path=None, **_):
             Exponents of the various free variables for each monomial.
         p_idxs: ints array of shape n
             Posynomial index of each monomial
+        log: SolverLog
+            Gets mskexpopt's output once it exits
         filename: str
             Filename prefix for temporary files
 
@@ -105,13 +109,13 @@ def optimize_generator(path=None, **_):
         """
         write_output_file(filename, prob.c, prob.A, prob.p_idxs)
 
-        # run mskexpopt and print stdout
         solution_filename = filename + ".sol"
         try:
-            for logline in check_output(
-                ["mskexpopt", filename, "-sol", solution_filename]
-            ).split(b"\n"):
-                print(logline)
+            log.write(
+                check_output(
+                    ["mskexpopt", filename, "-sol", solution_filename], text=True
+                )
+            )
         except CalledProcessError as e:
             # invalid license return codes:
             #   expired: 233 (linux)
@@ -187,4 +191,4 @@ def read_vals(fil):
         # lines look like "1       2.390776e+000   \n"
         vals.append(float(line.split()[1]))
         line = fil.readline()
-    return vals
+    return np.array(vals)

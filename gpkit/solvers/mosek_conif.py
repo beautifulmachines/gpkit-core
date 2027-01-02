@@ -13,7 +13,7 @@ from ..exceptions import (
 from ..solutions import RawSolution
 
 
-def optimize(prob, **kwargs):  # noqa: PLR0912, PLR0915
+def optimize(prob, log, **kwargs):  # noqa: PLR0912, PLR0915
     """
     Definitions
     -----------
@@ -37,6 +37,8 @@ def optimize(prob, **kwargs):  # noqa: PLR0912, PLR0915
         fi(x) = c[sel] @ exp(A[sel,:] @ x).
                 The 0-th posynomial gives the objective function, and the
                 remaining posynomials should be constrained to be <= 1.
+    log : SolverLog
+        Gets mosek's output as it solves
 
     Returns
     -------
@@ -241,8 +243,8 @@ def optimize(prob, **kwargs):  # noqa: PLR0912, PLR0915
     if verbose:
 
         def streamprinter(text):
-            "Stream printer for output from mosek."
-            print(text)
+            "Send mosek's output to the log."
+            log.write(text)
 
         env.set_Stream(mosek.streamtype.log, streamprinter)
         task.set_Stream(mosek.streamtype.log, streamprinter)

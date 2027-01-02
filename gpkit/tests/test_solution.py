@@ -311,18 +311,14 @@ def test_concurrent_tables_dont_corrupt_stdout(monkeypatch):
 
 
 def test_solving_leaves_the_model_picklable():
-    """A solve must not leave the terminal's stdout attached to the model.
+    """A solved model keeps its solver log, which must not hold a stream.
 
-    The solver's output is captured by swapping in a SolverLog, which holds the
-    real stdout so it can echo as it goes.  The log is kept on the program
-    afterwards, and the model keeps the program, so holding that stream past the
-    capture made every solved model unpicklable -- and is why a Solution refers
-    to its model weakly.
+    Verbosity 2 prints the log as it is written, and streams can't be pickled.
     """
     x = Variable("x_pkl")
     m = Model(x, [x >= 2])
     assert pickle.dumps(m)  # unsolved
-    m.solve(verbosity=0)
+    m.solve(verbosity=2)
     assert pickle.dumps(m)  # and solved
     assert m.program.solve_log.lines() is not None  # text still readable
 
