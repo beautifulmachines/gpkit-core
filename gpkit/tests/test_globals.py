@@ -100,9 +100,9 @@ def test_concurrent_build_and_solve():
 def test_load_settings_toml(tmp_path):
     "Settings load from TOML; default_solver derives from installed_solvers."
     settings_file = tmp_path / "settings.toml"
-    settings_file.write_text('installed_solvers = ["cvxopt", "mosek_conif"]\n')
+    settings_file.write_text('installed_solvers = ["cvxopt", "mosek"]\n')
     loaded = load_settings(path=str(settings_file), trybuild=False)
-    assert loaded["installed_solvers"] == ["cvxopt", "mosek_conif"]
+    assert loaded["installed_solvers"] == ["cvxopt", "mosek"]
     assert loaded["default_solver"] == "cvxopt"
 
 
@@ -110,10 +110,10 @@ def test_load_settings_toml_explicit_default(tmp_path):
     "A default_solver set in the TOML file wins over the derived default."
     settings_file = tmp_path / "settings.toml"
     settings_file.write_text(
-        'installed_solvers = ["cvxopt", "mosek_conif"]\ndefault_solver = "mosek_conif"\n'
+        'installed_solvers = ["cvxopt", "mosek"]\ndefault_solver = "mosek"\n'
     )
     loaded = load_settings(path=str(settings_file), trybuild=False)
-    assert loaded["default_solver"] == "mosek_conif"
+    assert loaded["default_solver"] == "mosek"
 
 
 def test_namedvariables_asyncio_isolation():

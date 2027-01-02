@@ -66,10 +66,10 @@ class CVXopt(SolverBackend):
             return ""
 
 
-class MosekConif(SolverBackend):
+class Mosek(SolverBackend):
     "MOSEK exponential cone solver finder."
 
-    name = "mosek_conif"
+    name = "mosek"
 
     def look(self):
         "Attempts to import a mosek supporting exponential cones."
@@ -99,7 +99,7 @@ def build():
     os.chdir(gpkit_dir)
 
     log("\nAttempting to find and build solvers:")
-    solvers = [MosekConif(), CVXopt()]
+    solvers = [Mosek(), CVXopt()]
     installed_solvers = [solver.name for solver in solvers if solver.installed]
     if not installed_solvers:
         log("Can't find any solvers!\n")

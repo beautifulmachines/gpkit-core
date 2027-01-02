@@ -14,7 +14,7 @@ def default_solver():
     """The solver to hand a program that names none.
 
     The innermost active `DefaultSolver`, else the solver found when gpkit
-    was built.  A name ("cvxopt", "mosek_conif") or a callable.
+    was built.  A name ("cvxopt", "mosek") or a callable.
     """
     solver = _default_solver.get()
     if solver is None:
@@ -33,7 +33,7 @@ class DefaultSolver:
     Example
     -------
         >>> from gpkit.solvers import DefaultSolver
-        >>> with DefaultSolver("mosek_conif"):
+        >>> with DefaultSolver("mosek"):
         >>>     sol = m.solve()
     """
 

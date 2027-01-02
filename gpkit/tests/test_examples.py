@@ -100,7 +100,7 @@ class TestExamples:
 
     def test_migp(self, example):
         solx = [sol[example.x] for sol in example.sols]
-        if default_solver() == "mosek_conif":
+        if default_solver() == "mosek":
             assert_logtol(solx, [1] * 3 + [2] * 6 + [3] * 2)
         else:
             num = example.num
@@ -255,7 +255,7 @@ class TestExamples:
 
     def test_debug(self, example):
         dual_or_primal = DualInfeasible
-        if "mosek_conif" == default_solver():  # pragma: no cover
+        if "mosek" == default_solver():  # pragma: no cover
             dual_or_primal = PrimalInfeasible
         with pytest.raises(UnboundedGP):
             example.m.gp()

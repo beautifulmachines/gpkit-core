@@ -11,7 +11,7 @@ def test_gpkitsolvers_empty_string_yields_no_solvers(monkeypatch, tmp_path):
     "".split(", ") is [""], not [] -- installed_solvers must stay empty,
     since downstream code checks it for truthiness.
     """
-    for cls in (build_module.MosekConif, build_module.CVXopt):
+    for cls in (build_module.Mosek, build_module.CVXopt):
         monkeypatch.setattr(cls, "look", lambda _self: None)
     monkeypatch.setenv("GPKITSOLVERS", "")
 
