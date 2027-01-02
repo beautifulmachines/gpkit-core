@@ -26,7 +26,7 @@ Debugging your installation
 
 You may need to rebuild GPkit if any of the following occur:
   - You install MOSEK after installing GPkit, or
-  - You see ``Could not load settings file.`` when importing GPkit
+  - A solve that doesn't name a solver fails with ``Unknown solver``
 
 To rebuild GPkit run ``python -c "import gpkit; gpkit.build()"``.
 

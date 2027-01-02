@@ -112,7 +112,10 @@ def _get_solver(solver):
     elif callable(solver):
         solver, optimize = solver.__name__, solver
     else:
-        raise ValueError(f"Unknown solver '{solver}'.")
+        raise ValueError(
+            f"Unknown solver '{solver}'. Run gpkit.build() to update the list of"
+            " installed solvers."
+        )
     return solver, optimize
 
 

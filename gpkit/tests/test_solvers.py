@@ -41,6 +41,15 @@ def test_no_solver_available_says_so():
         settings["default_solver"] = build_default
 
 
+def test_unknown_solver_says_how_to_update_the_list():
+    "The solver saved by an earlier build may no longer be supported."
+    x = Variable("x")
+    m = Model(x, [x >= 2])
+    says_how = pytest.raises(ValueError, match=r"'retired_solver'.*gpkit\.build\(\)")
+    with DefaultSolver("retired_solver"), says_how:
+        m.solve(verbosity=0)
+
+
 def test_thread_isolation():
     "One thread's override must not retarget another thread's solve."
     override_set = threading.Barrier(4)
