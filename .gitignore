@@ -9,9 +9,6 @@ dist/
 *.egg-info/
 *.egg
 
-# MOSEK CLI folder
-gpkit_tmp/
-
 # gpkit solver build artifacts
 gpkit/env/
 

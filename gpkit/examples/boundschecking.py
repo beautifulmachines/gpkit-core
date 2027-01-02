@@ -1,7 +1,7 @@
 "Verifies that bounds are caught through monomials"
 
 from gpkit import Model, Var
-from gpkit.exceptions import UnboundedGP, UnknownInfeasible
+from gpkit.exceptions import UnboundedGP
 
 
 class BoundsChecking(Model):
@@ -41,10 +41,7 @@ except UnboundedGP:
     gp = m.gp(checkbounds=False)
 missingbounds = gp.check_bounds()
 
-try:
-    sol = gp.solve(verbosity=0)  # Errors on mosek_cli
-except UnknownInfeasible:  # pragma: no cover
-    pass
+sol = gp.solve(verbosity=0)
 
 assert (m.D.key, "lower") in missingbounds
 assert (m.nu.key, "lower") in missingbounds

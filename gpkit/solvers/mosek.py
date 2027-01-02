@@ -317,7 +317,7 @@ def optimize(prob, log, **kwargs):  # noqa: PLR0912, PLR0915
         x=np.array(x),
         nu=nu,
         la=la,
-        meta={"solver": "mosek_conif"},
+        meta={"solver": "mosek"},
     )
 
     task.__exit__(None, None, None)

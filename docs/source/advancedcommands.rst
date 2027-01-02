@@ -5,13 +5,13 @@ Advanced Commands
 
 Choice Variables
 ================
-If MOSEK 9 is installed, GPkit supports discretized free variables with the ``mosek_conif`` solver.
+If MOSEK 9 is installed, GPkit supports discretized free variables with the ``mosek`` solver.
 Choice variables are free in the sense of having multiple possible choices, but discretized in the
 sense of having a limited set of possible solutions.
 
 .. literalinclude:: examples/migp.py
 
-If solved with the mosek_conif solver, the script above will print::
+If solved with the mosek solver, the script above will print::
 
     Optimal Cost
     ------------

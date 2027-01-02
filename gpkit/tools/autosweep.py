@@ -298,7 +298,6 @@ def get_tol(costs, bounds, sols, variable):
     #       and upper bounds are identical and so x is undefined
     if denom == 0:
         # mosek runs into this on perfect straight lines, num also equal to 0
-        # mosek_cli also runs into this on near-straight lines, num ~= 0
         interp = -1  # flag interp as out-of bounds
     else:
         x = num / denom

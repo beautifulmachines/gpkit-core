@@ -100,7 +100,7 @@ class TestExamples:
 
     def test_migp(self, example):
         solx = [sol[example.x] for sol in example.sols]
-        if default_solver() == "mosek_conif":
+        if default_solver() == "mosek":
             assert_logtol(solx, [1] * 3 + [2] * 6 + [3] * 2)
         else:
             num = example.num
@@ -232,12 +232,8 @@ class TestExamples:
         assert sol[1].cost.magnitude == pytest.approx(6226.60, abs=0.01)
         assert sol[2].cost.magnitude == pytest.approx(7362.77, abs=0.01)
 
-    def test_boundschecking(self, example):  # pragma: no cover
-        if "mosek_cli" in default_solver():
-            with pytest.raises(UnknownInfeasible):
-                example.gp.solve(verbosity=0)
-        else:
-            example.gp.solve(verbosity=0)  # mosek_conif and cvxopt solve it
+    def test_boundschecking(self, example):
+        example.gp.solve(verbosity=0)
 
     def test_vectorize(self, example):
         sol = example.m.solve(verbosity=0)
@@ -259,7 +255,7 @@ class TestExamples:
 
     def test_debug(self, example):
         dual_or_primal = DualInfeasible
-        if "mosek_conif" == default_solver():  # pragma: no cover
+        if "mosek" == default_solver():  # pragma: no cover
             dual_or_primal = PrimalInfeasible
         with pytest.raises(UnboundedGP):
             example.m.gp()
