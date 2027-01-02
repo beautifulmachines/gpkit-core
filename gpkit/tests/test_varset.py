@@ -141,6 +141,15 @@ def test_discarding_a_vector_removes_its_name(whole):
     assert "v" not in vs
 
 
+def test_discarding_by_name():
+    a, b = (VarKey("m", lineage=((name, 0),)) for name in "AB")
+    vs = VarSet([a, b])
+    vs.discard("waldo")
+    with pytest.raises(KeyError, match="multiple"):
+        vs.discard("m")
+    assert vs == {a, b}
+
+
 def test_varkeys_only():
     x = Variable("x")
     vs = VarSet()

@@ -80,6 +80,8 @@ class VarSet(set):
 
     def discard(self, key):
         "Remove a variable, or a vector's elements; its name goes with the last of them"
+        if key not in self:
+            return
         for vk in self.keys(key):
             super().discard(vk)
             del self._by_ref[vk.ref]
@@ -289,6 +291,7 @@ class VarMap(MutableMapping):
 
     def __delitem__(self, key):
         "Delete a variable's value, or a vector's values"
+        key = self._varset.resolve(key)
         if key not in self:
             raise KeyError(key)
         for vk in self._varset.keys(key):
@@ -356,7 +359,7 @@ class Substitutions(VarMap):
         if vk not in self and vk.value is not None:
             raise KeyError(
                 f"{vk} has no substitution to delete: it keeps the value it was"
-                f" declared with. To free it, use free({vk.name!r})."
+                f" declared with. To free it, use free({vk.ref!r})."
             )
         super().__delitem__(key)
 

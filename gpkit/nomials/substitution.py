@@ -20,7 +20,7 @@ def parse_subs(varkeys, substitutions):
             # cast for shape and lookup by idx
             val = np.array(val) if not hasattr(val, "units") else val
             # else case is pint bug: Quantity's have __len__ but len() raises
-        if is_computed(val):
+        if is_computed(val) or var not in varkeys:
             continue
         for key in varkeys.keys(var):
             if key.shape and getattr(val, "shape", None):

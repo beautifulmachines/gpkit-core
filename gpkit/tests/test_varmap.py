@@ -251,6 +251,8 @@ class TestVarMap:
     def test_deleting_a_value_keeps_a_name_ambiguous(self):
         a, b = (VarKey("m", lineage=((name, 0),)) for name in "AB")
         vm = VarMap({a: 1, b: 2})
+        with pytest.raises(KeyError, match="multiple"):
+            del vm["m"]
         del vm[a]
         with pytest.raises(KeyError, match="multiple"):
             vm["m"] = 9
