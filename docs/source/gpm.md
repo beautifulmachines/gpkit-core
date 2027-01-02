@@ -507,6 +507,10 @@ to solve, not how: sweeping a value is done on the compiled model, as for any gp
   may drop some of a side's terms, never all of them: with `k = 0`, `D >= D_0 + k*V` is fine and
   `D >= k*V` is an error. A sweep or substitution made after the load may still pass through zero.
   A computed value is never zero: it must be positive.
+- **A value used in a constraint or the objective can't be negative,** for the reason subtraction
+  isn't allowed there: put the term on the other side, where it adds. A value that only computed
+  values read, such as the angle in `cos(theta)`, can be negative. A sweep or substitution made
+  after the load keeps to this too.
 
 ## Checks
 
@@ -549,6 +553,7 @@ Building a model is an error, with a message that names the file, line and path,
 - a use is left unbound, or is given a number, a guess, a value of other dimensions or shape, or a
   submodel that isn't of its type;
 - a value is set on a path that doesn't exist, or on a computed value or named expression;
+- a constraint or the objective uses a negative value;
 - a computed value has an input that isn't fixed;
 - subtraction or a function appears outside a computed value, where it isn't GP-compatible;
 - a param has no type, or its default or a value set for it isn't of its type;

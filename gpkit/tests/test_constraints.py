@@ -421,25 +421,6 @@ class TestSignomialInequality:
         assert var_senss[fsurf] == pytest.approx(0.19, abs=1e-2)
         assert var_senss[mdot] == pytest.approx(-0.17, abs=1e-2)
 
-        # fixed negative variable
-        Dp = Variable("Dp", value=0.662)
-        mDp = Variable("-Dp", value=-0.662)
-        fBLI = Variable("fBLI", value=0.4)
-        fsurf = Variable("fsurf", value=0.836)
-        mdot = Variable("mdot", value=1 / 0.7376)
-        m = Model(
-            PK,
-            [
-                mdot * ujet >= 1 + fBLI * mDp,
-                PK >= 0.5 * mdot * ujet * (2 + ujet) + fBLI * fsurf * Dp,
-            ],
-        )
-        var_senss = m.solve(verbosity=0).sens.variables
-        assert var_senss[Dp] + var_senss[mDp] == pytest.approx(-0.16, abs=1e-2)
-        assert var_senss[fBLI] == pytest.approx(-0.16, abs=1e-2)
-        assert var_senss[fsurf] == pytest.approx(0.19, abs=1e-2)
-        assert var_senss[mdot] == pytest.approx(-0.17, abs=1e-2)
-
     def test_init(self):
         "Test initialization and types"
         drag = Variable("drag", "N")

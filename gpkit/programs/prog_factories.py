@@ -92,6 +92,10 @@ def progify(program, return_attr=None):
                 f"{margin.name}: {margin.plus_var.name} is free, and a margin is"
                 " taken from a fixed value"
             )
+        if negative := {vk for vk, value in constants.items() if value < 0}:
+            used = {*self.problem_varkeys(), *([margin.plus_var] if margin else [])}
+            if names := ", ".join(sorted(map(str, negative & used))):
+                raise ValueError(f"only a computed value may read a negative: {names}")
         prog = program(self.cost, self, constants, **initargs)
         prog.model = self  # NOTE SIDE EFFECTS
         if return_attr:
