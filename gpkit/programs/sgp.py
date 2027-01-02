@@ -163,8 +163,8 @@ solutions and can be solved with 'Model.solve()'.""")
         ---------
         solver : str or function (optional)
             By default uses one of the solvers found during installation.
-            If set to "mosek", "mosek_cli", or "cvxopt", uses that solver.
-            If set to a function, passes that function cs, A, p_idxs, and k.
+            If set to "mosek_conif" or "cvxopt", uses that solver.
+            If set to a function, calls it as `GeometricProgram.solve` does.
         verbosity : int (optional)
             If greater than 0, prints solve time and number of iterations.
             Each GP is created and solved with verbosity one less than this, so

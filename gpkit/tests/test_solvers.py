@@ -1,7 +1,5 @@
 "Tests for choosing the solver a program is handed to"
 
-import os
-import sys
 import threading
 
 import pytest
@@ -147,36 +145,3 @@ def test_cvxopt_prints_as_usual_outside_gpkit(capsys):
     one = matrix(1.0)
     cvxopt_gp([1], one, one, G=-one, h=matrix(0.0))
     assert "Optimal solution found." in capsys.readouterr().out
-
-
-MSKEXPOPT = """#!/bin/sh
-echo "interior-point log"
-cat > "$3" <<END
-PROBLEM STATUS      : PRIMAL_AND_DUAL_FEASIBLE
-SOLUTION STATUS     : OPTIMAL
-OBJECTIVE           : 2.000000e+000
-
-PRIMAL VARIABLES
-INDEX   ACTIVITY
-1       6.931471805599453e-001
-
-DUAL VARIABLES
-INDEX   ACTIVITY
-1       1.000000e+000
-2       1.000000e+000
-END
-"""
-
-
-@pytest.mark.skipif(sys.platform == "win32", reason="the stand-in is a shell script")
-def test_mosek_cli_output_goes_to_the_log(tmp_path, monkeypatch, capsys):
-    "Uses a stand-in for mskexpopt, which solves only this model."
-    program = tmp_path / "mskexpopt"
-    program.write_text(MSKEXPOPT)
-    program.chmod(0o755)
-    monkeypatch.setenv("PATH", str(tmp_path), prepend=os.pathsep)
-    x = Variable("x")
-    m = Model(x, [x >= 2])
-    assert m.solve(solver="mosek_cli", verbosity=0).cost == pytest.approx(2)
-    assert m.program.solve_log.written == "interior-point log\n"
-    assert not capsys.readouterr().out

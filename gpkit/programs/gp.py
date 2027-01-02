@@ -34,7 +34,7 @@ from ..util.small_scripts import appendsolwarning, mag
 from ..varmap import Substitutions, VarMap
 
 DEFAULT_SOLVER_KWARGS = {"cvxopt": {"kktsolver": "ldl"}}
-SOLUTION_TOL = {"cvxopt": 1e-3, "mosek_cli": 1e-4, "mosek_conif": 1e-3}
+SOLUTION_TOL = {"cvxopt": 1e-3, "mosek_conif": 1e-3}
 
 
 class MonoEqualityIndexes:
@@ -99,7 +99,7 @@ def _senss_by_model(model, constraint_senss) -> dict:
     return dict(senss)
 
 
-def _get_solver(solver, kwargs):
+def _get_solver(solver):
     """Map a solver name (or callable) to its name and optimize function.
 
     Solver modules are imported here rather than at module scope because
@@ -107,10 +107,6 @@ def _get_solver(solver, kwargs):
     """
     if solver == "cvxopt":
         from ..solvers.cvxopt import optimize  # noqa: PLC0415
-    elif solver == "mosek_cli":
-        from ..solvers.mosek_cli import optimize_generator  # noqa: PLC0415
-
-        optimize = optimize_generator(**kwargs)
     elif solver == "mosek_conif":
         from ..solvers.mosek_conif import optimize  # noqa: PLC0415
     elif callable(solver):
@@ -367,7 +363,7 @@ class GeometricProgram:
         ---------
         solver : str or function (optional)
             By default uses a solver found during installation.
-            If "mosek_conif", "mosek_cli", or "cvxopt", uses that solver.
+            If "mosek_conif" or "cvxopt", uses that solver.
             If a function, calls it with the CompiledGP and, by keyword, meq_idxs,
             log (a SolverLog to write progress text to) and **kwargs.
         verbosity : int (default 1)
@@ -377,14 +373,14 @@ class GeometricProgram:
         gen_result : bool (default True)
             If True, makes a Solution from solver output.
         **kwargs :
-            Passed to solver constructor and solver function.
+            Passed to solver function.
 
 
         Returns
         -------
         Solution (or RawSolution if gen_result is False)
         """
-        solvername, solverfn = _get_solver(solver or default_solver(), kwargs)
+        solvername, solverfn = _get_solver(solver or default_solver())
         if verbosity > 0:
             print(f"Using solver '{solvername}'")
             print(f" for {len(self.vars)} free variables")

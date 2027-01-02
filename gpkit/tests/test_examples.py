@@ -232,12 +232,8 @@ class TestExamples:
         assert sol[1].cost.magnitude == pytest.approx(6226.60, abs=0.01)
         assert sol[2].cost.magnitude == pytest.approx(7362.77, abs=0.01)
 
-    def test_boundschecking(self, example):  # pragma: no cover
-        if "mosek_cli" in default_solver():
-            with pytest.raises(UnknownInfeasible):
-                example.gp.solve(verbosity=0)
-        else:
-            example.gp.solve(verbosity=0)  # mosek_conif and cvxopt solve it
+    def test_boundschecking(self, example):
+        example.gp.solve(verbosity=0)
 
     def test_vectorize(self, example):
         sol = example.m.solve(verbosity=0)

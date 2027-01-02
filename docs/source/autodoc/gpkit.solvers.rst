@@ -12,14 +12,6 @@ gpkit.solvers.cvxopt module
    :undoc-members:
    :show-inheritance:
 
-gpkit.solvers.mosek\_cli module
--------------------------------
-
-.. automodule:: gpkit.solvers.mosek_cli
-   :members:
-   :undoc-members:
-   :show-inheritance:
-
 gpkit.solvers.mosek\_conif module
 ---------------------------------
 

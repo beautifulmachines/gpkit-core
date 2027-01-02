@@ -42,7 +42,7 @@ from gpkit.programs.gp import DEFAULT_SOLVER_KWARGS
 from gpkit.units import DimensionalityError
 from gpkit.util.small_classes import CootMatrix
 
-NDIGS = {"cvxopt": 5, "mosek_cli": 5, "mosek_conif": 3}
+NDIGS = {"cvxopt": 5, "mosek_conif": 3}
 # name: decimal places of accuracy achieved in these tests
 
 
