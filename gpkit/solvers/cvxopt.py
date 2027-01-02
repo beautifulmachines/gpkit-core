@@ -1,15 +1,29 @@
 "Implements the GPkit interface to CVXOPT"
 
+from contextvars import ContextVar
+
 import numpy as np
-from cvxopt import matrix, spmatrix
+from cvxopt import cvxprog, matrix, spmatrix
 from cvxopt.solvers import gp
 
 from gpkit.exceptions import DualInfeasible, UnknownInfeasible
 
 from ..solutions import RawSolution
 
+# The log of the solve running in this thread or task; None outside a gpkit solve
+_current_log = ContextVar("cvxopt_log", default=None)
 
-def optimize(prob, meq_idxs, use_leqs=True, **kwargs):  # noqa: PLR0912, PLR0915
+
+def _print_to_log(*args):
+    "Print to the current solve's log, or as usual if there is none"
+    print(*args, file=_current_log.get())
+
+
+# cvxopt can only print its progress, so its solver module gets its own `print`
+cvxprog.print = _print_to_log
+
+
+def optimize(prob, meq_idxs, log, use_leqs=True, **kwargs):  # noqa: PLR0912, PLR0915
     """Interface to the CVXOPT solver
 
     Definitions
@@ -28,6 +42,8 @@ def optimize(prob, meq_idxs, use_leqs=True, **kwargs):  # noqa: PLR0912, PLR0915
     k : ints array of shape p+1
         k[0] is the number of monomials (rows of A) present in the objective
         k[1:] is the number of monomials present in each constraint
+    log : SolverLog
+        Gets cvxopt's progress text
 
     Returns
     -------
@@ -96,10 +112,15 @@ def optimize(prob, meq_idxs, use_leqs=True, **kwargs):  # noqa: PLR0912, PLR0915
         tc="d",
     )
     g = matrix(log_c_lse)
+    token = _current_log.set(log)
     try:
         solution = gp(k_lse, F, g, **kwargs)
     except ValueError as e:
+        if not str(e).startswith("Rank("):  # cvxopt's only ValueError about the math
+            raise
         raise DualInfeasible() from e
+    finally:
+        _current_log.reset(token)
     if solution["status"] != "optimal":
         raise UnknownInfeasible("solution status " + repr(solution["status"]))
     la = np.zeros(len(prob.k))

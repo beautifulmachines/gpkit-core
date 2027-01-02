@@ -1,6 +1,5 @@
 """Tests for utils module"""
 
-import io
 import pickle
 
 import pytest
@@ -20,14 +19,12 @@ from gpkit.util.small_classes import HashVector, SolverLog
 class TestSolverLog:
     """TestCase for the SolverLog class"""
 
-    def test_close_keeps_the_text_and_drops_the_stream(self):
-        "A log outlives its capture, so it must not outlive its hold on stdout."
-        stream = io.StringIO()
-        log = SolverLog(stream, verbosity=1)
+    @pytest.mark.parametrize("echo", [False, True])
+    def test_keeps_the_text_and_prints_it_if_echoing(self, echo, capsys):
+        log = SolverLog(echo=echo)
         log.write("solving\n")
-        log.close()
         assert log.lines() == ["solving", ""]
-        assert log.output is None
+        assert capsys.readouterr().out == ("solving\n" if echo else "")
         assert pickle.dumps(log)
 
 
