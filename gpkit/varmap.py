@@ -371,6 +371,8 @@ class Substitutions(VarMap):
 
     def free(self, key):
         "Free a variable (or each element of a vector), whatever it was declared with"
+        if isinstance(key, str):
+            key = self._varset.resolve(key)
         keys = self._varset.keys(key)
         if not keys:
             raise KeyError(f"unrecognized key {key}")

@@ -559,7 +559,10 @@ class Model(CostedConstraintSet):
         sols = []
         for sweepvar, sweepvals in sweeps.items():
             if isinstance(sweepvar, str):
-                sweepvar = self.get_var(sweepvar).key
+                var = self.get_var(sweepvar)
+                if isinstance(var, NomialArray):
+                    raise TypeError(f"autosweep sweeps one variable, but {sweepvar} names an array")
+                sweepvar = var.key
             elif hasattr(sweepvar, "key"):
                 sweepvar = sweepvar.key
             # else: sweepvar is already a VarKey

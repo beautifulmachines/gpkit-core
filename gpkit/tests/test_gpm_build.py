@@ -1193,6 +1193,47 @@ model Pumps
 class TestArrays:
     "Each element is a scope; an argument broadcasts, the array's axis first"
 
+    def test_free_by_ref(self, tmp_path):
+        text = PUMPS.replace("  sum: total >= ", "  k = 1\n  sum: total >= k*")
+        model = build(tmp_path, text)
+        for i in range(3):
+            model.substitutions[f"points[{i}].k"] = 4
+        model.substitutions["k"] = 3
+        assert model.substitutions["k"] == 3
+        model.free("k")
+        assert "k" not in model.substitutions
+        for i in range(3):
+            assert model.substitutions[f"points[{i}].k"] == 4
+
+    def test_ambiguous_name(self, tmp_path):
+        model = build(tmp_path, PUMPS)
+        with pytest.raises(KeyError, match="multiple keys"):
+            model.substitutions["k"] = 3
+        with pytest.raises(KeyError, match="multiple keys") as exc:
+            model.free("k")
+        for i in range(3):
+            assert f"points[{i}].k" in str(exc.value)
+
+    def test_ambiguous_solution_name(self, tmp_path):
+        model = build(tmp_path, PUMPS, settings={"points[1].P": "15 [W]"})
+        sol = model.solve(verbosity=0)
+        with pytest.raises(KeyError, match="multiple keys") as exc:
+            _ = sol["P"]
+        for i in range(3):
+            assert f"points[{i}].P" in str(exc.value)
+
+    def test_solution_membership(self, tmp_path):
+        sol = build(tmp_path, PUMPS).solve(verbosity=0)
+        assert "total" in sol
+        assert "points[0].k" in sol
+        assert "missing" not in sol
+        assert "P" not in sol
+
+    def test_autosweep_across_an_array(self, tmp_path):
+        model = build(tmp_path, PUMPS)
+        with pytest.raises(TypeError, match="one variable"):
+            model.autosweep({"points.k": (1, 2)})
+
     def test_a_solution_across_an_array(self, tmp_path):
         model = build(tmp_path, PUMPS, settings={"points[1].P": "15 [W]"})
         sol = model.solve(verbosity=0)
