@@ -103,6 +103,20 @@ def test_verbosity_chooses_what_prints_not_what_is_logged(verbosity, capsys):
     assert log.endswith("Optimal solution found.\n")
 
 
+def test_errors_that_are_not_about_the_model_come_through():
+    "Only a solver's verdict on the model is reported as infeasibility."
+
+    def broken(*_args, **_kwargs):
+        raise KeyError("a bug")
+
+    x = Variable("x")
+    m = Model(x, [x >= 2])
+    with pytest.raises(KeyError, match="a bug"):
+        m.solve(solver=broken, verbosity=0)
+    with pytest.raises(ValueError, match="must be a positive integer"):
+        m.solve(solver="cvxopt", options={"maxiters": 0}, verbosity=0)
+
+
 def test_overlapping_solves_keep_their_own_logs():
     "Solves in different threads run at the same time, each with its own log."
     solving = threading.Barrier(4)

@@ -116,6 +116,8 @@ def optimize(prob, meq_idxs, log, use_leqs=True, **kwargs):  # noqa: PLR0912, PL
     try:
         solution = gp(k_lse, F, g, **kwargs)
     except ValueError as e:
+        if not str(e).startswith("Rank("):  # cvxopt's only ValueError about the math
+            raise
         raise DualInfeasible() from e
     finally:
         _current_log.reset(token)
