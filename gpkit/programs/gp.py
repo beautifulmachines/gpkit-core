@@ -535,8 +535,8 @@ class GeometricProgram:
             terms_by_key=_senss_by_key(self.model, constraint_terms),
             cost_terms=tuple(cost_terms),
             models=_senss_by_model(self.model, constraint_senss),
-            variables=VarMap(gpv_ss),
-            variablerisk=VarMap(absv_ss),
+            variables=VarMap(gpv_ss, varset=varvals.varset),
+            variablerisk=VarMap(absv_ss, varset=varvals.varset),
             computed={
                 v: (computed_senss.get(v, 0.0), dict(d))
                 for v, d in self.computed_derivs.items()
@@ -597,8 +597,8 @@ class GeometricProgram:
 
         result = Solution(
             cost=float(solver_out.cost) * (self.cost.units or DIMLESS_QUANTITY),
-            primal=VarMap(zip(self.vars, np.exp(primal))),
-            constants=VarMap(self.substitutions),
+            primal=VarMap(zip(self.vars, np.exp(primal)), varset=varvals.varset),
+            constants=VarMap(self.substitutions, varset=varvals.varset),
             sens=sens,
             meta={
                 "soltime": solver_out.meta["soltime"],

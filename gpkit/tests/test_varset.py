@@ -34,11 +34,35 @@ def test_keys():
     vv = VectorVariable(3, "x")
     vs = VarSet({x.key, y.key})
     vs.add(vv[1].key)
-    assert vs.keys("x") == {x.key, vv[1].key}
+    assert vs.keys("x") == {x.key}  # the vector's ref is "x#3"
+    assert vs.keys("x#3") == {vv[1].key}
     assert vs.keys(x) == {x.key}
     assert vs.keys(vv) == {vv[1].key}  # because it's the only one we added
     assert vs.keys(vv[0]) == set()
     assert vs.keys("y") == {y.key}
+
+
+def test_keys_takes_a_string_as_resolve_does():
+    root, a, b = (
+        VarKey("m", lineage=tuple((name, 0) for name in path))
+        for path in ("", "A", "B")
+    )
+    vs = VarSet([a, b])
+    with pytest.raises(KeyError, match="multiple"):
+        vs.keys("m")
+    with pytest.raises(KeyError, match="unrecognized"):
+        vs.keys("waldo")
+    assert vs.by_name("m") == {a, b}
+    vs.add(root)
+    assert vs.keys("m") == {root}
+
+
+def test_a_key_is_not_a_member_because_another_shares_its_name():
+    root, sub = VarKey("m"), VarKey("m", lineage=(("A", 0),))
+    vs = VarSet([sub])
+    assert root not in vs
+    assert vs.keys(root) == set()
+    assert "m" in vs
 
 
 def test_resolve():
@@ -101,6 +125,20 @@ def test_discard_and_len():
     vs.discard(vecx[2].key)
     vs.discard(Variable("y").key)
     assert len(vs) == 2
+
+
+@pytest.mark.parametrize("whole", [True, False])
+def test_discarding_a_vector_removes_its_name(whole):
+    v, sub = VectorVariable(2, "v"), VarKey("v", lineage=(("A", 0),))
+    vs = VarSet([v[0].key, v[1].key, sub])
+    for key in [v.key] if whole else [v[0].key, v[1].key]:
+        vs.discard(key)
+    assert vs == {sub}
+    assert v.key not in vs
+    assert vs.by_name("v") == {sub}
+    assert vs.vector_parents() == set()
+    vs.discard("v")
+    assert "v" not in vs
 
 
 def test_varkeys_only():

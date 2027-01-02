@@ -330,7 +330,7 @@ class ConstraintSet(list, ReprMixin):
                 return Variable(own[0])
             raise ValueError(
                 f"multiple variables are called '{key}'; show them"
-                f" with `.varkeys.keys({key})`"
+                f" with `.varkeys.by_name({str(key)!r})`"
             )
 
         arr = NomialArray(np.full(veckey.shape, np.nan, dtype="object"))

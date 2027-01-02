@@ -242,10 +242,37 @@ class TestVarMap:
         vm[x2] = 2
         del vm[x]
         assert x2 in vm
-        assert "x" in vm
-        # now delete the second
-        del vm[x2]
-        assert "x" not in vm
+        assert "x" not in vm  # still the root's x, which has no value now
+        vm["x"] = 3
+        assert (vm[x], vm[x2]) == (3, 2)
+        with pytest.raises(KeyError):
+            del vm["waldo"]
+
+    def test_deleting_a_value_keeps_a_name_ambiguous(self):
+        a, b = (VarKey("m", lineage=((name, 0),)) for name in "AB")
+        vm = VarMap({a: 1, b: 2})
+        del vm[a]
+        with pytest.raises(KeyError, match="multiple"):
+            vm["m"] = 9
+        assert dict(vm) == {b: 2}
+
+    def test_deleting_a_vector_deletes_its_values(self, vm, q):
+        vm[q[0].key], vm[q[2].key] = 1.0, 3.0
+        del vm[q]
+        assert not vm
+        with pytest.raises(KeyError):
+            del vm[q]
+        vm[q] = 2.0
+        assert vm[q] == [2.0, 2.0, 2.0]
+
+    def test_maps_sharing_a_varset_share_its_names(self):
+        a, b = (VarKey("m", lineage=((name, 0),)) for name in "AB")
+        free = VarMap({a: 1})
+        fixed = VarMap({b: 2}, varset=free.varset)
+        for vm in (free, fixed):
+            with pytest.raises(KeyError, match="multiple"):
+                _ = vm["m"]
+        assert (dict(free), dict(fixed)) == ({a: 1}, {b: 2})
 
     def test_vector(self, vm):
         x = VectorVariable(3, "x", "ft")

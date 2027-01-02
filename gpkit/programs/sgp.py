@@ -278,6 +278,7 @@ solutions and can be solved with 'Model.solve()'.""")
             assert hasattr(self.result, "sens")  # not true for MIGP
             del self.result.sens.variables[self.slack.key]
             del self.result.sens.variablerisk[self.slack.key]
+            self.result.primal.varset.discard(self.slack.key)
         return self.result
 
     @property
